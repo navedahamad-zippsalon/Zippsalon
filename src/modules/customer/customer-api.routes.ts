@@ -3,9 +3,72 @@ import { authenticate, authorizeRoles } from "../../common/middleware/auth.middl
 import { requirePermission } from "../../common/middleware/permission.middleware";
 import * as c from "./customer-api.controller";
 import { requireCompletedProfileExceptOnboarding } from "./customer-profile.middleware";
+import { validate } from "../../common/middleware/validate.middleware";
+import { nearbySalonQuerySchema } from "../../validators/customer-discovery";
+import { nearbySalons } from "./customer-discovery.controller";
 
 const router = Router();
 router.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExceptOnboarding);
+/**
+ * @swagger
+ * /api/v1/customer/salons/nearby:
+ *   get:
+ *     summary: Discover nearby salons and branches
+ *     description: Uses saved salon GPS coordinates, active public salons, current subscriptions, and the vendor's branch-module entitlement. A cursor continues the same filter/sort and automatically advances through empty radius bands.
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: latitude, required: true, schema: { type: number, minimum: -90, maximum: 90 } }
+ *       - { in: query, name: longitude, required: true, schema: { type: number, minimum: -180, maximum: 180 } }
+ *       - { in: query, name: radius, schema: { type: number, default: 5, maximum: 100 } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1, description: Legacy offset pagination; cursor is recommended } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+ *       - { in: query, name: cursor, schema: { type: string, description: Opaque cursor returned by the previous response } }
+ *       - { in: query, name: search, schema: { type: string, maxLength: 120 } }
+ *       - { in: query, name: city, schema: { type: string, maxLength: 120 } }
+ *       - { in: query, name: serviceIds, schema: { type: string, example: "uuid1,uuid2" } }
+ *       - { in: query, name: minRating, schema: { type: number, minimum: 0, maximum: 5 } }
+ *       - { in: query, name: isOpen, schema: { type: boolean } }
+ *       - { in: query, name: sortBy, schema: { type: string, enum: [distance, rating, popularity], default: distance } }
+ *       - { in: query, name: sortOrder, schema: { type: string, enum: [asc, desc], default: asc } }
+ *     responses:
+ *       200:
+ *         description: Nearby salon results with distances, radius expansion, total, hasMore, and nextCursor.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               message: Nearby salons fetched successfully
+ *               data:
+ *                 customerLocation: { latitude: 28.6139, longitude: 77.209 }
+ *                 searchRadius: 5
+ *                 nextRadius: 10
+ *                 hasMore: true
+ *                 total: 8
+ *                 nextCursor: opaque-cursor
+ *                 salons:
+ *                   - salonId: "SALON_ID"
+ *                     branchId: null
+ *                     salonName: Royal Hair Studio
+ *                     address: Connaught Place, New Delhi
+ *                     latitude: 28.6315
+ *                     longitude: 77.2167
+ *                     distanceKm: 2.15
+ *                     distanceText: 2.2 km away
+ *                     coverImage: "https://example.test/cover.jpg"
+ *                     logo: "https://example.test/logo.jpg"
+ *                     rating: 4.5
+ *                     reviewCount: 12
+ *                     isOpen: true
+ *                     popularity: 30
+ *       400:
+ *         description: Invalid coordinates, filters, or cursor.
+ *       401:
+ *         description: Authentication required.
+ *       403:
+ *         description: Customer role or completed profile required.
+ */
+router.get("/salons/nearby", validate({ query: nearbySalonQuerySchema }), nearbySalons);
 /** @swagger
  * /api/v1/customer/home:
  *   get:

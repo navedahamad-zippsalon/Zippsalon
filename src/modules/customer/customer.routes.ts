@@ -2,9 +2,9 @@ import { Router } from 'express';
 import { customerController } from './customer.controller';
 import { authenticate, rejectCustomerAccount } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate.middleware';
-import { createCustomerSchema, customerSearchQuerySchema } from '../../validators/customers';
+import { createCustomerSchema, customerCreateInputSchema, customerLookupSchema, customerSearchQuerySchema } from '../../validators/customers';
 import { idParam, uuidParam } from '../../validators/common';
-import { requirePermissionOrRoles } from '../../common/middleware/permission.middleware';
+import { requireAnyPermissionOrRoles, requirePermissionOrRoles } from '../../common/middleware/permission.middleware';
 
 const router = Router();
 
@@ -14,6 +14,18 @@ const allow = (permission: string) => requirePermissionOrRoles(permission, 'ADMI
 
 router.get('/', allow('customers.view'), customerController.getAllCustomers);
 router.get('/all', allow('customers.view'), customerController.getAllCustomers);
+router.post(
+  '/lookup',
+  requireAnyPermissionOrRoles(['customers.view', 'customers.create', 'bookings.create'], 'ADMIN', 'SUPER_ADMIN'),
+  validate({ body: customerLookupSchema }),
+  customerController.lookupCustomer,
+);
+router.post(
+  '/',
+  allow('customers.create'),
+  validate({ body: customerCreateInputSchema }),
+  customerController.createCustomerForSalon,
+);
 
 /**
  * @swagger

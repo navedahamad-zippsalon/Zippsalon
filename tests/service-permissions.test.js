@@ -7,6 +7,8 @@ const path = require("node:path");
 const jwt = require("jsonwebtoken");
 const { PrismaClient } = require("@prisma/client");
 const { getEffectivePermissions } = require("../dist/modules/rbac/rbac.service");
+const { isBranchModuleEnabled } = require("../dist/modules/salon/branch-access.service");
+const { dashboardService } = require("../dist/modules/dashboard/dashboard.service");
 const app = require("../dist/app").default;
 
 const prisma = new PrismaClient();
@@ -107,6 +109,8 @@ test("Vendors can update and soft-delete only their own services", async () => {
   let aiPlanFeature;
   let aiPlanPermission;
   let aiRolePermission;
+  let branchRolePermission;
+  let branchViewPermission;
   let vendorCombo;
   const bookingServiceIds = [];
   const createVendor = async (label) => {
@@ -131,6 +135,16 @@ test("Vendors can update and soft-delete only their own services", async () => {
 
   try {
     const { cacheInvalidate } = require("../dist/infrastructure/redis/cache");
+    branchViewPermission = await prisma.permission.findUnique({ where: { action: "branch.view" }, select: { id: true } });
+    assert.ok(branchViewPermission, "Branch view permission must be seeded");
+    branchRolePermission = await prisma.subscriptionPlanRolePermission.findFirst({
+      where: { planId: plan.id, roleId: vendorRole.id, permissionId: branchViewPermission.id },
+    });
+    assert.ok(branchRolePermission, "Basic-plan branch access must be configured for the Vendor role");
+    await prisma.subscriptionPlanRolePermission.update({
+      where: { id: branchRolePermission.id },
+      data: { enabled: true },
+    });
     await cacheInvalidate("rbac:perms:*");
     await cacheInvalidate("menus:*");
 
@@ -140,10 +154,17 @@ test("Vendors can update and soft-delete only their own services", async () => {
     for (const action of serviceActions) {
       assert.ok(vendorPermissions.includes(action), `Explicitly authorized Basic-plan Vendor should have ${action}`);
     }
+    assert.equal(await isBranchModuleEnabled(vendorA.id), true);
     const branchA = await prisma.salon.create({
       data: { name: "Service Vendor A Branch", ownerId: vendorA.id, parentId: vendorA.ownedSalons[0].id, timings: {} },
     });
     branches.push(branchA.id);
+    const enabledBranchList = await requestAs(
+      `/api/v1/salons/${vendorA.ownedSalons[0].id}/branches`,
+      vendorA.id,
+      ["VENDOR"],
+    );
+    assert.equal(enabledBranchList.status, 200, JSON.stringify(enabledBranchList.body));
     const branchB = await prisma.salon.create({
       data: { name: "Service Vendor B Branch", ownerId: vendorB.id, parentId: vendorB.ownedSalons[0].id, timings: {} },
     });
@@ -207,6 +228,51 @@ test("Vendors can update and soft-delete only their own services", async () => {
     assert.equal(vendorBranchCreate.status, 201, JSON.stringify(vendorBranchCreate.body));
     services.push(vendorBranchCreate.body.data.id);
     assert.equal(vendorBranchCreate.body.data.salonId, branchA.id);
+    await prisma.subscriptionPlanRolePermission.update({
+      where: { id: branchRolePermission.id },
+      data: { enabled: false },
+    });
+    await cacheInvalidate("rbac:perms:*");
+    assert.equal(await isBranchModuleEnabled(vendorA.id), false);
+    const disabledBranchList = await requestAs(
+      `/api/v1/salons/${vendorA.ownedSalons[0].id}/branches`,
+      vendorA.id,
+      ["VENDOR"],
+    );
+    assert.equal(disabledBranchList.status, 403);
+    const disabledBranchServiceLookup = await requestAs(
+      `/api/v1/services/lookups/branches?salonId=${vendorA.ownedSalons[0].id}`,
+      vendorA.id,
+      ["VENDOR"],
+    );
+    assert.equal(disabledBranchServiceLookup.status, 403);
+    const disabledBranchSalonDirectory = await requestAs(
+      `/api/v1/salons?vendorId=${vendorA.id}`,
+      vendorA.id,
+      ["VENDOR"],
+    );
+    assert.equal(disabledBranchSalonDirectory.status, 200, JSON.stringify(disabledBranchSalonDirectory.body));
+    assert.deepEqual(disabledBranchSalonDirectory.body.data.salons[0].branches, []);
+    const disabledBranchDashboardFilters = await dashboardService.getFilters(
+      { vendorId: vendorA.id, salonId: vendorA.ownedSalons[0].id },
+      { userId: vendorA.id, roles: ["VENDOR"] },
+    );
+    assert.deepEqual(disabledBranchDashboardFilters.branches, []);
+    assert.equal(disabledBranchDashboardFilters.selectedBranch, undefined);
+    const disabledBranchCreate = await requestAs(
+      `/api/v1/services/salon/${vendorA.ownedSalons[0].id}`,
+      vendorA.id,
+      ["VENDOR"],
+      { method: "POST", body: createPayload({ branchId: branchA.id }) },
+    );
+    assert.equal(disabledBranchCreate.status, 201, JSON.stringify(disabledBranchCreate.body));
+    services.push(disabledBranchCreate.body.data.id);
+    assert.equal(disabledBranchCreate.body.data.salonId, vendorA.ownedSalons[0].id);
+    await prisma.subscriptionPlanRolePermission.update({
+      where: { id: branchRolePermission.id },
+      data: { enabled: true },
+    });
+    await cacheInvalidate("rbac:perms:*");
     const separatelyOwnedBranchService = await requestAs(
       `/api/v1/services/salon/${vendorA.ownedSalons[0].id}`,
       vendorA.id,
@@ -676,7 +742,7 @@ test("Vendors can update and soft-delete only their own services", async () => {
     assert.equal(scopeTamperUpdate.status, 403);
     assert.equal(foreignUpdate.status, 403);
 
-    const ownList = await requestAs(`/api/v1/services?salonId=${vendorA.ownedSalons[0].id}`, vendorA.id, ["VENDOR"]);
+    const ownList = await requestAs(`/api/v1/services?salonId=${vendorA.ownedSalons[0].id}&limit=100`, vendorA.id, ["VENDOR"]);
     assert.equal(ownList.status, 200);
     assert.ok(ownList.body.data.some((item) => item.id === serviceA.id));
 
@@ -743,6 +809,12 @@ test("Vendors can update and soft-delete only their own services", async () => {
     } else if (aiImagePermission) {
       await prisma.subscriptionPlanRolePermission.deleteMany({
         where: { planId: plan.id, roleId: vendorRole.id, permissionId: aiImagePermission.id },
+      });
+    }
+    if (branchRolePermission) {
+      await prisma.subscriptionPlanRolePermission.update({
+        where: { id: branchRolePermission.id },
+        data: { enabled: branchRolePermission.enabled },
       });
     }
     const { cacheInvalidate } = require("../dist/infrastructure/redis/cache");

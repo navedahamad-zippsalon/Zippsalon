@@ -30,6 +30,7 @@ const options = {
             { name: "Feed", description: "Salon social feed, posts, comments, likes, shares, views, and 24-hour stories" },
             { name: "Salons", description: "Salons management, branch outlets, addresses, operating hours, and contacts" },
             { name: "Bookings", description: "Appointment bookings, scheduling, service selection, and status updates" },
+            { name: "Direct Booking", description: "Public guest booking links, availability, customer lookup, Razorpay checkout, and owner link configuration" },
             { name: "Booking Finance", description: "Booking commissions, vendor wallet ledger, approval workflows, settlement reporting, and RazorpayX payouts" },
             { name: "Customers", description: "Customer management, search, salon mapping, and profile details" },
             { name: "Staff", description: "Salon staff and stylists management, roles, and attendance tracking" },

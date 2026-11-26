@@ -1,6 +1,7 @@
 import "dotenv/config";
 import bcrypt from "bcrypt";
 import { PrismaClient } from "@prisma/client";
+import { ensureStaffProfile } from "../src/modules/staff/staff-profile.helper";
 
 if (process.env.NODE_ENV === "production") throw new Error("seed:test refuses to run in production");
 if (!process.env.TEST_DATABASE_URL) throw new Error("TEST_DATABASE_URL is required; the test seed never uses DATABASE_URL");
@@ -27,10 +28,11 @@ async function main() {
     const branch = await prisma.salon.upsert({ where: { id: "00000000-0000-4000-8000-000000000002" }, update: {}, create: { id: "00000000-0000-4000-8000-000000000002", name: "Demo Branch 01", parentId: salon.id, ownerId: users[1].id, timings: {}, isActive: true } });
     const category = await prisma.serviceCategory.upsert({ where: { name: "Demo Services" }, update: {}, create: { name: "Demo Services" } });
     const service = await prisma.service.upsert({ where: { id: "00000000-0000-4000-8000-000000000003" }, update: {}, create: { id: "00000000-0000-4000-8000-000000000003", salonId: salon.id, name: "Demo Haircut", categoryId: category.id, basePrice: 500, baseDuration: 30, createdById: users[1].id } });
+    const staffProfile = await ensureStaffProfile(prisma, users[2].id, users[1].id);
     await prisma.salonStaff.upsert({
         where: { userId_salonId: { userId: users[2].id, salonId: salon.id } },
-        update: { isActive: true },
-        create: { userId: users[2].id, salonId: salon.id, role: "Stylist", isActive: true },
+        update: { staffProfileId: staffProfile.id, isActive: true },
+        create: { userId: users[2].id, salonId: salon.id, staffProfileId: staffProfile.id, role: "Stylist", isActive: true },
     });
     await prisma.salonCustomer.upsert({ where: { salonId_userId: { salonId: salon.id, userId: customer.id } }, update: {}, create: { salonId: salon.id, userId: customer.id } });
     const staff = await prisma.salonStaff.findUniqueOrThrow({ where: { userId_salonId: { userId: users[2].id, salonId: salon.id } } });

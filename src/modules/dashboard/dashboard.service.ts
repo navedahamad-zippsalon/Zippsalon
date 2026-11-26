@@ -3,6 +3,7 @@ import { prisma } from '../../infrastructure/database/prisma';
 import { normalizeCountry } from './country';
 import logger from '../../infrastructure/logger/logger';
 import { isVendorUser } from '../../common/utils/role.util';
+import { isBranchModuleEnabledForActor, isBranchModuleEnabledForSalon } from '../salon/branch-access.service';
 
 type DashboardQuery = {
   country?: string; countryId?: string; stateId?: string; cityId?: string; city?: string; salonId?: string; branchId?: string; vendorId?: string;
@@ -67,6 +68,13 @@ function dateRange(query: DashboardQuery) {
 
 async function salonsFor(query: DashboardQuery, user: DashboardUser) {
   const normalized = normalizedDashboardQuery(query);
+  const branchModuleEnabled = admin(user)
+    ? true
+    : normalized.salonId
+      ? await isBranchModuleEnabledForSalon(normalized.salonId)
+      : normalized.branchId
+        ? await isBranchModuleEnabledForSalon(normalized.branchId)
+        : await isBranchModuleEnabledForActor(user);
   if (!admin(user) && vendor(user) && normalized.vendorId && normalized.vendorId !== user.userId) fail(403, 'You cannot access another vendor');
   const userScope = admin(user) ? {} : vendor(user) ? { OR: [{ ownerId: user.userId }, { parent: { ownerId: user.userId } }] } : { OR: [{ ownerId: user.userId }, { staff: { some: { userId: user.userId, isActive: true } } }, { branches: { some: { staff: { some: { userId: user.userId, isActive: true } } } } }] };
   const vendorScope = normalized.vendorId ? { OR: [{ ownerId: normalized.vendorId }, { parent: { ownerId: normalized.vendorId } }] } : {};
@@ -93,7 +101,11 @@ async function salonsFor(query: DashboardQuery, user: DashboardUser) {
     ? [selectedSalon.id, ...all.filter((salon) => salon.parentId === selectedSalon.id).map((salon) => salon.id)]
     : (normalized.vendorId && vendorRootIds.length > 0 ? vendorRootIds.flatMap((rootId) => [rootId, ...all.filter((salon) => salon.parentId === rootId).map((salon) => salon.id)]) : all.filter((salon) => !salon.parentId).map((salon) => salon.id));
   const salonIds = [...new Set(rootScopeIds)];
-  return { all, salonIds, branchId: query.branchId ?? (selected?.parentId ? selected.id : undefined) };
+  return {
+    all,
+    salonIds,
+    branchId: branchModuleEnabled ? query.branchId ?? (selected?.parentId ? selected.id : undefined) : undefined,
+  };
 }
 
 function bookingWhere(query: DashboardQuery, scope: Scope, start: Date, end: Date): any {
@@ -432,6 +444,13 @@ export const dashboardService = {
   async getFilters(query: DashboardQuery = {}, user: DashboardUser = { userId: '', roles: [] }) {
     const normalized = normalizedDashboardQuery(query);
     const selected = await salonsFor({ ...normalized, salonId: undefined, branchId: undefined }, user);
+    const branchModuleEnabled = admin(user)
+      ? true
+      : normalized.salonId
+        ? await isBranchModuleEnabledForSalon(normalized.salonId)
+        : normalized.branchId
+          ? await isBranchModuleEnabledForSalon(normalized.branchId)
+          : await isBranchModuleEnabledForActor(user);
     const countryName = normalizeCountry(normalized.countryId ?? normalized.country ?? 'India');
     const countrySalons = selected.all.filter((salon) => normalizeCountry(salon.address?.country ?? undefined) === countryName);
     const citySalons = normalized.cityId ? countrySalons.filter((salon) => salon.address?.city === normalized.cityId) : countrySalons;
@@ -446,9 +465,11 @@ export const dashboardService = {
     const cities = [...new Set(salonScope.map((salon) => salon.address?.city).filter(Boolean) as string[])].map((city) => ({ id: city, name: city }));
     const vendorList = vendors.map((vendor) => ({ id: vendor.id, name: `${vendor.firstName} ${vendor.lastName ?? ''}`.trim() || vendor.email || 'Vendor', email: vendor.email ?? null }));
     const salonsList = vendorSalons.filter((salon) => !salon.parentId).map((salon) => ({ id: salon.id, name: salon.name, city: salon.address?.city ?? null, vendorId: salon.ownerId, status: salon.isActive ? 'ACTIVE' : 'INACTIVE' }));
-    const branchesList = vendorSalons.filter((salon) => Boolean(salon.parentId) && (normalized.salonId ? salon.parentId === normalized.salonId : true)).map((salon) => ({ id: salon.id, name: salon.name, city: salon.address?.city ?? null, salonId: salon.parentId ?? null, vendorId: salon.ownerId ?? null, status: salon.isActive ? 'ACTIVE' : 'INACTIVE' }));
+    const branchesList = branchModuleEnabled
+      ? vendorSalons.filter((salon) => Boolean(salon.parentId) && (normalized.salonId ? salon.parentId === normalized.salonId : true)).map((salon) => ({ id: salon.id, name: salon.name, city: salon.address?.city ?? null, salonId: salon.parentId ?? null, vendorId: salon.ownerId ?? null, status: salon.isActive ? 'ACTIVE' : 'INACTIVE' }))
+      : [];
     const parentIds = normalized.salonId ? [normalized.salonId] : vendorSalons.filter((salon) => !salon.parentId).map((salon) => salon.id);
-    return { countries, cities, vendors: vendorList, salons: salonsList, branches: branchesList, statuses: ['active', 'inactive'], statusOptions: ['ACTIVE', 'INACTIVE'], selectedCountry: normalized.countryId, selectedCity: normalized.cityId, selectedVendor: normalized.vendorId, selectedSalon: normalized.salonId, selectedBranch: normalized.branchId, selectedStatus: normalized.status?.toLowerCase() };
+    return { countries, cities, vendors: vendorList, salons: salonsList, branches: branchesList, statuses: ['active', 'inactive'], statusOptions: ['ACTIVE', 'INACTIVE'], selectedCountry: normalized.countryId, selectedCity: normalized.cityId, selectedVendor: normalized.vendorId, selectedSalon: normalized.salonId, selectedBranch: branchModuleEnabled ? normalized.branchId : undefined, selectedStatus: normalized.status?.toLowerCase() };
   },
   async exportBookings(query: DashboardQuery = {}, user: DashboardUser = { userId: '', roles: [] }) {
     const result = await this.getStats(query, user);

@@ -2,7 +2,7 @@ import { prisma } from "../../infrastructure/database/prisma";
 import fs from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
-import { AttendanceStatus } from "@prisma/client";
+import { AttendanceStatus, Prisma, StaffDocumentType } from "@prisma/client";
 import { startOfDay, endOfDay, subDays } from "date-fns";
 import bcrypt from "bcrypt";
 import { hasSalonPermission } from "../../common/utils/permission.util";
@@ -11,17 +11,260 @@ import { encrypt, decrypt } from "../whatsapp/utils/encryption";
 import QRCode from "qrcode";
 import { StaffBankDetailsInput } from "../../validators/staff-bank-details";
 import { isVendorUser } from "../../common/utils/role.util";
+import { isBranchModuleEnabledForActor, isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
+import { ensureStaffProfile } from "./staff-profile.helper";
+
+const toDateOnly = (value?: string | Date | null) => {
+    if (!value) return undefined;
+    const date = value instanceof Date ? value : new Date(`${value}T00:00:00.000Z`);
+    if (Number.isNaN(date.getTime())) throw { status: 400, code: "INVALID_DATE", message: "A valid date is required." };
+    return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+};
+
+const buildStaffProfileData = (input: any = {}) => {
+    const personal = input.personal ?? {};
+    const employment = input.employment ?? {};
+    const professional = input.professional ?? {};
+    const data: Record<string, unknown> = {
+        profilePhotoUrl: personal.profilePhotoUrl,
+        whatsappNumber: personal.whatsappNumber,
+        alternateMobileNumber: personal.alternateMobileNumber,
+        address: personal.address,
+        country: personal.country,
+        state: personal.state,
+        city: personal.city,
+        pincode: personal.pincode,
+        emergencyContactName: personal.emergencyContactName,
+        emergencyContactNumber: personal.emergencyContactNumber,
+        emergencyRelationship: personal.emergencyRelationship,
+        designation: employment.designation,
+        jobRole: employment.jobRole,
+        department: employment.department,
+        employmentType: employment.employmentType,
+        joiningDate: toDateOnly(employment.joiningDate),
+        reportingManagerId: employment.reportingManagerId,
+        employmentStatus: employment.employmentStatus,
+        experienceYears: employment.experienceYears === undefined ? undefined : new Prisma.Decimal(employment.experienceYears),
+        previousCompany: employment.previousCompany,
+        previousDesignation: employment.previousDesignation,
+        description: employment.description,
+        specialization: professional.specialization,
+        skills: professional.skills,
+        serviceCategoryIds: professional.serviceCategoryIds,
+        certifications: professional.certifications,
+        professionalQualification: professional.professionalQualification,
+        languagesKnown: professional.languagesKnown,
+        bio: professional.bio,
+        portfolioImages: professional.portfolioImages,
+    };
+    return Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
+};
+
+async function validateStaffProfileRelations(tx: Prisma.TransactionClient, vendorId: string, staffProfileId: string, input: any) {
+    const professional = input.professional ?? {};
+    const serviceIds: string[] = [...new Set<string>(professional.serviceIds ?? [])];
+    const categoryIds: string[] = [...new Set<string>(professional.serviceCategoryIds ?? [])];
+    const rules = input.commission?.rules ?? [];
+    const ruleServiceIds: string[] = [...new Set<string>(rules.map((rule: any) => rule.serviceId).filter(Boolean))];
+    const ruleCategoryIds: string[] = [...new Set<string>(rules.map((rule: any) => rule.categoryId).filter(Boolean))];
+    const salons = await tx.salon.findMany({ where: { ownerId: vendorId }, select: { id: true } });
+    const salonIds = salons.map(({ id }) => id);
+    if (serviceIds.length || ruleServiceIds.length) {
+        const services = await tx.service.findMany({
+            where: { id: { in: [...serviceIds, ...ruleServiceIds] }, salonId: { in: salonIds }, isActive: true },
+            select: { id: true },
+        });
+        if (services.length !== new Set([...serviceIds, ...ruleServiceIds]).size) {
+            throw { status: 400, code: "INVALID_STAFF_SERVICE", message: "One or more selected services do not belong to this vendor." };
+        }
+    }
+    if (categoryIds.length || ruleCategoryIds.length) {
+        const categories = await tx.serviceCategory.findMany({
+            where: { id: { in: [...categoryIds, ...ruleCategoryIds] }, isActive: true },
+            select: { id: true },
+        });
+        if (categories.length !== new Set([...categoryIds, ...ruleCategoryIds]).size) {
+            throw { status: 400, code: "INVALID_STAFF_SERVICE_CATEGORY", message: "One or more selected service categories are invalid." };
+        }
+    }
+    const reportingManagerId = input.employment?.reportingManagerId;
+    if (reportingManagerId) {
+        if (reportingManagerId === staffProfileId || !await tx.staffProfile.findFirst({
+            where: { id: reportingManagerId, vendorId },
+            select: { id: true },
+        })) {
+            throw { status: 400, code: "INVALID_REPORTING_MANAGER", message: "The reporting manager must be a different staff member belonging to this vendor." };
+        }
+    }
+    for (const rule of rules) {
+        if (rule.rateType === "PERCENTAGE" && rule.rate > 100) {
+            throw { status: 400, code: "INVALID_COMMISSION_RATE", message: "Commission percentage must be between 0 and 100." };
+        }
+    }
+    const ruleKeys = rules.map((rule: any) => rule.serviceId ? `service:${rule.serviceId}` : `category:${rule.categoryId}`);
+    if (new Set(ruleKeys).size !== ruleKeys.length) {
+        throw { status: 400, code: "DUPLICATE_COMMISSION_RULE", message: "A commission rule can be configured only once per service or category." };
+    }
+    return { serviceIds, categoryIds, rules };
+}
+
+async function persistStaffProfileRelations(
+    tx: Prisma.TransactionClient,
+    staffProfileId: string,
+    vendorId: string,
+    input: any,
+) {
+    const { serviceIds, rules } = await validateStaffProfileRelations(tx, vendorId, staffProfileId, input);
+    const professional = input.professional ?? {};
+    if (professional.serviceIds !== undefined) {
+        await tx.staffService.deleteMany({ where: { staffProfileId } });
+        if (serviceIds.length) {
+            await tx.staffService.createMany({
+                data: serviceIds.map((serviceId: string) => ({ staffProfileId, serviceId })),
+            });
+        }
+    }
+
+    if (input.salary) {
+        const salary = input.salary;
+        await tx.staffSalaryDetails.upsert({
+            where: { staffProfileId },
+            create: {
+                staffProfileId,
+                salaryType: salary.salaryType,
+                basicSalary: salary.basicSalary == null ? null : new Prisma.Decimal(salary.basicSalary),
+                allowances: new Prisma.Decimal(salary.allowances ?? 0),
+                incentives: new Prisma.Decimal(salary.incentives ?? 0),
+                paymentFrequency: salary.paymentFrequency,
+                paymentMethod: salary.paymentMethod,
+                effectiveDate: toDateOnly(salary.effectiveDate)!,
+                status: salary.status,
+                notes: salary.notes,
+            },
+            update: {
+                salaryType: salary.salaryType,
+                ...(salary.basicSalary !== undefined ? { basicSalary: salary.basicSalary == null ? null : new Prisma.Decimal(salary.basicSalary) } : {}),
+                ...(salary.allowances !== undefined ? { allowances: new Prisma.Decimal(salary.allowances) } : {}),
+                ...(salary.incentives !== undefined ? { incentives: new Prisma.Decimal(salary.incentives) } : {}),
+                ...(salary.paymentFrequency !== undefined ? { paymentFrequency: salary.paymentFrequency } : {}),
+                ...(salary.paymentMethod !== undefined ? { paymentMethod: salary.paymentMethod } : {}),
+                ...(salary.effectiveDate !== undefined ? { effectiveDate: toDateOnly(salary.effectiveDate)! } : {}),
+                ...(salary.status !== undefined ? { status: salary.status } : {}),
+                ...(salary.notes !== undefined ? { notes: salary.notes } : {}),
+            },
+        });
+    }
+
+    if (input.commission) {
+        const commission = input.commission;
+        const config = await tx.staffCommissionConfig.upsert({
+            where: { staffProfileId },
+            create: {
+                staffProfileId,
+                enabled: commission.enabled,
+                commissionType: commission.commissionType,
+                defaultCommissionPercent: commission.defaultCommissionPercent === undefined
+                    ? null
+                    : new Prisma.Decimal(commission.defaultCommissionPercent),
+                defaultFixedCommission: commission.defaultFixedCommission === undefined
+                    ? null
+                    : new Prisma.Decimal(commission.defaultFixedCommission),
+                effectiveDate: toDateOnly(commission.effectiveDate)!,
+                isActive: commission.isActive,
+            },
+            update: {
+                enabled: commission.enabled,
+                commissionType: commission.commissionType,
+                ...(commission.defaultCommissionPercent !== undefined
+                    ? { defaultCommissionPercent: new Prisma.Decimal(commission.defaultCommissionPercent) }
+                    : {}),
+                ...(commission.defaultFixedCommission !== undefined
+                    ? { defaultFixedCommission: new Prisma.Decimal(commission.defaultFixedCommission) }
+                    : {}),
+                ...(commission.effectiveDate !== undefined ? { effectiveDate: toDateOnly(commission.effectiveDate)! } : {}),
+                ...(commission.isActive !== undefined ? { isActive: commission.isActive } : {}),
+            },
+        });
+        if (commission.rules !== undefined) {
+            await tx.staffCommissionRule.deleteMany({ where: { configId: config.id } });
+            if (rules.length) {
+                await tx.staffCommissionRule.createMany({
+                    data: rules.map((rule: any) => ({
+                        configId: config.id,
+                        serviceId: rule.serviceId,
+                        categoryId: rule.categoryId,
+                        rateType: rule.rateType,
+                        rate: new Prisma.Decimal(rule.rate),
+                    })),
+                });
+            }
+        }
+    }
+
+    if (input.schedule) {
+        const schedule = input.schedule;
+        const current = await tx.staffWorkingSchedule.findUnique({ where: { staffProfileId } });
+        const combined = { ...current, ...schedule };
+        const timePairs = [
+            [combined.shiftStartTime, combined.shiftEndTime, "Shift"],
+            [combined.breakStartTime, combined.breakEndTime, "Break"],
+        ];
+        for (const [start, end, label] of timePairs) {
+            if ((start && !end) || (!start && end) || (start && end && start >= end)) {
+                throw { status: 400, code: "INVALID_STAFF_SCHEDULE", message: `${label} start and end times must be provided as a valid increasing pair.` };
+            }
+        }
+        if ((combined.workingDays ?? []).some((day: string) => (combined.weeklyOffDays ?? []).includes(day))) {
+            throw { status: 400, code: "INVALID_STAFF_SCHEDULE", message: "A day cannot be both a working day and a weekly off day." };
+        }
+        await tx.staffWorkingSchedule.upsert({
+            where: { staffProfileId },
+            create: { staffProfileId, ...schedule },
+            update: schedule,
+        });
+    }
+}
 
 export const addStaffService = async (adminId: string, payload: any, adminRoles: string[] = []) => {
-    const hasPermission = await hasSalonPermission(payload.salonId, adminId, adminRoles);
-    if (!hasPermission) {
+    const requestedLocationId = payload.branchId || payload.salonId;
+    const requestedLocation = await prisma.salon.findUnique({
+        where: { id: requestedLocationId },
+        select: {
+            id: true,
+            parentId: true,
+            ownerId: true,
+            isActive: true,
+            parent: { select: { id: true, ownerId: true } },
+        },
+    });
+    if (!requestedLocation || (isVendorUser(adminRoles) && !requestedLocation.isActive)) {
+        throw { status: 400, code: "INVALID_STAFF_LOCATION", message: "Select an active Salon or Branch." };
+    }
+    const rootSalonId = requestedLocation.parent?.id ?? requestedLocation.id;
+    if (payload.branchId) {
+        const selectedSalon = await prisma.salon.findUnique({
+            where: { id: payload.salonId },
+            select: { id: true, parentId: true },
+        });
+        if (!selectedSalon || (selectedSalon.parentId ?? selectedSalon.id) !== rootSalonId) {
+            throw { status: 400, code: "STAFF_LOCATION_SALON_MISMATCH", message: "The selected Branch must belong to the selected Salon." };
+        }
+    }
+    const vendorId = requestedLocation.parent?.ownerId ?? requestedLocation.ownerId;
+    if (isVendorUser(adminRoles) && vendorId !== adminId) {
         throw { status: 403, message: "Forbidden: You don't have permission for this salon" };
     }
+    if (!await hasSalonPermission(rootSalonId, adminId, adminRoles)
+        || (requestedLocationId !== rootSalonId && !await hasSalonPermission(requestedLocationId, adminId, adminRoles))) {
+        throw { status: 403, message: "Forbidden: You don't have permission for this salon" };
+    }
+    const branchEnabled = await isBranchModuleEnabledForSalon(rootSalonId);
+    const assignedSalonId = branchEnabled ? requestedLocationId : rootSalonId;
 
     return prisma.$transaction(async (tx) => {
         const assignedLocation = await tx.salon.findUnique({
-            where: { id: payload.salonId },
-            select: { id: true, isActive: true },
+            where: { id: assignedSalonId },
+            select: { id: true, isActive: true, parentId: true, ownerId: true },
         });
         if (!assignedLocation || (isVendorUser(adminRoles) && !assignedLocation.isActive)) {
             throw { status: 400, code: "INVALID_STAFF_LOCATION", message: "Select an active Salon or Branch." };
@@ -51,6 +294,8 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
                     phone: payload.user.phone,
                     countryCode: payload.user.countryCode || "+91",
                     password: hashedPassword,
+                    gender: payload.user.gender,
+                    dob: payload.user.dob ? toDateOnly(payload.user.dob) : undefined,
                 },
                 select: { id: true },
             });
@@ -68,10 +313,25 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
             update: {},
             create: { userId: staffUserId, roleId: staffRole.id },
         });
+        const staffProfileInput = payload.profile;
+        const profileData = buildStaffProfileData(staffProfileInput);
+        const staffProfile = await ensureStaffProfile(
+            tx,
+            staffUserId,
+            vendorId,
+            toDateOnly(staffProfileInput?.employment?.joiningDate) ?? new Date(),
+        );
+        if (Object.keys(profileData).length) {
+            await tx.staffProfile.update({ where: { id: staffProfile.id }, data: profileData });
+        }
+        if (staffProfileInput) {
+            await persistStaffProfileRelations(tx, staffProfile.id, vendorId, staffProfileInput);
+        }
         const created = await tx.salonStaff.create({
             data: {
                 userId: staffUserId,
-                salonId: payload.salonId,
+                salonId: assignedSalonId,
+                staffProfileId: staffProfile.id,
                 role: payload.role,
                 staffRoleId: payload.staffRoleId,
                 isActive: payload.isActive ?? true,
@@ -80,8 +340,17 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
             include: {
                 user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true, isActive: true } },
                 salon: { include: { parent: { select: { id: true, name: true } } } },
+                staffProfile: {
+                    include: {
+                        serviceAssignments: { include: { service: { select: { id: true, name: true, categoryId: true } } } },
+                        workingSchedule: true,
+                    },
+                },
             },
         });
+        if (staffProfileInput?.bankDetails) {
+            await saveStaffBankDetails(tx, created.id, staffProfileInput.bankDetails);
+        }
         const isBranch = Boolean(created.salon.parent);
         return {
             ...created,
@@ -95,7 +364,10 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
 export const updateStaffService = async (staffId: string, adminId: string, payload: any, adminRoles: string[] = []) => {
     const staff = await prisma.salonStaff.findUnique({
         where: { id: staffId },
-        include: { salon: { select: { id: true, parentId: true } } },
+        include: {
+            user: { select: { firstName: true, lastName: true } },
+            salon: { select: { id: true, parentId: true, ownerId: true, parent: { select: { ownerId: true } } } },
+        },
     });
     if (!staff) throw { status: 404, message: "Staff record not found" };
 
@@ -113,6 +385,8 @@ export const updateStaffService = async (staffId: string, adminId: string, paylo
 
     return prisma.$transaction(async (tx) => {
         let assignedSalonId = staff.salonId;
+        const currentRootId = staff.salon.parentId ?? staff.salonId;
+        const branchEnabled = await isBranchModuleEnabledForSalon(currentRootId);
         if (targetSalonId !== undefined) {
             const target = await tx.salon.findUnique({
                 where: { id: targetSalonId },
@@ -130,19 +404,19 @@ export const updateStaffService = async (staffId: string, adminId: string, paylo
             if (isVendorUser(adminRoles) && target.ownerId !== adminId && target.parent?.ownerId !== adminId) {
                 throw { status: 403, code: "STAFF_LOCATION_ACCESS_DENIED", message: "You don't have permission to assign this Staff member to that Salon or Branch." };
             }
-            const currentRootId = staff.salon.parentId ?? staff.salonId;
             const targetRootId = target.parentId ?? target.id;
             if (targetRootId !== currentRootId) {
                 throw { status: 400, code: "STAFF_LOCATION_SALON_MISMATCH", message: "The selected Branch must belong to the Staff member's Salon." };
             }
+            const normalizedTargetId = branchEnabled ? target.id : targetRootId;
             const duplicateAssignment = await tx.salonStaff.findFirst({
-                where: { userId: staff.userId, salonId: target.id, id: { not: staffId } },
+                where: { userId: staff.userId, salonId: normalizedTargetId, id: { not: staffId } },
                 select: { id: true },
             });
             if (duplicateAssignment) {
                 throw { status: 409, code: "STAFF_ALREADY_ASSIGNED", message: "This Staff member is already assigned to the selected Salon or Branch." };
             }
-            assignedSalonId = target.id;
+            assignedSalonId = normalizedTargetId;
         }
 
         const updated = await tx.salonStaff.update({
@@ -157,6 +431,7 @@ export const updateStaffService = async (staffId: string, adminId: string, paylo
             include: {
                 user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true, isActive: true } },
                 salon: { include: { parent: { select: { id: true, name: true } } } },
+                staffProfile: true,
             },
         });
         if (payload.user) {
@@ -166,14 +441,44 @@ export const updateStaffService = async (staffId: string, adminId: string, paylo
                 ...(payload.user.email !== undefined ? { email: payload.user.email.trim().toLowerCase() } : {}),
                 ...(payload.user.phone !== undefined ? { phone: payload.user.phone } : {}),
                 ...(payload.user.countryCode !== undefined ? { countryCode: payload.user.countryCode } : {}),
+                ...(payload.user.gender !== undefined ? { gender: payload.user.gender } : {}),
+                ...(payload.user.dob !== undefined ? { dob: payload.user.dob ? toDateOnly(payload.user.dob) : null } : {}),
             };
             if (Object.keys(userData).length) {
                 await tx.user.update({ where: { id: staff.userId }, data: userData });
             }
         }
+        const vendorId = staff.salon.parent?.ownerId ?? staff.salon.ownerId;
+        if (payload.profile) {
+            const profile = staff.staffProfileId
+                ? { id: staff.staffProfileId }
+                : await tx.staffProfile.findUnique({
+                    where: { vendorId_staffUserId: { vendorId, staffUserId: staff.userId } },
+                    select: { id: true },
+                });
+            if (!profile) throw { status: 404, code: "STAFF_PROFILE_NOT_FOUND", message: "Staff profile not found." };
+            await tx.staffProfile.update({ where: { id: profile.id }, data: buildStaffProfileData(payload.profile) });
+            await persistStaffProfileRelations(tx, profile.id, vendorId, payload.profile);
+            if (payload.profile.bankDetails) {
+                await saveStaffBankDetails(
+                    tx,
+                    staff.id,
+                    payload.profile.bankDetails,
+                    `${staff.user.firstName} ${staff.user.lastName || ""}`.trim(),
+                );
+            }
+        }
+        const updatedProfile = await tx.staffProfile.findUnique({
+            where: { vendorId_staffUserId: { vendorId, staffUserId: staff.userId } },
+            include: {
+                serviceAssignments: { include: { service: { select: { id: true, name: true, categoryId: true } } } },
+                workingSchedule: true,
+            },
+        });
         const isBranch = Boolean(updated.salon.parent);
         return {
             ...updated,
+            staffProfile: updatedProfile,
             mainSalonId: isBranch ? updated.salon.parent!.id : updated.salon.id,
             branchId: isBranch ? updated.salon.id : null,
             branch: isBranch ? { id: updated.salon.id, name: updated.salon.name } : null,
@@ -192,6 +497,16 @@ export const getStaffByIdService = async (staffId: string, userId: string, roles
             user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true, isActive: true } },
             salon: { include: { parent: { select: { id: true, name: true } } } },
             staffRole: true,
+            staffProfile: {
+                include: {
+                    workingSchedule: true,
+                    serviceAssignments: {
+                        include: {
+                            service: { select: { id: true, name: true, categoryId: true, salonId: true, isActive: true } },
+                        },
+                    },
+                },
+            },
         },
     });
     if (!staff) throw { status: 404, message: "Staff record not found" };
@@ -224,6 +539,22 @@ export const deleteStaffService = async (staffId: string, adminId: string, admin
 export const getAllStaffService = async (adminId: string, adminRoles: string[] = [], query: any = {}) => {
     const isAdmin = adminRoles.includes(APP_CONSTANTS.ROLES.ADMIN) || adminRoles.includes("SUPER_ADMIN");
     const isVendor = isVendorUser(adminRoles);
+    const branchModuleEnabled = isAdmin
+        ? true
+        : query.salonId
+            ? await isBranchModuleEnabledForSalon(query.salonId)
+            : query.branchId
+                ? await isBranchModuleEnabledForSalon(query.branchId)
+                : await isBranchModuleEnabledForActor({ userId: adminId, roles: adminRoles });
+    let salonFilterId = query.salonId;
+    const branchFilterId = branchModuleEnabled ? query.branchId : undefined;
+    if (!branchModuleEnabled && salonFilterId) {
+        const selectedSalon = await prisma.salon.findUnique({
+            where: { id: salonFilterId },
+            select: { id: true, parentId: true },
+        });
+        if (selectedSalon?.parentId) salonFilterId = selectedSalon.parentId;
+    }
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 10));
     const search = typeof query.search === "string" ? query.search.trim() : "";
@@ -268,6 +599,8 @@ export const getAllStaffService = async (adminId: string, adminRoles: string[] =
             { user: { lastName: { contains: search, mode: "insensitive" } } },
             { user: { email: { contains: search, mode: "insensitive" } } },
             { user: { phone: { contains: search, mode: "insensitive" } } },
+            { staffProfile: { employeeId: { contains: search, mode: "insensitive" } } },
+            { staffProfile: { designation: { contains: search, mode: "insensitive" } } },
             { role: { contains: search, mode: "insensitive" } },
             { staffRole: { name: { contains: search, mode: "insensitive" } } },
         ],
@@ -283,14 +616,23 @@ export const getAllStaffService = async (adminId: string, adminRoles: string[] =
             // A branch is represented by a child Salon. When both filters are
             // present, branchId is the membership location and salonId is its
             // parent; otherwise salonId retains the legacy direct filter.
-            query.salonId && !query.branchId ? { salonId: query.salonId } : {},
-            query.branchId ? {
-                salonId: query.branchId,
-                ...(query.salonId ? { salon: { parentId: query.salonId } } : {}),
+            salonFilterId && !branchFilterId
+                ? branchModuleEnabled
+                    ? { salonId: salonFilterId }
+                    : { OR: [{ salonId: salonFilterId }, { salon: { parentId: salonFilterId } }] }
+                : {},
+            branchFilterId ? {
+                salonId: branchFilterId,
+                ...(salonFilterId ? { salon: { parentId: salonFilterId } } : {}),
             } : {},
             query.status ? { isActive: query.status === "ACTIVE" } : {},
             query.role ? { role: { equals: query.role, mode: "insensitive" } } : {},
-            query.designation ? { staffRole: { name: { equals: query.designation, mode: "insensitive" } } } : {},
+            query.designation ? {
+                OR: [
+                    { staffRole: { name: { equals: query.designation, mode: "insensitive" } } },
+                    { staffProfile: { designation: { equals: query.designation, mode: "insensitive" } } },
+                ],
+            } : {},
             searchCondition,
         ],
     };
@@ -327,6 +669,14 @@ export const getAllStaffService = async (adminId: string, adminRoles: string[] =
                 select: { firstName: true, lastName: true }
             },
             staffRole: { select: { id: true, name: true } },
+            staffProfile: {
+                select: {
+                    employeeId: true,
+                    profilePhotoUrl: true,
+                    designation: true,
+                    employmentStatus: true,
+                },
+            },
         },
             orderBy,
         }),
@@ -391,8 +741,10 @@ export const getAllStaffService = async (adminId: string, adminRoles: string[] =
                 lastName: item.user.lastName,
                 email: item.user.email,
                 phone: item.user.phone,
-                avatar: null,
-                designation: item.staffRole?.name ?? item.role ?? null,
+                avatar: item.staffProfile?.profilePhotoUrl ?? null,
+                employeeId: item.staffProfile?.employeeId ?? null,
+                designation: item.staffProfile?.designation ?? item.staffRole?.name ?? item.role ?? null,
+                employmentStatus: item.staffProfile?.employmentStatus ?? null,
                 status: item.isActive && item.user.isActive !== false ? "ACTIVE" : "INACTIVE",
                 salon: isBranch ? item.salon.parent : { id: item.salon.id, name: item.salon.name },
                 branch: isBranch ? { id: item.salon.id, name: item.salon.name } : null,
@@ -713,13 +1065,19 @@ export const getMyProfileService = async (userId: string) => {
     const user = await prisma.user.findUnique({
         where: { id: userId },
         include: {
-            roles: { include: { role: true } },
             staffIn: {
+                where: { isActive: true },
+                orderBy: { createdAt: "asc" },
                 include: {
-                    salon: {
-                        include: { address: true }
+                    salon: { include: { address: true } },
+                    staffRole: true,
+                    staffProfile: {
+                        include: {
+                            commissionConfig: true,
+                            workingSchedule: true,
+                            serviceAssignments: { include: { service: { select: { name: true } } } },
+                        },
                     },
-                    staffRole: true
                 }
             }
         }
@@ -729,9 +1087,24 @@ export const getMyProfileService = async (userId: string) => {
 
     const staffRecord = user.staffIn[0];
     const salon = staffRecord?.salon;
+    const profile = staffRecord?.staffProfile;
+    const schedule = profile?.workingSchedule;
     const addressStr = salon?.address
         ? `${salon.address.line1}${salon.address.line2 ? ', ' + salon.address.line2 : ''}, ${salon.address.city}, ${salon.address.state}, ${salon.address.country} - ${salon.address.pincode}`
-        : "Sector 29, Gurgaon, Haryana, India";
+        : null;
+    const [reviewSummary, postCount, likeCount] = staffRecord ? await Promise.all([
+        prisma.review.aggregate({
+            where: { staffId: staffRecord.id, status: "PUBLISHED" },
+            _count: { _all: true },
+            _avg: { rating: true },
+        }),
+        prisma.feedPost.count({ where: { staffId: staffRecord.id, status: { not: "DELETED" } } }),
+        prisma.feedPostLike.count({ where: { post: { staffId: staffRecord.id } } }),
+    ]) : [{ _count: { _all: 0 }, _avg: { rating: null } }, 0, 0];
+    const commissionPercent = profile?.commissionConfig?.enabled
+        ? Number(profile.commissionConfig.defaultCommissionPercent ?? 0)
+        : 0;
+    const completedRequiredFields = [user.firstName, user.lastName, user.phone, profile?.joiningDate].filter(Boolean).length;
 
     return {
         id: user.id,
@@ -742,44 +1115,43 @@ export const getMyProfileService = async (userId: string) => {
         email: user.email,
         phone: user.phone,
         countryCode: user.countryCode,
-        gender: user.gender || "MALE",
-        avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80",
-        designation: staffRecord?.role || "Senior Hair Stylist",
+        gender: user.gender,
+        dateOfBirth: user.dob,
+        avatar: profile?.profilePhotoUrl ?? null,
+        designation: profile?.designation ?? staffRecord?.staffRole?.name ?? staffRecord?.role ?? null,
         role: "STAFF",
-        status: user.isActive ? "ACTIVE" : "INACTIVE",
+        status: profile?.employmentStatus ?? (user.isActive ? "ACTIVE" : "INACTIVE"),
         salon: salon ? {
             id: salon.id,
             name: salon.name,
             address: addressStr,
-            city: salon.address?.city || "Gurgaon",
-            state: salon.address?.state || "Haryana",
-            country: salon.address?.country || "India",
-            pincode: salon.address?.pincode || "122002",
+            city: salon.address?.city ?? null,
+            state: salon.address?.state ?? null,
+            country: salon.address?.country ?? null,
+            pincode: salon.address?.pincode ?? null,
             timings: salon.timings
         } : null,
-        specializations: [
-            "Hair Cut",
-            "Hair Styling",
-            "Hair Coloring",
-            "Beard Styling",
-            "Hair Spa"
-        ],
-        experience: "5 years",
-        commissionRate: "30%",
-        commissionRateNumber: 0.30,
-        rating: 4.8,
-        totalReviews: 126,
-        profileCompletion: 95,
-        availability: "Monday-Saturday",
-        workingHours: "10:00 AM - 8:00 PM",
-        breakHours: "2:00 PM - 3:00 PM",
-        bio: "Award-winning Senior Stylist specializing in modern fades, balayage color, and premium grooming.",
+        specializations: [...new Set([profile?.specialization, ...(profile?.skills ?? [])].filter(Boolean))],
+        experience: profile?.experienceYears ? `${profile.experienceYears.toString()} years` : null,
+        commissionRate: commissionPercent ? `${commissionPercent}%` : null,
+        commissionRateNumber: commissionPercent / 100,
+        rating: Number(reviewSummary._avg.rating ?? 0),
+        totalReviews: reviewSummary._count._all,
+        profileCompletion: Math.round(completedRequiredFields / 4 * 100),
+        availability: schedule?.workingDays.join(", ") ?? null,
+        workingHours: schedule?.shiftStartTime && schedule?.shiftEndTime
+            ? `${schedule.shiftStartTime} - ${schedule.shiftEndTime}`
+            : null,
+        breakHours: schedule?.breakStartTime && schedule?.breakEndTime
+            ? `${schedule.breakStartTime} - ${schedule.breakEndTime}`
+            : null,
+        bio: profile?.bio ?? null,
         stats: {
-            followers: 2450,
-            following: 180,
-            totalPosts: 12,
-            totalLikes: 3842,
-            totalViews: 18500
+            followers: 0,
+            following: 0,
+            totalPosts: postCount,
+            totalLikes: likeCount,
+            totalViews: 0
         },
         createdAt: user.createdAt,
         updatedAt: user.updatedAt
@@ -796,7 +1168,7 @@ export const getMyDashboardService = async (userId: string) => {
 
     const staffRecord = await prisma.salonStaff.findFirst({
         where: { userId },
-        include: { user: true, salon: true }
+        include: { user: true, salon: true, staffProfile: { include: { commissionConfig: true } } }
     });
 
     if (!staffRecord) throw { status: 404, message: "Staff record not found for this user" };
@@ -804,15 +1176,7 @@ export const getMyDashboardService = async (userId: string) => {
     const staffId = staffRecord.id;
 
     // 1. Today's completed bookings & revenue
-    const [todayCompletedBookings, todayCompletedPayments, todayServicesCount] = await Promise.all([
-        prisma.booking.findMany({
-            where: {
-                staffId,
-                bookingDate: { gte: todayStart, lte: todayEnd },
-                status: "DONE"
-            },
-            include: { services: true, customer: { select: { firstName: true, lastName: true, phone: true } } }
-        }),
+    const [todayCompletedPayments, todayServicesCount] = await Promise.all([
         prisma.payment.aggregate({
             where: {
                 status: "COMPLETED",
@@ -832,7 +1196,7 @@ export const getMyDashboardService = async (userId: string) => {
     ]);
 
     // 2. Month's completed bookings & revenue
-    const [monthServicesCount, monthRevenueResult] = await Promise.all([
+    const [monthServicesCount, monthRevenueResult, monthlyCommissions, monthlyPayouts] = await Promise.all([
         prisma.bookingService.count({
             where: {
                 booking: {
@@ -848,7 +1212,16 @@ export const getMyDashboardService = async (userId: string) => {
                 booking: { staffId, bookingDate: { gte: monthStart, lte: monthEnd } }
             },
             _sum: { amount: true }
-        })
+        }),
+        staffRecord.staffProfileId ? prisma.staffCommissionTransaction.aggregate({
+            where: { staffProfileId: staffRecord.staffProfileId, transactionDate: { gte: monthStart, lte: monthEnd } },
+            _sum: { commissionAmount: true },
+        }) : Promise.resolve({ _sum: { commissionAmount: null } }),
+        staffRecord.staffProfileId ? prisma.staffCommissionTransaction.groupBy({
+            by: ["payoutStatus"],
+            where: { staffProfileId: staffRecord.staffProfileId, transactionDate: { gte: monthStart, lte: monthEnd } },
+            _sum: { commissionAmount: true },
+        }) : Promise.resolve([]),
     ]);
 
     // 3. Upcoming bookings for today
@@ -888,15 +1261,16 @@ export const getMyDashboardService = async (userId: string) => {
         }
     });
 
-    const todayEarnings = todayCompletedPayments._sum.amount || (todayCompletedBookings.reduce((sum, b) => sum + b.finalAmount, 0)) || 4200;
-    const todayServices = todayServicesCount || 7;
-
-    const monthlyRevenue = monthRevenueResult._sum.amount || 125000;
-    const monthlyServices = monthServicesCount || 156;
-    const commissionRate = 0.30;
-    const monthlyCommission = Math.round(monthlyRevenue * commissionRate); // ₹37,500
-    const paidCommission = 25000;
-    const pendingCommission = Math.max(0, monthlyCommission - paidCommission); // ₹12,500
+    const todayEarnings = Number(todayCompletedPayments._sum.amount ?? 0);
+    const todayServices = todayServicesCount;
+    const monthlyRevenue = Number(monthRevenueResult._sum.amount ?? 0);
+    const monthlyServices = monthServicesCount;
+    const commissionRate = Number(staffRecord.staffProfile?.commissionConfig?.defaultCommissionPercent ?? 0) / 100;
+    const monthlyCommission = Number(monthlyCommissions._sum.commissionAmount ?? 0);
+    const paidCommission = monthlyPayouts.find(({ payoutStatus }) => payoutStatus === "PAID")?._sum.commissionAmount ?? 0;
+    const pendingCommission = monthlyPayouts
+        .filter(({ payoutStatus }) => payoutStatus === "PENDING" || payoutStatus === "PROCESSING")
+        .reduce((sum, item) => sum + Number(item._sum.commissionAmount ?? 0), 0);
 
     return {
         greeting: `👋 Hi ${staffRecord.user.firstName}!`,
@@ -904,38 +1278,38 @@ export const getMyDashboardService = async (userId: string) => {
             id: staffRecord.id,
             userId: staffRecord.userId,
             name: `${staffRecord.user.firstName} ${staffRecord.user.lastName || ''}`.trim(),
-            designation: staffRecord.role || "Senior Hair Stylist",
+            designation: staffRecord.staffProfile?.designation ?? staffRecord.role,
             salonName: staffRecord.salon.name
         },
         badge: {
-            isTopPerformer: true,
-            title: "🏆 Top Performer This Month!",
-            rank: 1,
-            totalStaff: 12
+            isTopPerformer: false,
+            title: null,
+            rank: null,
+            totalStaff: null
         },
         todaySummary: {
             services: todayServices,
             earnings: todayEarnings,
-            targetServices: 8,
-            targetEarnings: 5000,
-            completionRate: "87.5%"
+            targetServices: null,
+            targetEarnings: null,
+            completionRate: null
         },
         monthlyCommission: {
-            period: "March 2026",
+            period: now.toLocaleString("en", { month: "long", year: "numeric" }),
             services: monthlyServices,
             revenue: monthlyRevenue,
-            commissionRate: "30%",
+            commissionRate: commissionRate ? `${commissionRate * 100}%` : null,
             commissionRateValue: commissionRate,
             commissionAmount: monthlyCommission,
-            paidAmount: paidCommission,
+            paidAmount: Number(paidCommission),
             pendingAmount: pendingCommission,
-            nextPayoutDate: "1 Apr 2026",
-            status: "ON_TRACK"
+            nextPayoutDate: null,
+            status: pendingCommission > 0 ? "PENDING" : "CURRENT"
         },
         todayAttendance: {
-            status: todayAttendance?.status || "PRESENT",
-            checkIn: "09:42 AM",
-            expectedCheckOut: "07:30 PM",
+            status: todayAttendance?.status ?? null,
+            checkIn: null,
+            expectedCheckOut: null,
             markedAt: todayAttendance?.createdAt
         },
         inProgressServices: inProgressToday.map(b => ({
@@ -1014,193 +1388,235 @@ export const getMyAppointmentsService = async (userId: string, query: any = {}) 
 };
 
 export const getMyEarningsService = async (userId: string) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId } });
+    const staffRecord = await prisma.salonStaff.findFirst({
+        where: { userId, isActive: true },
+        include: { staffProfile: { include: { commissionConfig: true } } },
+        orderBy: { createdAt: "asc" },
+    });
     if (!staffRecord) throw { status: 404, message: "Staff record not found" };
 
     const now = new Date();
     const todayStart = startOfDay(now);
     const todayEnd = endOfDay(now);
-
     const yesterdayStart = startOfDay(subDays(now, 1));
     const yesterdayEnd = endOfDay(subDays(now, 1));
-
     const weekStart = startOfDay(subDays(now, 7));
     const prevWeekStart = startOfDay(subDays(now, 14));
     const prevWeekEnd = endOfDay(subDays(now, 7));
-
     const monthStart = startOfDay(new Date(now.getFullYear(), now.getMonth(), 1));
-
-    const [todayDone, yesterdayDone, thisWeekDone, prevWeekDone, monthDone, allCompleted] = await Promise.all([
-        prisma.booking.findMany({ where: { staffId: staffRecord.id, status: 'DONE', bookingDate: { gte: todayStart, lte: todayEnd } }, include: { services: true } }),
-        prisma.booking.findMany({ where: { staffId: staffRecord.id, status: 'DONE', bookingDate: { gte: yesterdayStart, lte: yesterdayEnd } }, include: { services: true } }),
-        prisma.booking.findMany({ where: { staffId: staffRecord.id, status: 'DONE', bookingDate: { gte: weekStart, lte: todayEnd } }, include: { services: true } }),
-        prisma.booking.findMany({ where: { staffId: staffRecord.id, status: 'DONE', bookingDate: { gte: prevWeekStart, lte: prevWeekEnd } }, include: { services: true } }),
-        prisma.booking.findMany({ where: { staffId: staffRecord.id, status: 'DONE', bookingDate: { gte: monthStart, lte: todayEnd } }, include: { services: true } }),
-        prisma.booking.findMany({
-            where: { staffId: staffRecord.id, status: 'DONE' },
-            include: { customer: { select: { firstName: true, lastName: true } }, services: true, payments: true },
-            orderBy: { bookingDate: 'desc' },
-            take: 50
-        })
+    const staffProfileId = staffRecord.staffProfileId ?? staffRecord.staffProfile?.id;
+    if (!staffProfileId) throw { status: 404, code: "STAFF_PROFILE_NOT_FOUND", message: "Staff profile not found." };
+    const aggregatePeriod = (start: Date, end: Date) => prisma.staffCommissionTransaction.aggregate({
+        where: { staffProfileId, transactionDate: { gte: start, lte: end } },
+        _count: { _all: true },
+        _sum: { transactionAmount: true, commissionAmount: true },
+    });
+    const [today, yesterday, thisWeek, previousWeek, thisMonth, recentTransactions] = await Promise.all([
+        aggregatePeriod(todayStart, todayEnd),
+        aggregatePeriod(yesterdayStart, yesterdayEnd),
+        aggregatePeriod(weekStart, todayEnd),
+        aggregatePeriod(prevWeekStart, prevWeekEnd),
+        aggregatePeriod(monthStart, todayEnd),
+        prisma.staffCommissionTransaction.findMany({
+            where: { staffProfileId },
+            include: {
+                booking: {
+                    select: {
+                        id: true,
+                        bookingDate: true,
+                        status: true,
+                        customer: { select: { firstName: true, lastName: true } },
+                        payments: { select: { status: true, method: true } },
+                    },
+                },
+                service: { select: { name: true } },
+            },
+            orderBy: { transactionDate: "desc" },
+            take: 50,
+        }),
     ]);
-
-    const sumAmounts = (arr: any[]) => arr.reduce((s, b) => s + b.finalAmount, 0);
-
-    const todayGross = sumAmounts(todayDone) || 4200;
-    const yesterdayGross = sumAmounts(yesterdayDone) || 4800;
-    const thisWeekGross = sumAmounts(thisWeekDone) || 31200;
-    const prevWeekGross = sumAmounts(prevWeekDone) || 34500;
-    const monthGross = sumAmounts(monthDone) || 125000;
+    const commissionRate = Number(staffRecord.staffProfile?.commissionConfig?.defaultCommissionPercent ?? 0) / 100;
+    const period = (result: typeof today) => ({
+        services: result._count._all,
+        grossAmount: Number(result._sum.transactionAmount ?? 0),
+        commission: Number(result._sum.commissionAmount ?? 0),
+    });
 
     return {
         currency: "INR",
-        commissionRate: "30%",
-        commissionRateNumber: 0.30,
+        commissionRate: commissionRate ? `${commissionRate * 100}%` : null,
+        commissionRateNumber: commissionRate,
         periods: {
-            today: { services: todayDone.length || 7, grossAmount: todayGross, commission: Math.round(todayGross * 0.30) },
-            yesterday: { services: yesterdayDone.length || 6, grossAmount: yesterdayGross, commission: Math.round(yesterdayGross * 0.30) },
-            thisWeek: { services: thisWeekDone.length || 38, grossAmount: thisWeekGross, commission: Math.round(thisWeekGross * 0.30) },
-            previousWeek: { services: prevWeekDone.length || 42, grossAmount: prevWeekGross, commission: Math.round(prevWeekGross * 0.30) },
-            thisMonth: { services: monthDone.length || 156, grossAmount: monthGross, commission: Math.round(monthGross * 0.30) }
+            today: period(today),
+            yesterday: period(yesterday),
+            thisWeek: period(thisWeek),
+            previousWeek: period(previousWeek),
+            thisMonth: period(thisMonth),
         },
-        recentEarnings: allCompleted.map(b => ({
-            id: b.id,
-            date: b.bookingDate,
-            customerName: `${b.customer.firstName} ${b.customer.lastName || ''}`.trim(),
-            serviceName: b.services.map(s => s.name).join(", "),
-            grossAmount: b.finalAmount,
-            discount: b.discountAmount,
-            netAmount: b.finalAmount,
-            commissionRate: "30%",
-            commissionAmount: Math.round(b.finalAmount * 0.30),
-            paymentStatus: b.payments[0]?.status || 'COMPLETED',
-            paymentMethod: b.payments[0]?.method || 'UPI'
+        recentEarnings: recentTransactions.map((transaction) => ({
+            id: transaction.id,
+            bookingId: transaction.bookingId,
+            date: transaction.transactionDate,
+            customerName: `${transaction.booking.customer.firstName} ${transaction.booking.customer.lastName || ""}`.trim(),
+            serviceName: transaction.service?.name ?? "Service",
+            grossAmount: Number(transaction.transactionAmount),
+            discount: 0,
+            netAmount: Number(transaction.transactionAmount),
+            commissionRate: transaction.commissionType === "PERCENTAGE" ? `${transaction.commissionRate}%` : null,
+            commissionAmount: Number(transaction.commissionAmount),
+            paymentStatus: transaction.booking.payments[0]?.status ?? "COMPLETED",
+            paymentMethod: transaction.booking.payments[0]?.method ?? null,
+            approvalStatus: transaction.approvalStatus,
+            payoutStatus: transaction.payoutStatus,
         }))
     };
 };
 
 export const getMyCommissionsService = async (userId: string) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId } });
+    const staffRecord = await prisma.salonStaff.findFirst({
+        where: { userId, isActive: true },
+        include: { staffProfile: true },
+        orderBy: { createdAt: "asc" },
+    });
     if (!staffRecord) throw { status: 404, message: "Staff record not found" };
-
+    const staffProfileId = staffRecord.staffProfileId ?? staffRecord.staffProfile?.id;
+    if (!staffProfileId) throw { status: 404, code: "STAFF_PROFILE_NOT_FOUND", message: "Staff profile not found." };
+    const now = new Date();
+    const monthStart = startOfDay(new Date(now.getFullYear(), now.getMonth(), 1));
+    const [currentMonth, payoutGroups, transactions] = await Promise.all([
+        prisma.staffCommissionTransaction.aggregate({
+            where: { staffProfileId, transactionDate: { gte: monthStart, lte: now } },
+            _sum: { transactionAmount: true, commissionAmount: true },
+        }),
+        prisma.staffCommissionTransaction.groupBy({
+            by: ["payoutStatus"],
+            where: { staffProfileId, transactionDate: { gte: monthStart, lte: now } },
+            _sum: { commissionAmount: true },
+        }),
+        prisma.staffCommissionTransaction.findMany({
+            where: { staffProfileId },
+            include: {
+                booking: { select: { id: true, bookingDate: true } },
+                service: { select: { name: true } },
+            },
+            orderBy: { transactionDate: "desc" },
+            take: 100,
+        }),
+    ]);
+    const paidCommission = Number(payoutGroups.find(({ payoutStatus }) => payoutStatus === "PAID")?._sum.commissionAmount ?? 0);
+    const pendingCommission = payoutGroups
+        .filter(({ payoutStatus }) => payoutStatus === "PENDING" || payoutStatus === "PROCESSING")
+        .reduce((sum, item) => sum + Number(item._sum.commissionAmount ?? 0), 0);
     return {
         summary: {
-            currentMonth: "March 2026",
-            totalRevenue: 125000,
-            commissionRate: "30%",
-            commissionAmount: 37500,
-            paidCommission: 25000,
-            pendingCommission: 12500,
-            nextPayoutDate: "1 Apr 2026"
+            currentMonth: now.toLocaleString("en", { month: "long", year: "numeric" }),
+            totalRevenue: Number(currentMonth._sum.transactionAmount ?? 0),
+            commissionAmount: Number(currentMonth._sum.commissionAmount ?? 0),
+            paidCommission,
+            pendingCommission,
+            nextPayoutDate: null,
         },
-        payoutHistory: [
-            {
-                id: "PAY-COMM-001",
-                paymentDate: "2026-03-05T12:00:00.000Z",
-                amount: 10000,
-                period: "1 Mar 2026 - 5 Mar 2026",
-                status: "PAID",
-                method: "BANK_TRANSFER",
-                transactionId: "TXN-CMS-9921",
-                salonId: staffRecord.salonId
-            },
-            {
-                id: "PAY-COMM-002",
-                paymentDate: "2026-03-15T12:00:00.000Z",
-                amount: 15000,
-                period: "6 Mar 2026 - 15 Mar 2026",
-                status: "PAID",
-                method: "BANK_TRANSFER",
-                transactionId: "TXN-CMS-9948",
-                salonId: staffRecord.salonId
-            },
-            {
-                id: "PAY-COMM-003",
-                paymentDate: "2026-04-01T10:00:00.000Z",
-                amount: 12500,
-                period: "16 Mar 2026 - 31 Mar 2026",
-                status: "PENDING",
-                method: "BANK_TRANSFER",
-                transactionId: null,
-                salonId: staffRecord.salonId
-            }
-        ]
+        payoutHistory: transactions.map((transaction) => ({
+            id: transaction.id,
+            bookingId: transaction.bookingId,
+            service: transaction.service?.name ?? "Service",
+            paymentDate: transaction.transactionDate,
+            amount: Number(transaction.commissionAmount),
+            status: transaction.payoutStatus,
+            approvalStatus: transaction.approvalStatus,
+        })),
     };
 };
 
 export const getMyScheduleService = async (userId: string) => {
-    return {
-        workingHours: {
-            monday: "10:00 AM - 8:00 PM",
-            tuesday: "10:00 AM - 8:00 PM",
-            wednesday: "10:00 AM - 8:00 PM",
-            thursday: "10:00 AM - 8:00 PM",
-            friday: "10:00 AM - 8:00 PM",
-            saturday: "10:00 AM - 8:00 PM",
-            sunday: "OFF"
+    const staffRecords = await prisma.salonStaff.findMany({
+        where: { userId, isActive: true },
+        include: { staffProfile: { include: { workingSchedule: true } } },
+        orderBy: { createdAt: "asc" },
+    });
+    if (!staffRecords.length) throw { status: 404, message: "Staff record not found" };
+    const staffIds = staffRecords.map(({ id }) => id);
+    const schedule = staffRecords.find((record) => record.staffProfile?.workingSchedule)?.staffProfile?.workingSchedule;
+    const bookings = await prisma.booking.findMany({
+        where: {
+            staffId: { in: staffIds },
+            bookingDate: { gte: startOfDay(new Date()), lte: endOfDay(new Date()) },
         },
-        breakTime: "2:00 PM - 3:00 PM",
-        slotsToday: [
-            { time: "09:30 AM - 10:15 AM", status: "COMPLETED", service: "Men's Haircut", customer: "Rohan Verma", price: 500 },
-            { time: "10:30 AM - 11:15 AM", status: "COMPLETED", service: "Premium Haircut", customer: "Aarav Patel", price: 800 },
-            { time: "11:30 AM - 12:15 PM", status: "COMPLETED", service: "Head Massage", customer: "Vikas Mehta", price: 600 },
-            { time: "12:30 PM - 01:15 PM", status: "COMPLETED", service: "Men's Haircut", customer: "Karan Kapoor", price: 500 },
-            { time: "01:15 PM - 02:00 PM", status: "CANCELLED", service: "Men's Haircut", customer: "Arjun Nair", price: 500 },
-            { time: "02:00 PM - 03:00 PM", status: "BREAK", service: "Lunch Break", customer: null, price: 0 },
-            { time: "03:00 PM - 03:45 PM", status: "IN_PROGRESS", service: "Premium Haircut", customer: "Aman Verma", price: 800 },
-            { time: "04:00 PM - 05:00 PM", status: "IN_PROGRESS", service: "Hair Spa", customer: "Vikas Mehta", price: 1200 },
-            { time: "05:30 PM - 06:30 PM", status: "UPCOMING", service: "Hair Spa", customer: "Rohan Verma", price: 1200 },
-            { time: "07:00 PM - 07:45 PM", status: "UPCOMING", service: "Beard Styling", customer: "Siddharth Malhotra", price: 350 },
-            { time: "07:45 PM - 08:00 PM", status: "AVAILABLE", service: null, customer: null, price: 0 }
-        ]
+        include: {
+            customer: { select: { firstName: true, lastName: true } },
+            services: true,
+        },
+        orderBy: { bookingDate: "asc" },
+    });
+    const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+    const workingDays = schedule?.workingDays ?? [];
+    const weeklyOffDays = schedule?.weeklyOffDays ?? [];
+    return {
+        workingHours: Object.fromEntries(days.map((day) => [
+            day.toLowerCase(),
+            weeklyOffDays.includes(day) || !workingDays.includes(day)
+                ? "OFF"
+                : schedule?.shiftStartTime && schedule?.shiftEndTime
+                    ? `${schedule.shiftStartTime} - ${schedule.shiftEndTime}`
+                    : null,
+        ])),
+        breakTime: schedule?.breakStartTime && schedule?.breakEndTime
+            ? `${schedule.breakStartTime} - ${schedule.breakEndTime}`
+            : null,
+        slotsToday: bookings.map((booking) => ({
+            id: booking.id,
+            time: booking.bookingDate,
+            status: booking.status,
+            service: booking.services.map((service) => service.name).join(", "),
+            customer: `${booking.customer.firstName} ${booking.customer.lastName || ""}`.trim(),
+            price: booking.finalAmount,
+        })),
     };
 };
 
 export const getMyReviewsService = async (userId: string) => {
+    const memberships = await prisma.salonStaff.findMany({ where: { userId }, select: { id: true } });
+    const staffIds = memberships.map(({ id }) => id);
+    if (!staffIds.length) throw { status: 404, message: "Staff record not found" };
+    const [reviews, groupedRatings, summary] = await Promise.all([
+        prisma.review.findMany({
+            where: { staffId: { in: staffIds }, status: "PUBLISHED" },
+            include: {
+                customer: { select: { firstName: true, lastName: true } },
+                booking: { include: { services: { select: { name: true } } } },
+            },
+            orderBy: { createdAt: "desc" },
+            take: 100,
+        }),
+        prisma.review.groupBy({
+            by: ["rating"],
+            where: { staffId: { in: staffIds }, status: "PUBLISHED" },
+            _count: { _all: true },
+        }),
+        prisma.review.aggregate({
+            where: { staffId: { in: staffIds }, status: "PUBLISHED" },
+            _count: { _all: true },
+            _avg: { rating: true },
+        }),
+    ]);
+    const ratingDistribution = Object.fromEntries([1, 2, 3, 4, 5].map((rating) => [
+        String(rating),
+        groupedRatings.find((item) => item.rating === rating)?._count._all ?? 0,
+    ]));
     return {
         summary: {
-            averageRating: 4.8,
-            totalReviews: 126,
-            ratingDistribution: {
-                "5": 22,
-                "4": 6,
-                "3": 2,
-                "2": 0,
-                "1": 0
-            }
+            averageRating: Number(summary._avg.rating ?? 0),
+            totalReviews: summary._count._all,
+            ratingDistribution,
         },
-        reviews: [
-            { id: "REV-001", customerName: "Aarav Patel", rating: 5, service: "Men's Haircut", comment: "Rahul is a master stylist! Best fade haircut I have had in Gurgaon.", date: "2026-03-08" },
-            { id: "REV-002", customerName: "Rohan Verma", rating: 5, service: "Hair Spa", comment: "Super relaxing hair spa and massage. Highly recommended!", date: "2026-03-08" },
-            { id: "REV-003", customerName: "Vikas Mehta", rating: 5, service: "Premium Haircut", comment: "Very professional, paid great attention to detail.", date: "2026-03-07" },
-            { id: "REV-004", customerName: "Aman Verma", rating: 5, service: "Hair Coloring", comment: "Amazing balayage shade, exactly what I requested.", date: "2026-03-07" },
-            { id: "REV-005", customerName: "Siddharth Malhotra", rating: 4, service: "Beard Styling", comment: "Sharp beard trim and hot towel finish.", date: "2026-03-06" },
-            { id: "REV-006", customerName: "Karan Kapoor", rating: 5, service: "Men's Haircut", comment: "Clean salon, punctual appointment, great haircut.", date: "2026-03-06" },
-            { id: "REV-007", customerName: "Arjun Nair", rating: 5, service: "Head Massage", comment: "Pure bliss! Relieved all my headache and stress.", date: "2026-03-05" },
-            { id: "REV-008", customerName: "Aditya Singhania", rating: 4, service: "Hair Treatment", comment: "Noticeable difference in hair texture and shine.", date: "2026-03-05" },
-            { id: "REV-009", customerName: "Neha Gupta", rating: 5, service: "Hair Styling", comment: "Styled my hair perfectly for a party. Received so many compliments!", date: "2026-03-04" },
-            { id: "REV-010", customerName: "Ananya Sen", rating: 5, service: "Hair Spa", comment: "Luxe experience, premium products used.", date: "2026-03-04" },
-            { id: "REV-011", customerName: "Priya Iyer", rating: 4, service: "Facial", comment: "Glowing skin after the facial, very gentle technique.", date: "2026-03-03" },
-            { id: "REV-012", customerName: "Pooja Deshmukh", rating: 5, service: "Hair Treatment", comment: "My damaged hair feels completely revitalized.", date: "2026-03-03" },
-            { id: "REV-013", customerName: "Sneha Kulkarni", rating: 5, service: "Hair Coloring", comment: "Flawless highlights! Rahul really understands hair color tones.", date: "2026-03-02" },
-            { id: "REV-014", customerName: "Divya Rao", rating: 3, service: "Haircut", comment: "Decent haircut, but wait time was 10 mins.", date: "2026-03-02" },
-            { id: "REV-015", customerName: "Riya Mukherjee", rating: 5, service: "Premium Grooming", comment: "Complete package was worth every rupee.", date: "2026-03-01" },
-            { id: "REV-016", customerName: "Tanvi Joshi", rating: 5, service: "Hair Spa", comment: "The steam treatment and massage were top notch.", date: "2026-03-01" },
-            { id: "REV-017", customerName: "Meera Nambiar", rating: 4, service: "Hair Styling", comment: "Very chic blowout and curling.", date: "2026-02-28" },
-            { id: "REV-018", customerName: "Kavita Reddy", rating: 5, service: "Men's Haircut", comment: "Brought my brother here, Rahul gave him a sharp corporate look.", date: "2026-02-28" },
-            { id: "REV-019", customerName: "Simran Kaur", rating: 5, service: "Hair Treatment", comment: "Best hair salon in Sector 29!", date: "2026-02-27" },
-            { id: "REV-020", customerName: "Preeti Agarwal", rating: 4, service: "Facial", comment: "Relaxing environment and friendly staff.", date: "2026-02-27" },
-            { id: "REV-021", customerName: "Ishaan Sharma", rating: 5, service: "Beard Styling", comment: "Precision beard contouring, very happy.", date: "2026-02-26" },
-            { id: "REV-022", customerName: "Kabir Bhatia", rating: 5, service: "Premium Haircut", comment: "Rahul took time to consult before cutting. 10/10.", date: "2026-02-26" },
-            { id: "REV-023", customerName: "Tara Nambiar", rating: 3, service: "Hair Spa", comment: "Good service, ambient music could be softer.", date: "2026-02-25" },
-            { id: "REV-024", customerName: "Aarav Patel", rating: 5, service: "Men's Haircut", comment: "Regular customer now. Consistency is always top tier.", date: "2026-02-25" },
-            { id: "REV-025", customerName: "Rohan Verma", rating: 5, service: "Head Massage", comment: "Relieved my neck strain instantly.", date: "2026-02-24" },
-            { id: "REV-026", customerName: "Vikas Mehta", rating: 4, service: "Hair Styling", comment: "Stayed in place all evening through the event.", date: "2026-02-24" },
-            { id: "REV-027", customerName: "Aman Verma", rating: 5, service: "Premium Grooming", comment: "Full wedding grooming was done impeccably.", date: "2026-02-23" },
-            { id: "REV-028", customerName: "Siddharth Malhotra", rating: 5, service: "Haircut", comment: "Clean scissors work and great styling advice.", date: "2026-02-23" },
-            { id: "REV-029", customerName: "Karan Kapoor", rating: 5, service: "Hair Spa", comment: "Silky smooth hair result with Olaplex.", date: "2026-02-22" },
-            { id: "REV-030", customerName: "Arjun Nair", rating: 5, service: "Beard Styling", comment: "Best beard styling in town.", date: "2026-02-22" }
-        ]
+        reviews: reviews.map((review) => ({
+            id: review.id,
+            customerName: `${review.customer.firstName} ${review.customer.lastName || ""}`.trim(),
+            rating: review.rating,
+            service: review.booking.services.map((service) => service.name).join(", "),
+            comment: review.comment,
+            date: review.createdAt,
+        })),
     };
 };
 
@@ -1810,6 +2226,56 @@ const getRequiredStaffRecord = async (userId: string) => {
     return staffRecord;
 };
 
+async function saveStaffBankDetails(
+    tx: Prisma.TransactionClient,
+    staffId: string,
+    payload: any,
+    fallbackAccountHolderName?: string,
+) {
+    const current = await tx.staffBankDetails.findUnique({ where: { staffId } });
+    if (!current && (!payload.accountHolderName || !payload.bankName || !payload.accountNumber || !payload.ifscCode || !payload.accountType)) {
+        throw { status: 400, message: "Account holder, bank, account number, IFSC, and account type are required" };
+    }
+    const existingAccountNumber = safeDecrypt(current?.encryptedAccountNumber);
+    const isMasked = Boolean(payload.accountNumber && /^\*{4,}\d{4}$/.test(payload.accountNumber));
+    if (!payload.accountNumber && !existingAccountNumber) throw { status: 400, message: "Account number is required" };
+    if (isMasked && !existingAccountNumber) throw { status: 400, message: "A real account number is required" };
+
+    const ifscCode = (payload.ifscCode || current!.ifscCode).trim().toUpperCase();
+    const finalAccountNumber = isMasked ? existingAccountNumber! : payload.accountNumber || existingAccountNumber!;
+    const accountHolderName = payload.accountHolderName || current?.accountHolderName || fallbackAccountHolderName || "";
+    const bankName = payload.bankName || current?.bankName || "Unknown Bank";
+    const accountType = payload.accountType || current?.accountType;
+    return tx.staffBankDetails.upsert({
+        where: { staffId },
+        create: {
+            staffId,
+            accountHolderName,
+            bankName,
+            encryptedAccountNumber: encrypt(finalAccountNumber),
+            ifscCode,
+            bankCode: ifscCode.substring(0, 4),
+            accountType,
+            branchName: payload.branchName ?? null,
+            upiId: payload.upiId ?? null,
+            upiName: payload.upiName ?? null,
+        },
+        update: {
+            accountHolderName,
+            bankName,
+            encryptedAccountNumber: isMasked || !payload.accountNumber ? current!.encryptedAccountNumber : encrypt(finalAccountNumber),
+            ifscCode,
+            bankCode: ifscCode.substring(0, 4),
+            accountType,
+            branchName: payload.branchName === undefined ? current?.branchName : payload.branchName,
+            upiId: payload.upiId === undefined ? current?.upiId : payload.upiId,
+            upiName: payload.upiName === undefined ? current?.upiName : payload.upiName,
+            upiUri: null,
+            qrCode: null,
+        },
+    });
+}
+
 const maskAccountNumber = (accountNumber: string) => {
     if (!accountNumber) return "********0000";
     const digits = accountNumber.replace(/\D/g, "");
@@ -1819,11 +2285,7 @@ const maskAccountNumber = (accountNumber: string) => {
 
 const safeDecrypt = (ciphertext?: string | null): string | undefined => {
     if (!ciphertext) return undefined;
-    try {
-        return decrypt(ciphertext);
-    } catch {
-        return undefined;
-    }
+    return decrypt(ciphertext);
 };
 
 const serializeBankDetails = (details: any) => {
@@ -1857,49 +2319,9 @@ export const getMyBankDetailsService = async (userId: string) => {
 
 export const updateMyBankDetailsService = async (userId: string, payload: StaffBankDetailsInput) => {
     const staffRecord = await getRequiredStaffRecord(userId);
-    const current = await prisma.staffBankDetails.findUnique({ where: { staffId: staffRecord.id } });
-    if (!current && (!payload.accountHolderName || !payload.bankName || !payload.accountNumber || !payload.ifscCode || !payload.accountType)) {
-        throw { status: 400, message: "Account holder, bank, account number, IFSC, and account type are required" };
-    }
-    const accountNumber = payload.accountNumber;
-    const existingAccountNumber = safeDecrypt(current?.encryptedAccountNumber);
-    const isMasked = Boolean(accountNumber && /^\*{4,}\d{4}$/.test(accountNumber));
-    if (!accountNumber && !existingAccountNumber) throw { status: 400, message: "Account number is required" };
-    if (isMasked && !existingAccountNumber) throw { status: 400, message: "A real account number is required" };
-
-    const ifscCode = (payload.ifscCode || current!.ifscCode).trim().toUpperCase();
-    const finalAccountNumber = isMasked ? existingAccountNumber! : accountNumber || existingAccountNumber!;
-    const accountHolderName = payload.accountHolderName || current?.accountHolderName || `${staffRecord.user.firstName} ${staffRecord.user.lastName || ""}`.trim();
-    const bankName = payload.bankName || current?.bankName || "Unknown Bank";
-    const accountType = (payload.accountType || current?.accountType || "OTHER") as any;
-    const saved = await prisma.staffBankDetails.upsert({
-        where: { staffId: staffRecord.id },
-        create: {
-            staffId: staffRecord.id,
-            accountHolderName,
-            bankName,
-            encryptedAccountNumber: encrypt(finalAccountNumber),
-            ifscCode,
-            bankCode: ifscCode.substring(0, 4),
-            accountType,
-            branchName: payload.branchName ?? null,
-            upiId: payload.upiId ?? null,
-            upiName: payload.upiName ?? null,
-        },
-        update: {
-            accountHolderName,
-            bankName,
-            encryptedAccountNumber: isMasked || !accountNumber ? current!.encryptedAccountNumber : encrypt(finalAccountNumber),
-            ifscCode,
-            bankCode: ifscCode.substring(0, 4),
-            accountType,
-            branchName: payload.branchName === undefined ? current?.branchName : payload.branchName,
-            upiId: payload.upiId === undefined ? current?.upiId : payload.upiId,
-            upiName: payload.upiName === undefined ? current?.upiName : payload.upiName,
-            upiUri: null,
-            qrCode: null,
-        },
-    });
+    const saved = await prisma.$transaction((tx) =>
+        saveStaffBankDetails(tx, staffRecord.id, payload, `${staffRecord.user.firstName} ${staffRecord.user.lastName || ""}`.trim()),
+    );
     return serializeBankDetails(saved);
 };
 
@@ -2019,4 +2441,367 @@ export const getMyNotificationsService = async (userId: string) => {
     notificationStore.set(userId, notifications);
 
     return notifications;
+};
+
+const getManagedStaffProfile = async (staffId: string, actorId: string, roles: string[] = []) => {
+    const isAdmin = roles.includes(APP_CONSTANTS.ROLES.ADMIN) || roles.includes("SUPER_ADMIN");
+    if (!isAdmin && !isVendorUser(roles)) {
+        throw { status: 403, code: "STAFF_MANAGER_ACCESS_REQUIRED", message: "Only an authorized vendor or administrator can access staff records." };
+    }
+    const staff = await prisma.salonStaff.findUnique({
+        where: { id: staffId },
+        include: {
+            salon: { select: { id: true, ownerId: true, parent: { select: { ownerId: true } } } },
+            staffProfile: true,
+        },
+    });
+    if (!staff || !await hasSalonPermission(staff.salonId, actorId, roles)) {
+        throw { status: 404, message: "Staff record not found" };
+    }
+    const vendorId = staff.salon.parent?.ownerId ?? staff.salon.ownerId;
+    const profile = staff.staffProfile ?? await prisma.staffProfile.findUnique({
+        where: { vendorId_staffUserId: { vendorId, staffUserId: staff.userId } },
+    });
+    if (!profile || profile.vendorId !== vendorId) {
+        throw { status: 404, code: "STAFF_PROFILE_NOT_FOUND", message: "Staff profile not found." };
+    }
+    return { staff, profile, vendorId };
+};
+
+export const getStaffBankDetailsService = async (staffId: string, actorId: string, roles: string[] = []) => {
+    await getManagedStaffProfile(staffId, actorId, roles);
+    const details = await prisma.staffBankDetails.findUnique({ where: { staffId } });
+    return details ? serializeBankDetails(details) : null;
+};
+
+export const saveManagedStaffBankDetailsService = async (
+    staffId: string,
+    actorId: string,
+    roles: string[] = [],
+    payload: StaffBankDetailsInput,
+) => {
+    const { staff } = await getManagedStaffProfile(staffId, actorId, roles);
+    const saved = await prisma.$transaction((tx) =>
+        saveStaffBankDetails(tx, staff.id, payload),
+    );
+    return serializeBankDetails(saved);
+};
+
+export const getStaffSalaryService = async (staffId: string, actorId: string, roles: string[] = []) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    return prisma.staffSalaryDetails.findUnique({ where: { staffProfileId: profile.id } });
+};
+
+export const saveStaffSalaryService = async (staffId: string, actorId: string, roles: string[] = [], payload: any) => {
+    const { profile, vendorId } = await getManagedStaffProfile(staffId, actorId, roles);
+    await prisma.$transaction((tx) => persistStaffProfileRelations(tx, profile.id, vendorId, { salary: payload }));
+    return getStaffSalaryService(staffId, actorId, roles);
+};
+
+export const getStaffCommissionService = async (staffId: string, actorId: string, roles: string[] = []) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    return prisma.staffCommissionConfig.findUnique({
+        where: { staffProfileId: profile.id },
+        include: { rules: true },
+    });
+};
+
+export const saveStaffCommissionService = async (
+    staffId: string,
+    actorId: string,
+    roles: string[] = [],
+    payload: any,
+) => {
+    const { profile, vendorId } = await getManagedStaffProfile(staffId, actorId, roles);
+    await prisma.$transaction((tx) =>
+        persistStaffProfileRelations(tx, profile.id, vendorId, { commission: payload }),
+    );
+    return getStaffCommissionService(staffId, actorId, roles);
+};
+
+export const getStaffCommissionHistoryService = async (
+    staffId: string,
+    actorId: string,
+    roles: string[] = [],
+    query: any = {},
+) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    const [items, total] = await Promise.all([
+        prisma.staffCommissionTransaction.findMany({
+            where: { staffProfileId: profile.id },
+            include: {
+                booking: { select: { id: true, bookingDate: true, status: true } },
+                service: { select: { id: true, name: true } },
+            },
+            orderBy: { transactionDate: "desc" },
+            skip: (page - 1) * limit,
+            take: limit,
+        }),
+        prisma.staffCommissionTransaction.count({ where: { staffProfileId: profile.id } }),
+    ]);
+    return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+};
+
+export const getStaffCommissionSummaryService = async (actorId: string, roles: string[] = []) => {
+    const isAdmin = roles.includes(APP_CONSTANTS.ROLES.ADMIN) || roles.includes("SUPER_ADMIN");
+    const where = isAdmin ? {} : { staffProfile: { vendorId: actorId } };
+    const result = await prisma.staffCommissionTransaction.aggregate({
+        where,
+        _count: { _all: true },
+        _sum: { transactionAmount: true, commissionAmount: true },
+    });
+    const statuses = await prisma.staffCommissionTransaction.groupBy({
+        by: ["approvalStatus", "payoutStatus"],
+        where,
+        _count: { _all: true },
+        _sum: { commissionAmount: true },
+    });
+    return {
+        transactionCount: result._count._all,
+        transactionAmount: result._sum.transactionAmount ?? new Prisma.Decimal(0),
+        commissionAmount: result._sum.commissionAmount ?? new Prisma.Decimal(0),
+        statuses,
+    };
+};
+
+export const getStaffScheduleService = async (staffId: string, actorId: string, roles: string[] = []) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    return prisma.staffWorkingSchedule.findUnique({ where: { staffProfileId: profile.id } });
+};
+
+export const saveStaffScheduleService = async (staffId: string, actorId: string, roles: string[] = [], schedule: any) => {
+    const { profile, vendorId } = await getManagedStaffProfile(staffId, actorId, roles);
+    await prisma.$transaction((tx) => persistStaffProfileRelations(tx, profile.id, vendorId, { schedule }));
+    return getStaffScheduleService(staffId, actorId, roles);
+};
+
+const privateStaffDocumentDirectory = () =>
+    path.resolve(process.env.STAFF_DOCUMENT_STORAGE_DIR || path.join(process.cwd(), "private", "staff-documents"));
+
+export type StaffDocumentUpload = {
+    buffer: Buffer;
+    originalname: string;
+    mimetype: string;
+    size: number;
+};
+
+export const createStaffDocumentService = async (
+    staffId: string,
+    actorId: string,
+    roles: string[] = [],
+    metadata: { documentType: StaffDocumentType; documentNumber?: string; expiryDate?: string },
+    file: StaffDocumentUpload,
+) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    const extensions: Record<string, string> = {
+        "application/pdf": ".pdf",
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+    };
+    const extension = extensions[file.mimetype];
+    if (!extension || file.size <= 0 || file.size > 10 * 1024 * 1024) {
+        throw { status: 400, code: "INVALID_STAFF_DOCUMENT", message: "Upload a PDF, JPEG, or PNG file up to 10 MB." };
+    }
+    const storageKey = `${randomUUID()}${extension}`;
+    const directory = privateStaffDocumentDirectory();
+    const filePath = path.join(directory, storageKey);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(filePath, file.buffer, { flag: "wx" });
+    try {
+        const document = await prisma.staffDocument.create({
+            data: {
+                staffProfileId: profile.id,
+                documentType: metadata.documentType,
+                encryptedDocumentNumber: metadata.documentNumber ? encrypt(metadata.documentNumber) : null,
+                storageKey,
+                originalFileName: path.basename(file.originalname).replace(/[^\w.-]/g, "_").slice(0, 120) || `document${extension}`,
+                mimeType: file.mimetype,
+                expiryDate: toDateOnly(metadata.expiryDate),
+            },
+        });
+        return serializeStaffDocument(document, staffId);
+    } catch (error) {
+        await fs.rm(filePath, { force: true });
+        throw error;
+    }
+};
+
+const serializeStaffDocument = (document: any, staffId: string) => {
+    const number = safeDecrypt(document.encryptedDocumentNumber);
+    const normalized = number?.replace(/\s/g, "");
+    return {
+        id: document.id,
+        documentType: document.documentType,
+        documentNumber: normalized ? `${"*".repeat(Math.max(4, normalized.length - 4))}${normalized.slice(-4)}` : undefined,
+        originalFileName: document.originalFileName,
+        mimeType: document.mimeType,
+        verificationStatus: document.verificationStatus,
+        expiryDate: document.expiryDate,
+        uploadedAt: document.uploadedAt,
+        downloadUrl: `/api/v1/staff/${staffId}/documents/${document.id}/download`,
+    };
+};
+
+export const getStaffDocumentsService = async (staffId: string, actorId: string, roles: string[] = []) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    const documents = await prisma.staffDocument.findMany({
+        where: { staffProfileId: profile.id },
+        orderBy: { uploadedAt: "desc" },
+    });
+    return documents.map((document) => ({
+        ...serializeStaffDocument(document, staffId),
+    }));
+};
+
+export const getStaffDocumentFileService = async (
+    staffId: string,
+    documentId: string,
+    actorId: string,
+    roles: string[] = [],
+) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    const document = await prisma.staffDocument.findFirst({
+        where: { id: documentId, staffProfileId: profile.id },
+    });
+    if (!document) throw { status: 404, message: "Staff document not found." };
+    const filePath = path.join(privateStaffDocumentDirectory(), path.basename(document.storageKey));
+    return { filePath, mimeType: document.mimeType, fileName: document.originalFileName };
+};
+
+export const deleteStaffDocumentService = async (
+    staffId: string,
+    documentId: string,
+    actorId: string,
+    roles: string[] = [],
+) => {
+    const { profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    const document = await prisma.staffDocument.findFirst({
+        where: { id: documentId, staffProfileId: profile.id },
+        select: { id: true, storageKey: true },
+    });
+    if (!document) throw { status: 404, message: "Staff document not found." };
+    await prisma.staffDocument.delete({ where: { id: document.id } });
+    await fs.rm(path.join(privateStaffDocumentDirectory(), path.basename(document.storageKey)), { force: true });
+};
+
+export const getStaffBookingsService = async (staffId: string, actorId: string, roles: string[] = [], query: any = {}) => {
+    await getManagedStaffProfile(staffId, actorId, roles);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    const where: Prisma.BookingWhereInput = { staffId };
+    if (query.status) where.status = query.status;
+    const [items, total] = await Promise.all([
+        prisma.booking.findMany({
+            where,
+            include: {
+                services: { include: { service: { select: { id: true, name: true } } } },
+                customer: { select: { id: true, firstName: true, lastName: true } },
+            },
+            orderBy: { bookingDate: "desc" },
+            skip: (page - 1) * limit,
+            take: limit,
+        }),
+        prisma.booking.count({ where }),
+    ]);
+    return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+};
+
+export const getStaffAttendanceRecordsService = async (staffId: string, actorId: string, roles: string[] = [], query: any = {}) => {
+    await getManagedStaffProfile(staffId, actorId, roles);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 100));
+    const [items, total] = await Promise.all([
+        prisma.attendance.findMany({
+            where: { staffId },
+            orderBy: { date: "desc" },
+            skip: (page - 1) * limit,
+            take: limit,
+        }),
+        prisma.attendance.count({ where: { staffId } }),
+    ]);
+    return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+};
+
+export const getStaffPerformanceService = async (staffId: string, actorId: string, roles: string[] = []) => {
+    await getManagedStaffProfile(staffId, actorId, roles);
+    const [bookings, reviews, attendance] = await Promise.all([
+        prisma.booking.groupBy({
+            by: ["status"],
+            where: { staffId },
+            _count: { _all: true },
+            _sum: { totalPaid: true },
+        }),
+        prisma.review.aggregate({ where: { staffId, status: "PUBLISHED" }, _count: { _all: true }, _avg: { rating: true } }),
+        prisma.attendance.groupBy({ by: ["status"], where: { staffId }, _count: { _all: true } }),
+    ]);
+    const done = bookings.find(({ status }) => status === "DONE");
+    const totalAttendance = attendance.reduce((sum, item) => sum + item._count._all, 0);
+    const presentAttendance = attendance.reduce((sum, item) =>
+        sum + (item.status === "PRESENT" ? item._count._all : item.status === "HALF_DAY" ? item._count._all * 0.5 : 0), 0);
+    return {
+        bookings: bookings.reduce((sum, item) => sum + item._count._all, 0),
+        completedBookings: done?._count._all ?? 0,
+        completedRevenue: done?._sum.totalPaid ?? 0,
+        rating: Number(reviews._avg.rating ?? 0),
+        reviewCount: reviews._count._all,
+        attendancePercentage: totalAttendance ? Math.round((presentAttendance / totalAttendance) * 100) : 0,
+    };
+};
+
+export const getStaffProfileCompletionService = async (staffId: string, actorId: string, roles: string[] = []) => {
+    const { staff, profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    const [user, serviceCount, hasBankDetails, salary, commission, schedule, documentCount] = await Promise.all([
+        prisma.user.findUnique({
+            where: { id: staff.userId },
+            select: { firstName: true, lastName: true, phone: true },
+        }),
+        prisma.staffService.count({ where: { staffProfileId: profile.id } }),
+        prisma.staffBankDetails.count({ where: { staffId: staff.id } }),
+        prisma.staffSalaryDetails.count({ where: { staffProfileId: profile.id } }),
+        prisma.staffCommissionConfig.count({ where: { staffProfileId: profile.id } }),
+        prisma.staffWorkingSchedule.count({ where: { staffProfileId: profile.id } }),
+        prisma.staffDocument.count({ where: { staffProfileId: profile.id } }),
+    ]);
+    const sections = [
+        { name: "Personal Information", weight: 20, complete: Boolean(user?.firstName && user.lastName && user.phone) },
+        { name: "Employment Information", weight: 20, complete: Boolean(profile.employeeId && profile.joiningDate && profile.employmentStatus) },
+        { name: "Professional Information", weight: 15, complete: Boolean(profile.specialization || profile.skills.length || serviceCount || profile.professionalQualification) },
+        { name: "Bank Information", weight: 15, complete: hasBankDetails > 0 },
+        { name: "Salary and Commission", weight: 10, complete: salary > 0 || commission > 0 },
+        { name: "Working Schedule", weight: 10, complete: schedule > 0 },
+        { name: "Documents", weight: 10, complete: documentCount > 0 },
+    ];
+    const missingRequiredFields = [
+        ...(!user?.firstName ? ["firstName"] : []),
+        ...(!user?.lastName ? ["lastName"] : []),
+        ...(!user?.phone ? ["mobileNumber"] : []),
+        ...(!profile.joiningDate ? ["joiningDate"] : []),
+    ];
+    const completedSections = sections.filter(({ complete }) => complete).map(({ name }) => name);
+    const pendingSections = sections.filter(({ complete }) => !complete).map(({ name }) => name);
+    return {
+        completionPercentage: sections.filter(({ complete }) => complete).reduce((total, section) => total + section.weight, 0),
+        completedSections,
+        pendingSections,
+        missingRequiredFields,
+    };
+};
+
+export const updateStaffEmploymentStatusService = async (
+    staffId: string,
+    actorId: string,
+    roles: string[] = [],
+    status: "ACTIVE" | "INACTIVE" | "ON_LEAVE" | "SUSPENDED",
+) => {
+    const { staff, profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    await prisma.$transaction(async (tx) => {
+        await tx.staffProfile.update({ where: { id: profile.id }, data: { employmentStatus: status } });
+        await tx.salonStaff.updateMany({
+            where: { staffProfileId: profile.id },
+            data: { isActive: status === "ACTIVE" || status === "ON_LEAVE", updatedById: actorId },
+        });
+    });
+    return prisma.salonStaff.findUnique({ where: { id: staff.id }, include: { staffProfile: true } });
 };

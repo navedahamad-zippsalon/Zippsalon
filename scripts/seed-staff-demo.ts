@@ -1,5 +1,6 @@
 import "dotenv/config";
 import bcrypt from "bcrypt";
+import { ensureStaffProfile } from "../src/modules/staff/staff-profile.helper";
 import {
   PrismaClient,
   AttendanceStatus,
@@ -276,9 +277,11 @@ export async function seedStaffDemo() {
   });
 
   // Ensure SalonStaff linking Rahul to Gurgaon Salon
+  const staffProfile = await ensureStaffProfile(prisma, stylist.id, vendor.id);
   const staffRecord = await prisma.salonStaff.upsert({
     where: { userId_salonId: { userId: stylist.id, salonId: salon.id } },
     update: {
+      staffProfileId: staffProfile.id,
       role: "Senior Hair Stylist",
       staffRoleId: staffRole.id,
       isActive: true,
@@ -287,6 +290,7 @@ export async function seedStaffDemo() {
     create: {
       userId: stylist.id,
       salonId: salon.id,
+      staffProfileId: staffProfile.id,
       role: "Senior Hair Stylist",
       staffRoleId: staffRole.id,
       isActive: true,

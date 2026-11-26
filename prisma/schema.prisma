@@ -38,6 +38,8 @@ enum BookingMedium {
 enum BookingSource {
   APP
   WEB
+  DIRECT_LINK
+  WHATSAPP
 }
 
 enum PaymentMethod {
@@ -528,28 +530,32 @@ enum LanguageCode {
 }
 
 model User {
-  id                String       @id @default(uuid())
-  firstName         String
-  lastName          String?
-  email             String       @unique
-  phone             String
-  countryCode       String
-  password          String
-  passwordConfigured Boolean @default(true)
+  id                 String       @id @default(uuid())
+  firstName          String
+  lastName           String?
+  email              String       @unique
+  phone              String
+  countryCode        String
+  password           String
+  passwordConfigured Boolean      @default(true)
   profileCompletedAt DateTime?
-  isActive          Boolean      @default(true)
-  gender            Gender?
-  dob               DateTime?
-  preferredLanguage LanguageCode @default(en)
+  isActive           Boolean      @default(true)
+  gender             Gender?
+  dob                DateTime?
+  address            String?
+  preferredLanguage  LanguageCode @default(en)
 
   roles             UserRole[]
   directPermissions UserPermission[]
 
-  ownedSalons       Salon[]           @relation("SalonOwner")
-  staffIn           SalonStaff[]
-  createdExpenses   Expense[]         @relation("ExpenseCreatedBy")
-  updatedExpenses   Expense[]         @relation("ExpenseUpdatedBy")
-  expenseCategories ExpenseCategory[] @relation("ExpenseCategoryVendor")
+  ownedSalons           Salon[]           @relation("SalonOwner")
+  staffIn               SalonStaff[]
+  staffProfilesAsUser   StaffProfile[]    @relation("StaffProfileUser")
+  staffProfilesAsVendor StaffProfile[]    @relation("StaffProfileVendor")
+  staffInvitationsSent  StaffInvitation[] @relation("StaffInvitationInviter")
+  createdExpenses       Expense[]         @relation("ExpenseCreatedBy")
+  updatedExpenses       Expense[]         @relation("ExpenseUpdatedBy")
+  expenseCategories     ExpenseCategory[] @relation("ExpenseCategoryVendor")
 
   staffCreated SalonStaff[] @relation("StaffCreatedBy")
   staffUpdated SalonStaff[] @relation("StaffUpdatedBy")
@@ -917,11 +923,34 @@ model Salon {
   subscriptions                   Subscription[]                @relation("SubscriptionSalon")
   expenses                        Expense[]                     @relation("ExpenseSalon")
   branchExpenses                  Expense[]                     @relation("ExpenseBranch")
+  bookingLinks                    SalonBookingLink[]
+  branchBookingLinks              SalonBookingLink[]            @relation("SalonBookingLinkBranch")
+  staffInvitations                StaffInvitation[]             @relation("StaffInvitationSalon")
+  branchStaffInvitations          StaffInvitation[]             @relation("StaffInvitationBranch")
 
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
   version            Int      @default(1)
   isProfileCompleted Boolean  @default(false)
+}
+
+model SalonBookingLink {
+  id              String   @id @default(uuid())
+  salonId         String
+  branchId        String?
+  slug            String   @unique
+  isActive        Boolean  @default(true)
+  whatsappMessage String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  salon    Salon     @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  branch   Salon?    @relation("SalonBookingLinkBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  bookings Booking[]
+
+  @@unique([salonId, branchId])
+  @@index([salonId, isActive])
+  @@index([branchId, isActive])
 }
 
 model Product {
@@ -1603,14 +1632,18 @@ model Address {
   id      String @id @default(uuid())
   salonId String @unique
 
-  line1   String
-  line2   String?
-  city    String
-  state   String
-  pincode String
-  country String
+  line1     String
+  line2     String?
+  city      String
+  state     String
+  pincode   String
+  country   String
+  latitude  Float?
+  longitude Float?
 
   salon Salon @relation(fields: [salonId], references: [id], onDelete: Cascade)
+
+  @@index([latitude, longitude])
 }
 
 model SalonImage {
@@ -1626,14 +1659,16 @@ model SalonStaff {
   userId  String
   salonId String
 
-  role        String? // e.g. barber, manager
-  staffRoleId String?
+  role           String? // e.g. barber, manager
+  staffRoleId    String?
+  staffProfileId String?
 
   isActive Boolean @default(true)
 
-  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  salon     Salon      @relation(fields: [salonId], references: [id], onDelete: Cascade)
-  staffRole StaffRole? @relation(fields: [staffRoleId], references: [id])
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  salon        Salon         @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  staffRole    StaffRole?    @relation(fields: [staffRoleId], references: [id])
+  staffProfile StaffProfile? @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1654,6 +1689,337 @@ model SalonStaff {
 
   @@unique([userId, salonId])
   @@index([salonId, isActive, createdAt])
+  @@index([staffProfileId])
+}
+
+enum StaffEmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  FREELANCER
+}
+
+enum StaffEmploymentStatus {
+  ACTIVE
+  INACTIVE
+  ON_LEAVE
+  SUSPENDED
+}
+
+enum StaffSalaryType {
+  FIXED
+  HOURLY
+  DAILY
+  COMMISSION_BASED
+}
+
+enum StaffPaymentFrequency {
+  MONTHLY
+  WEEKLY
+  DAILY
+}
+
+enum StaffPaymentMethod {
+  BANK_TRANSFER
+  CASH
+  UPI
+  CHEQUE
+  OTHER
+}
+
+enum StaffSalaryStatus {
+  ACTIVE
+  ON_HOLD
+  ENDED
+}
+
+enum StaffCommissionType {
+  PERCENTAGE
+  FIXED_PER_SERVICE
+  SERVICE_WISE
+  CATEGORY_WISE
+}
+
+enum StaffCommissionRateType {
+  PERCENTAGE
+  FIXED
+}
+
+enum StaffCommissionPayoutStatus {
+  PENDING
+  PROCESSING
+  PAID
+  REVERSED
+}
+
+enum StaffDocumentType {
+  AADHAAR
+  PAN
+  ADDRESS_PROOF
+  PROFESSIONAL_CERTIFICATE
+  EXPERIENCE_LETTER
+  BANK_PROOF
+  EMPLOYMENT_AGREEMENT
+  OTHER
+}
+
+enum StaffDocumentVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum StaffInvitationStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  EXPIRED
+  REVOKED
+}
+
+model StaffInvitation {
+  id          String                @id @default(uuid())
+  salonId     String
+  branchId    String?
+  invitedById String
+  staffName   String?
+  staffEmail  String?
+  staffPhone  String?
+  designation String?
+  tokenHash   String                @unique
+  status      StaffInvitationStatus @default(PENDING)
+  expiresAt   DateTime
+  submittedAt DateTime?
+  staffId     String?
+  revokedAt   DateTime?
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  salon     Salon                     @relation("StaffInvitationSalon", fields: [salonId], references: [id], onDelete: Cascade)
+  branch    Salon?                    @relation("StaffInvitationBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  invitedBy User                      @relation("StaffInvitationInviter", fields: [invitedById], references: [id], onDelete: Cascade)
+  draft     StaffInvitationDraft?
+  documents StaffInvitationDocument[]
+
+  @@index([salonId, status, createdAt])
+  @@index([branchId, status])
+  @@index([staffEmail])
+  @@index([staffPhone])
+}
+
+model StaffInvitationDraft {
+  id           String   @id @default(uuid())
+  invitationId String   @unique
+  data         Json     @default("{}")
+  completed    String[] @default([])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  invitation StaffInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+}
+
+model StaffInvitationDocument {
+  id                      String                          @id @default(uuid())
+  invitationId            String
+  documentType            StaffDocumentType
+  encryptedDocumentNumber String?
+  storageKey              String                          @unique
+  originalFileName        String
+  mimeType                String
+  verificationStatus      StaffDocumentVerificationStatus @default(PENDING)
+  expiryDate              DateTime?                       @db.Date
+  uploadedAt              DateTime                        @default(now())
+  createdAt               DateTime                        @default(now())
+
+  invitation StaffInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+
+  @@index([invitationId, documentType])
+}
+
+model StaffProfile {
+  id                        String                @id @default(uuid())
+  staffUserId               String
+  vendorId                  String
+  employeeId                String
+  profilePhotoUrl           String?
+  whatsappNumber            String?
+  alternateMobileNumber     String?
+  address                   String?
+  country                   String?
+  state                     String?
+  city                      String?
+  pincode                   String?
+  emergencyContactName      String?
+  emergencyContactNumber    String?
+  emergencyRelationship     String?
+  designation               String?
+  jobRole                   String?
+  department                String?
+  employmentType            StaffEmploymentType?
+  joiningDate               DateTime              @db.Date
+  reportingManagerId        String?
+  employmentStatus          StaffEmploymentStatus @default(ACTIVE)
+  experienceYears           Decimal?              @db.Decimal(5, 2)
+  previousCompany           String?
+  previousDesignation       String?
+  description               String?
+  specialization            String?
+  skills                    String[]              @default([])
+  serviceCategoryIds        String[]              @default([])
+  certifications            String[]              @default([])
+  professionalQualification String?
+  languagesKnown            String[]              @default([])
+  bio                       String?
+  portfolioImages           Json?
+  createdAt                 DateTime              @default(now())
+  updatedAt                 DateTime              @updatedAt
+
+  staffUser              User                         @relation("StaffProfileUser", fields: [staffUserId], references: [id], onDelete: Cascade)
+  vendor                 User                         @relation("StaffProfileVendor", fields: [vendorId], references: [id], onDelete: Cascade)
+  reportingManager       StaffProfile?                @relation("StaffReportingManager", fields: [reportingManagerId], references: [id], onDelete: SetNull)
+  directReports          StaffProfile[]               @relation("StaffReportingManager")
+  memberships            SalonStaff[]
+  serviceAssignments     StaffService[]
+  salary                 StaffSalaryDetails?
+  commissionConfig       StaffCommissionConfig?
+  workingSchedule        StaffWorkingSchedule?
+  documents              StaffDocument[]
+  commissionTransactions StaffCommissionTransaction[]
+
+  @@unique([vendorId, staffUserId])
+  @@unique([vendorId, employeeId])
+  @@index([vendorId, employmentStatus, createdAt])
+  @@index([reportingManagerId])
+}
+
+model StaffService {
+  id             String   @id @default(uuid())
+  staffProfileId String
+  serviceId      String
+  createdAt      DateTime @default(now())
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+  service      Service      @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([staffProfileId, serviceId])
+  @@index([serviceId])
+}
+
+model StaffSalaryDetails {
+  id               String                 @id @default(uuid())
+  staffProfileId   String                 @unique
+  salaryType       StaffSalaryType
+  basicSalary      Decimal?               @db.Decimal(12, 2)
+  allowances       Decimal                @default(0) @db.Decimal(12, 2)
+  incentives       Decimal                @default(0) @db.Decimal(12, 2)
+  paymentFrequency StaffPaymentFrequency?
+  paymentMethod    StaffPaymentMethod?
+  effectiveDate    DateTime               @db.Date
+  status           StaffSalaryStatus      @default(ACTIVE)
+  notes            String?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+}
+
+model StaffCommissionConfig {
+  id                       String                @id @default(uuid())
+  staffProfileId           String                @unique
+  enabled                  Boolean               @default(false)
+  commissionType           StaffCommissionType   @default(PERCENTAGE)
+  defaultCommissionPercent Decimal?              @db.Decimal(5, 2)
+  defaultFixedCommission   Decimal?              @db.Decimal(12, 2)
+  effectiveDate            DateTime              @db.Date
+  isActive                 Boolean               @default(true)
+  rules                    StaffCommissionRule[]
+  staffProfile             StaffProfile          @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+}
+
+model StaffCommissionRule {
+  id         String                  @id @default(uuid())
+  configId   String
+  serviceId  String?
+  categoryId String?
+  rateType   StaffCommissionRateType
+  rate       Decimal                 @db.Decimal(12, 2)
+  createdAt  DateTime                @default(now())
+  updatedAt  DateTime                @updatedAt
+
+  config   StaffCommissionConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+  service  Service?              @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  category ServiceCategory?      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([configId, serviceId])
+  @@unique([configId, categoryId])
+  @@index([serviceId])
+  @@index([categoryId])
+}
+
+model StaffCommissionTransaction {
+  id                String                       @id @default(uuid())
+  staffProfileId    String
+  bookingId         String
+  bookingServiceId  String                       @unique
+  serviceId         String?
+  transactionAmount Decimal                      @db.Decimal(12, 2)
+  commissionRate    Decimal                      @db.Decimal(12, 2)
+  commissionType    StaffCommissionRateType
+  commissionAmount  Decimal                      @db.Decimal(12, 2)
+  transactionDate   DateTime                     @default(now())
+  approvalStatus    BookingFinanceApprovalStatus @default(PENDING)
+  payoutStatus      StaffCommissionPayoutStatus  @default(PENDING)
+  createdAt         DateTime                     @default(now())
+  updatedAt         DateTime                     @updatedAt
+
+  staffProfile   StaffProfile   @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+  booking        Booking        @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  bookingService BookingService @relation(fields: [bookingServiceId], references: [id], onDelete: Restrict)
+  service        Service?       @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  @@index([staffProfileId, transactionDate])
+  @@index([bookingId])
+  @@index([approvalStatus, payoutStatus])
+}
+
+model StaffWorkingSchedule {
+  id                      String   @id @default(uuid())
+  staffProfileId          String   @unique
+  workingDays             String[] @default([])
+  weeklyOffDays           String[] @default([])
+  shiftStartTime          String?
+  shiftEndTime            String?
+  breakStartTime          String?
+  breakEndTime            String?
+  leaveEligibility        Boolean  @default(true)
+  appointmentAvailability Boolean  @default(true)
+  maximumDailyBookings    Int?
+  isActive                Boolean  @default(true)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+}
+
+model StaffDocument {
+  id                      String                          @id @default(uuid())
+  staffProfileId          String
+  documentType            StaffDocumentType
+  encryptedDocumentNumber String?
+  storageKey              String                          @unique
+  originalFileName        String
+  mimeType                String
+  verificationStatus      StaffDocumentVerificationStatus @default(PENDING)
+  expiryDate              DateTime?                       @db.Date
+  uploadedAt              DateTime                        @default(now())
+  createdAt               DateTime                        @default(now())
+  updatedAt               DateTime                        @updatedAt
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+
+  @@index([staffProfileId, documentType])
 }
 
 enum AttendanceStatus {
@@ -1711,7 +2077,8 @@ model ServiceCategory {
   name     String  @unique
   isActive Boolean @default(true)
 
-  services Service[]
+  services             Service[]
+  staffCommissionRules StaffCommissionRule[]
 }
 
 model Service {
@@ -1735,13 +2102,16 @@ model Service {
   updatedBy   User?   @relation("ServiceUpdatedBy", fields: [updatedById], references: [id])
 
   // Relations
-  salon             Salon            @relation(fields: [salonId], references: [id], onDelete: Cascade)
-  images            ServiceImage[]
-  comboItems        ComboItem[]
-  bookingItems      BookingService[]
-  coupons           Coupon[]
-  couponAssignments CouponService[]
-  advertisements    Advertisement[]
+  salon                       Salon                        @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  images                      ServiceImage[]
+  comboItems                  ComboItem[]
+  bookingItems                BookingService[]
+  coupons                     Coupon[]
+  couponAssignments           CouponService[]
+  advertisements              Advertisement[]
+  staffAssignments            StaffService[]
+  staffCommissionRules        StaffCommissionRule[]
+  staffCommissionTransactions StaffCommissionTransaction[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1971,6 +2341,9 @@ model Booking {
   status        BookingStatus  @default(PENDING)
   medium        BookingMedium  @default(IN_SALON)
   bookingSource BookingSource?
+  bookingLinkId String?
+  bookingNumber String?        @unique
+  guestBooking  Json?
 
   // Amount fields
   totalAmount    Float // Sum of services/combos (before tax)
@@ -1990,18 +2363,20 @@ model Booking {
   notes    String?
   couponId String?
 
-  salon     Salon             @relation(fields: [salonId], references: [id], onDelete: Cascade)
-  branch    Salon?            @relation("BookingBranch", fields: [branchId], references: [id], onDelete: SetNull)
-  customer  User              @relation("CustomerBookings", fields: [customerId], references: [id])
-  staff     SalonStaff?       @relation(fields: [staffId], references: [id])
-  gstConfig GSTConfiguration? @relation(fields: [gstConfigurationId], references: [id], onDelete: SetNull)
-  coupon    Coupon?           @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  salon       Salon             @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  branch      Salon?            @relation("BookingBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  bookingLink SalonBookingLink? @relation(fields: [bookingLinkId], references: [id], onDelete: SetNull)
+  customer    User              @relation("CustomerBookings", fields: [customerId], references: [id])
+  staff       SalonStaff?       @relation(fields: [staffId], references: [id])
+  gstConfig   GSTConfiguration? @relation(fields: [gstConfigurationId], references: [id], onDelete: SetNull)
+  coupon      Coupon?           @relation(fields: [couponId], references: [id], onDelete: SetNull)
 
-  services             BookingService[]
-  payments             Payment[]
-  reviews              Review[]
-  couponRedemptions    CouponRedemption[]
-  financialTransaction BookingFinancialTransaction?
+  services                    BookingService[]
+  staffCommissionTransactions StaffCommissionTransaction[]
+  payments                    Payment[]
+  reviews                     Review[]
+  couponRedemptions           CouponRedemption[]
+  financialTransaction        BookingFinancialTransaction?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2289,9 +2664,10 @@ model BookingService {
   price    Float // Snapshot of price at booking time
   quantity Int    @default(1)
 
-  booking Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  service Service? @relation(fields: [serviceId], references: [id])
-  combo   Combo?   @relation(fields: [comboId], references: [id])
+  booking                    Booking                     @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  service                    Service?                    @relation(fields: [serviceId], references: [id])
+  combo                      Combo?                      @relation(fields: [comboId], references: [id])
+  staffCommissionTransaction StaffCommissionTransaction?
 
   @@index([bookingId])
   @@index([serviceId, bookingId])

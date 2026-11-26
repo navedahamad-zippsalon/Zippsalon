@@ -30,6 +30,26 @@ import {
     updateMyStory,
     deleteMyStory,
     getMyNotifications,
+    getManagedStaffBankDetails,
+    createManagedStaffBankDetails,
+    updateManagedStaffBankDetails,
+    getStaffSalary,
+    saveStaffSalary,
+    getStaffCommission,
+    saveStaffCommission,
+    getStaffCommissionHistory,
+    getStaffCommissionSummary,
+    getStaffSchedule,
+    saveStaffSchedule,
+    getStaffDocuments,
+    uploadStaffDocument,
+    downloadStaffDocument,
+    deleteStaffDocument,
+    getStaffBookings,
+    getStaffAttendanceRecords,
+    getStaffPerformance,
+    getStaffProfileCompletion,
+    updateStaffStatus,
     getMyBankDetails,
     updateMyBankDetails,
     deleteMyBankDetails,
@@ -42,7 +62,17 @@ import {
 } from "./staff.controller";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 import { validate } from "../../common/middleware/validate.middleware";
-import { addStaffSchema, updateStaffSchema, markAttendanceSchema, staffAttendanceQuerySchema, staffListQuerySchema } from "../../validators/staff";
+import {
+    addStaffSchema,
+    updateStaffSchema,
+    markAttendanceSchema,
+    staffAttendanceQuerySchema,
+    staffListQuerySchema,
+    staffCommissionSchema,
+    staffSalarySchema,
+    staffScheduleSchema,
+    staffStatusSchema,
+} from "../../validators/staff";
 import { uuidParam } from "../../validators/common";
 import { staffBankDetailsSchema } from "../../validators/staff-bank-details";
 import { adminBooleanStatusListQuerySchema } from "../../validators/admin";
@@ -51,6 +81,10 @@ const router = Router();
 const storyUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 50 * 1024 * 1024 },
+});
+const staffDocumentUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1 },
 });
 const staffStoryPermissions = {
     view: requirePermissionOrRoles("feed.stories.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
@@ -122,7 +156,31 @@ router.get("/admin/export", authorizeRoles(APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADM
  *     tags: [Staff]
  */
 router.patch("/:id", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: updateStaffSchema }), updateStaff);
+router.put("/:id", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: updateStaffSchema }), updateStaff);
+router.patch("/:id/status", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffStatusSchema }), updateStaffStatus);
 router.delete("/:id", requirePermissionOrRoles("staff.delete", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), deleteStaff);
+
+router.get("/commission/summary", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), getStaffCommissionSummary);
+router.get("/:id/bank-details", requirePermissionOrRoles("staff_bank_details.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getManagedStaffBankDetails);
+router.post("/:id/bank-details", requirePermissionOrRoles("staff_bank_details.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffBankDetailsSchema }), createManagedStaffBankDetails);
+router.put("/:id/bank-details", requireAnyPermissionOrRoles(["staff_bank_details.update", "staff_bank_details.create"], APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffBankDetailsSchema }), updateManagedStaffBankDetails);
+router.get("/:id/salary", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffSalary);
+router.put("/:id/salary", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffSalarySchema }), saveStaffSalary);
+router.get("/:id/commission", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffCommission);
+router.post("/:id/commission", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffCommissionSchema }), saveStaffCommission);
+router.put("/:id/commission", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffCommissionSchema }), saveStaffCommission);
+router.get("/:id/commission-history", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffCommissionHistory);
+router.get("/:id/schedule", requirePermissionOrRoles("staff.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffSchedule);
+router.post("/:id/schedule", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffScheduleSchema }), saveStaffSchedule);
+router.put("/:id/schedule", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffScheduleSchema }), saveStaffSchedule);
+router.post("/:id/documents", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), staffDocumentUpload.single("file"), uploadStaffDocument);
+router.get("/:id/documents", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffDocuments);
+router.get("/:id/documents/:documentId/download", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id").merge(uuidParam("documentId")) }), downloadStaffDocument);
+router.delete("/:id/documents/:documentId", requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id").merge(uuidParam("documentId")) }), deleteStaffDocument);
+router.get("/:id/bookings", requirePermissionOrRoles("staff.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffBookings);
+router.get("/:id/attendance", requirePermissionOrRoles("attendance.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffAttendanceRecords);
+router.get("/:id/performance", requirePermissionOrRoles("staff.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffPerformance);
+router.get("/:id/profile-completion", requirePermissionOrRoles("staff.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getStaffProfileCompletion);
 
 /**
  * @swagger

@@ -2,6 +2,7 @@ import bcrypt from "bcrypt";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { ensureDefaultVendorSubscription } from "../subscription/subscription.service";
+import { ensureStaffProfile } from "../staff/staff-profile.helper";
 
 const DEMO_VENDOR_EMAILS = [
   "glowstudio.demo@zippsalon.test",
@@ -305,13 +306,21 @@ async function ensureStaffMember(tx: Prisma.TransactionClient, salonId: string, 
     update: {},
     create: { salonId, name: resolvedStaffRoleName, description: `${resolvedStaffRoleName} role` },
   });
+  const salon = await tx.salon.findUnique({
+    where: { id: salonId },
+    select: { ownerId: true, parent: { select: { ownerId: true } } },
+  });
+  if (!salon) throw new Error("Cannot create demo staff for a missing salon");
+  const vendorId = salon.parent?.ownerId ?? salon.ownerId;
+  const staffProfile = await ensureStaffProfile(tx, user.id, vendorId);
 
   const staff = await tx.salonStaff.upsert({
     where: { userId_salonId: { userId: user.id, salonId } },
-    update: { role, staffRoleId: staffRole.id, isActive: true },
+    update: { staffProfileId: staffProfile.id, role, staffRoleId: staffRole.id, isActive: true },
     create: {
       userId: user.id,
       salonId,
+      staffProfileId: staffProfile.id,
       role,
       staffRoleId: staffRole.id,
       isActive: true,

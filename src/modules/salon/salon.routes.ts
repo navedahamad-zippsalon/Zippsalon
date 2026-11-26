@@ -1,17 +1,33 @@
-import { Router } from "express";
+import { Router, Request, Response, NextFunction } from "express";
 import { createSalon, createBranch, getMySalons, getSalonById, getSalonBranches, searchBranches } from "./salon.controller";
-import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
-import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
+import { authenticate, authorizeRoles, AuthRequest } from "../../common/middleware/auth.middleware";
+import { requireBranchModule, requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { branchSearchQuerySchema, createSalonSchema } from "../../validators/salons";
 import { adminCreateSalonSchema, salonDirectoryQuerySchema } from "../../validators/admin";
 import { uuidParam } from "../../validators/common";
 import { getAllSalons } from "../admin/admin.controller";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
+import { prisma } from "../../infrastructure/database/prisma";
 
 const router = Router();
+
+const requireSalonDirectoryAccess = async (req: Request, res: Response, next: NextFunction) => {
+    const user = (req as AuthRequest).user;
+    if (!user) return res.status(401).json({ success: false, message: req.t?.("errors.unauthorized") ?? "Unauthorized", messageKey: "errors.unauthorized" });
+    if (user.roles.some((role) => ["ADMIN", "SUPER_ADMIN"].includes(role))) return next();
+
+    try {
+        const ownsSalon = await prisma.salon.findFirst({ where: { ownerId: user.userId, parentId: null }, select: { id: true } });
+        if (ownsSalon) return next();
+        return requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN")(req, res, next);
+    } catch (error) {
+        return next(error);
+    }
+};
+
 export const branchDirectoryRouter = Router();
-branchDirectoryRouter.get("/", authenticate, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ query: branchSearchQuerySchema }), searchBranches);
+branchDirectoryRouter.get("/", authenticate, requireBranchModule, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ query: branchSearchQuerySchema }), searchBranches);
 
 /**
  * @swagger
@@ -77,6 +93,14 @@ branchDirectoryRouter.get("/", authenticate, requirePermissionOrRoles("branch.vi
  *                     type: string
  *                   country:
  *                     type: string
+ *                   latitude:
+ *                     type: number
+ *                     minimum: -90
+ *                     maximum: 90
+ *                   longitude:
+ *                     type: number
+ *                     minimum: -180
+ *                     maximum: 180
  *     responses:
  *       200:
  *         description: Salon created successfully
@@ -86,7 +110,7 @@ branchDirectoryRouter.get("/", authenticate, requirePermissionOrRoles("branch.vi
  *         description: Unauthorized
  */
 router.post("/", authenticate, validate({ body: createSalonSchema }), createSalon);
-router.get("/", authenticate, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ query: salonDirectoryQuerySchema }), getAllSalons);
+router.get("/", authenticate, requireSalonDirectoryAccess, validate({ query: salonDirectoryQuerySchema }), getAllSalons);
 
 /**
  * @swagger
@@ -120,7 +144,7 @@ router.get("/", authenticate, requirePermissionOrRoles("branch.view", "ADMIN", "
  *       200:
  *         description: Branch created successfully
  */
-router.post("/:id/branches", authenticate, requirePermissionOrRoles("branch.create", "ADMIN", "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: adminCreateSalonSchema }), createBranch);
+router.post("/:id/branches", authenticate, requireBranchModule, requirePermissionOrRoles("branch.create", "ADMIN", "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: adminCreateSalonSchema }), createBranch);
 
 /**
  * @swagger
@@ -138,7 +162,7 @@ router.post("/:id/branches", authenticate, requirePermissionOrRoles("branch.crea
  */
 router.get("/my", authenticate, getMySalons);
 
-router.get("/:id/branches", authenticate, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getSalonBranches);
+router.get("/:id/branches", authenticate, requireBranchModule, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getSalonBranches);
 
 /**
  * @swagger
@@ -161,6 +185,6 @@ router.get("/:id/branches", authenticate, requirePermissionOrRoles("branch.view"
  *       500:
  *         description: Internal Server Error
  */
-router.get("/:id", authenticate, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getSalonById);
+router.get("/:id", authenticate, requireBranchModule, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getSalonById);
 
 export default router;

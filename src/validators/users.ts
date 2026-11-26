@@ -21,6 +21,12 @@ export const updateMySalonSchema = z.object({
         state: z.string().optional(),
         pincode: z.string().optional(),
         country: z.string().optional(),
+        latitude: z.number().finite().min(-90).max(90).optional(),
+        longitude: z.number().finite().min(-180).max(180).optional(),
+    }).superRefine((address, context) => {
+        if ((address.latitude === undefined) !== (address.longitude === undefined)) {
+            context.addIssue({ code: "custom", path: ["longitude"], message: "Latitude and longitude must be supplied together" });
+        }
     }).optional(),
     contacts: z.array(
         z.object({

@@ -2,6 +2,7 @@ import { ExpensePaymentMethod, ExpenseStatus, Prisma } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { isPureCustomerUser, isVendorUser } from "../../common/utils/role.util";
 import type { ExpenseListQuery, ExpensePayload, ExpenseUpdate } from "../../validators/expenses";
+import { isBranchModuleEnabledForActor, isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 
 export type ExpenseUser = { userId: string; roles: string[] };
 
@@ -38,6 +39,13 @@ function dateBounds(query: Pick<ExpenseListQuery, "startDate" | "endDate" | "mon
 async function resolveScope(query: ExpenseScopeQuery, user: ExpenseUser): Promise<ExpenseScope> {
   const admin = isAdmin(user);
   const vendor = isVendorUser(user.roles);
+  const branchModuleEnabled = admin
+    ? true
+    : query.salonId
+      ? await isBranchModuleEnabledForSalon(query.salonId)
+      : query.branchId
+        ? await isBranchModuleEnabledForSalon(query.branchId)
+        : await isBranchModuleEnabledForActor(user);
   if (!admin && isPureCustomerUser(user.roles)) fail(403, "errors.customer_account_restricted");
   if (!admin && vendor && query.vendorId && query.vendorId !== user.userId) {
     fail(403, "expenses.vendor_access_denied");
@@ -73,23 +81,25 @@ async function resolveScope(query: ExpenseScopeQuery, user: ExpenseUser): Promis
   const roots = salons.filter(({ parentId }) => parentId === null);
   let rootSalonIds = roots.map(({ id }) => id);
   let selectedSalonId: string | undefined;
-  let branchId = query.branchId || undefined;
+  const requestedBranchId = query.branchId || undefined;
+  let branchId = branchModuleEnabled ? requestedBranchId : undefined;
 
   if (query.salonId) {
     const selected = salons.find(({ id }) => id === query.salonId) ?? fail(403, "expenses.salon_access_denied");
     selectedSalonId = selected.parentId ?? selected.id;
     if (selected.parentId) {
-      if (branchId && branchId !== selected.id) return fail(400, "expenses.branch_mismatch");
-      branchId = selected.id;
+      if (requestedBranchId && requestedBranchId !== selected.id) return fail(400, "expenses.branch_mismatch");
+      if (branchModuleEnabled) branchId = selected.id;
     }
     rootSalonIds = rootSalonIds.includes(selectedSalonId) ? [selectedSalonId] : [];
   }
 
-  if (branchId) {
-    const branch = salons.find(({ id, parentId }) => id === branchId && parentId) ?? fail(403, "expenses.branch_access_denied");
+  if (requestedBranchId) {
+    const branch = salons.find(({ id, parentId }) => id === requestedBranchId && parentId) ?? fail(403, "expenses.branch_access_denied");
     if (selectedSalonId && branch.parentId !== selectedSalonId) return fail(400, "expenses.branch_mismatch");
     selectedSalonId = branch.parentId ?? undefined;
     rootSalonIds = rootSalonIds.includes(selectedSalonId || "") ? [selectedSalonId!] : [];
+    if (branchModuleEnabled) branchId = branch.id;
   }
 
   if (!admin && user.roles.includes("STAFF") && !rootSalonIds.length) {

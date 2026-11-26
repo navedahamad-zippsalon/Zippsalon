@@ -4,6 +4,7 @@ import { dashboardService } from "../dashboard/dashboard.service";
 import type { ReportsQuery } from "../../validators/reports";
 import { expenseListQuerySchema } from "../../validators/expenses";
 import { expensesService } from "../expenses/expenses.service";
+import { isBranchModuleEnabledForActor, isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 
 type ReportUser = { userId: string; roles: string[] };
 
@@ -70,7 +71,11 @@ export const reportsService = {
                 year: query.year,
             }), user),
         ]);
-        const branchPerformance = await enrichBranches(current.branchPerformance);
+        const reportSalonId = query.branchId ?? query.salonId;
+        const branchModuleEnabled = reportSalonId
+            ? await isBranchModuleEnabledForSalon(reportSalonId)
+            : await isBranchModuleEnabledForActor(user);
+        const branchPerformance = branchModuleEnabled ? await enrichBranches(current.branchPerformance) : [];
         const currentSummary = current.summary;
         const priorSummary = prior.summary;
         const currentBookings = current.bookingAnalytics;

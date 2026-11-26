@@ -2,6 +2,7 @@ import { Prisma, ListingStatus, ProductStatus } from '@prisma/client';
 import { prisma } from '../../infrastructure/database/prisma';
 import { createProductSchema, updateProductSchema, categorySchema, brandSchema, stockSchema } from './inventory.validation';
 import { InventoryQuery, InventoryUser, isAdmin } from './inventory.types';
+import { isBranchModuleEnabledForSalon, resolveBranchSelection } from '../salon/branch-access.service';
 
 const pageParams = (query: InventoryQuery) => {
   const page = query.page === undefined ? 1 : Number(query.page);
@@ -272,6 +273,48 @@ async function assertVendorLocation(vendorId: string, salonId: string, branchId?
   }
 }
 
+async function normalizeVendorLocation(vendorId: string, salonId: string, branchId?: string | null) {
+  const salon = await prisma.salon.findUnique({
+    where: { id: salonId },
+    select: { id: true, parentId: true },
+  });
+  if (!salon) throw { status: 404, message: 'Salon not found' };
+  const rootSalonId = salon.parentId ?? salon.id;
+  const selection = await resolveBranchSelection(
+    vendorId,
+    rootSalonId,
+    branchId ?? (salon.parentId ? salon.id : undefined),
+  );
+  return {
+    enabled: selection.enabled,
+    salonId: selection.enabled ? salonId : rootSalonId,
+    branchId: selection.enabled ? branchId ?? null : null,
+  };
+}
+
+async function normalizeVendorQueryLocation(
+  vendorId: string,
+  query: InventoryQuery,
+): Promise<void> {
+  let salonId = query.salonId;
+  if (query.branchId && !salonId) {
+    const branch = await prisma.salon.findUnique({
+      where: { id: query.branchId },
+      select: { parentId: true },
+    });
+    if (!branch?.parentId) throw { status: 400, message: 'Selected branch is invalid.' };
+    salonId = branch.parentId;
+  }
+  if (!salonId) return;
+
+  await assertVendorLocation(vendorId, salonId, query.branchId);
+  const location = await normalizeVendorLocation(vendorId, salonId, query.branchId);
+  if (!location.enabled) {
+    query.salonId = location.salonId;
+    query.branchId = undefined;
+  }
+}
+
 async function inventorySalonScope(userId: string) {
   const [owned, memberships] = await Promise.all([
     prisma.salon.findMany({ where: { ownerId: userId }, select: { id: true, parentId: true } }),
@@ -330,6 +373,9 @@ async function assertVendorListing(vendorId: string, id: string) {
 export const inventoryService = {
   async createVendorProduct(vendorId: string, input: unknown) {
     const data = createProductSchema.parse(input);
+    const location = await normalizeVendorLocation(vendorId, data.salonId, data.branchId);
+    data.salonId = location.salonId;
+    data.branchId = location.branchId;
     await assertVendorLocation(vendorId, data.salonId, data.branchId);
     await assertProductCatalogAccess(vendorId, data.categoryId, data.brandId, data.salonId, data.branchId);
     const slug = await uniqueSlug('product', data.name, data.slug);
@@ -380,15 +426,11 @@ export const inventoryService = {
   },
 
   async listVendorProducts(vendorId: string, query: InventoryQuery) {
+    query = { ...query };
     const { page, limit, skip } = pageParams(query);
     if (query.vendorId && query.vendorId !== vendorId) throw { status: 403, message: 'You are not authorized to access this vendor inventory.' };
     validateProductFilters(query);
-    if (query.salonId) await assertVendorLocation(vendorId, query.salonId, query.branchId);
-    if (query.branchId && !query.salonId) {
-      const branch = await prisma.salon.findUnique({ where: { id: query.branchId }, select: { parentId: true } });
-      if (!branch?.parentId) throw { status: 400, message: 'Selected branch is invalid.' };
-      await assertVendorLocation(vendorId, branch.parentId, query.branchId);
-    }
+    await normalizeVendorQueryLocation(vendorId, query);
     const createdAt = dateRange(query);
     const matchingStockIds = await stockIdsForStatus(query.stockStatus);
     const where: any = {
@@ -671,17 +713,13 @@ export const inventoryService = {
   async deleteBrand(userId: string, id: string, admin: boolean) { ensureUuid(id, 'brand ID'); const item = await prisma.productBrand.findUnique({ where: { id } }); if (!item || (!admin && item.vendorId !== userId)) throw { status: 404, message: 'Brand not found' }; return prisma.productBrand.update({ where: { id }, data: { status: 'ARCHIVED' } }); },
 
   async listVendorStock(vendorId: string, query: InventoryQuery) {
+    query = { ...query };
     const { page, limit, skip } = pageParams(query);
     validateProductFilters(query);
     if (query.vendorId && query.vendorId !== vendorId) throw { status: 403, message: 'You are not authorized to access this vendor inventory.' };
     const updatedAt = dateRange(query);
     const matchingStockIds = await stockIdsForStatus(query.stockStatus);
-    if (query.salonId) await assertVendorLocation(vendorId, query.salonId, query.branchId);
-    if (query.branchId && !query.salonId) {
-      const branch = await prisma.salon.findUnique({ where: { id: query.branchId }, select: { parentId: true } });
-      if (!branch?.parentId) throw { status: 400, message: 'Selected branch is invalid.' };
-      await assertVendorLocation(vendorId, branch.parentId, query.branchId);
-    }
+    await normalizeVendorQueryLocation(vendorId, query);
     const variantFilter: any = {};
     if (query.search) variantFilter.OR = [
       { sku: { contains: query.search, mode: 'insensitive' } },
@@ -762,7 +800,38 @@ export const inventoryService = {
     ]);
     return { items: items.map((item) => ({ ...item, availableQuantity: item.quantity - item.reservedQuantity, stockStatus: item.quantity - item.reservedQuantity <= 0 ? 'OUT_OF_STOCK' : item.quantity - item.reservedQuantity <= item.reorderLevel ? 'LOW_STOCK' : 'IN_STOCK' })), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPreviousPage: page > 1 && total > 0 } };
   },
-  async createSalonStock(userId: string, input: any, admin: boolean) { const { vendorProductId, variantId, salonId, branchId = null, quantity = 0, reorderLevel = 0 } = input; if (!vendorProductId || !variantId || !salonId || !Number.isInteger(quantity) || quantity < 0 || !Number.isInteger(reorderLevel) || reorderLevel < 0) throw { status: 400, message: 'vendorProductId, variantId, salonId, quantity, and reorderLevel are required and must be valid' }; ensureUuid(vendorProductId, 'vendor product ID'); ensureUuid(variantId, 'variant ID'); ensureUuid(salonId, 'salon ID'); if (branchId) ensureUuid(branchId, 'branch ID'); await assertInventorySalonAccess(userId, salonId, branchId, admin); await assertSalonBranch(salonId, branchId); const listing = await prisma.vendorProduct.findFirst({ where: { id: vendorProductId, salonId, ...(branchId !== null && { branchId }) } }); if (!listing) throw { status: 404, message: 'Product listing not found for this salon and branch' }; const variant = await prisma.productVariant.findFirst({ where: { id: variantId, productId: listing.productId } }); if (!variant) throw { status: 400, message: 'Variant does not belong to the selected product' }; return prisma.$transaction(async (tx) => { const stock = await tx.inventoryStock.upsert({ where: { vendorProductId_variantId_salonId_branchId: { vendorProductId, variantId, salonId, branchId } }, create: { vendorProductId, variantId, salonId, branchId, quantity, reorderLevel }, update: { quantity: { increment: quantity }, reorderLevel } }); if (quantity > 0) await tx.inventoryTransaction.create({ data: { stockId: stock.id, type: 'IN', quantity, note: 'Stock added' } }); return stock; }); },
+  async createSalonStock(userId: string, input: any, admin: boolean) {
+    const { vendorProductId, variantId, quantity = 0, reorderLevel = 0 } = input;
+    let salonId = input.salonId as string;
+    let branchId = (input.branchId ?? null) as string | null;
+    if (!vendorProductId || !variantId || !salonId || !Number.isInteger(quantity) || quantity < 0 || !Number.isInteger(reorderLevel) || reorderLevel < 0) {
+      throw { status: 400, message: 'vendorProductId, variantId, salonId, quantity, and reorderLevel are required and must be valid' };
+    }
+    ensureUuid(vendorProductId, 'vendor product ID');
+    ensureUuid(variantId, 'variant ID');
+    ensureUuid(salonId, 'salon ID');
+    if (branchId) ensureUuid(branchId, 'branch ID');
+    await assertInventorySalonAccess(userId, salonId, branchId, admin);
+    await assertSalonBranch(salonId, branchId);
+    if (!admin && !await isBranchModuleEnabledForSalon(salonId)) {
+      const salon = await prisma.salon.findUnique({ where: { id: salonId }, select: { id: true, parentId: true } });
+      if (!salon) throw { status: 404, message: 'Salon not found' };
+      salonId = salon.parentId ?? salon.id;
+      branchId = null;
+    }
+    const listing = await prisma.vendorProduct.findFirst({ where: { id: vendorProductId, salonId, ...(branchId !== null && { branchId }) } });
+    if (!listing) throw { status: 404, message: 'Product listing not found for this salon and branch' };
+    const variant = await prisma.productVariant.findFirst({ where: { id: variantId, productId: listing.productId } });
+    if (!variant) throw { status: 400, message: 'Variant does not belong to the selected product' };
+    return prisma.$transaction(async (tx) => {
+      const current = await tx.inventoryStock.findFirst({ where: { vendorProductId, variantId, salonId, branchId } });
+      const stock = current
+        ? await tx.inventoryStock.update({ where: { id: current.id }, data: { quantity: { increment: quantity }, reorderLevel } })
+        : await tx.inventoryStock.create({ data: { vendorProductId, variantId, salonId, branchId, quantity, reorderLevel } });
+      if (quantity > 0) await tx.inventoryTransaction.create({ data: { stockId: stock.id, type: 'IN', quantity, note: 'Stock added' } });
+      return stock;
+    });
+  },
   async updateSalonStock(userId: string, id: string, input: any, admin: boolean) { ensureUuid(id, 'stock ID'); const data = stockSchema.parse(input); const current = await prisma.inventoryStock.findUnique({ where: { id } }); if (!current) throw { status: 404, message: 'Stock record not found' }; await assertInventorySalonAccess(userId, current.salonId, current.branchId, admin); const quantity = data.quantity ?? current.quantity; const reservedQuantity = data.reservedQuantity ?? current.reservedQuantity; if (reservedQuantity > quantity) throw { status: 400, message: 'Reserved quantity cannot exceed quantity' }; return prisma.$transaction(async (tx) => { const stock = await tx.inventoryStock.update({ where: { id }, data: { quantity, reservedQuantity, ...(data.reorderLevel !== undefined && { reorderLevel: data.reorderLevel }) } }); if (quantity !== current.quantity) await tx.inventoryTransaction.create({ data: { stockId: id, type: 'ADJUSTMENT', quantity: quantity - current.quantity, note: 'Stock adjusted' } }); if (reservedQuantity !== current.reservedQuantity) await tx.inventoryTransaction.create({ data: { stockId: id, type: reservedQuantity > current.reservedQuantity ? 'RESERVED' : 'RELEASED', quantity: Math.abs(reservedQuantity - current.reservedQuantity), note: 'Reserved stock updated' } }); return stock; }); },
   async removeSalonStock(userId: string, id: string, admin: boolean) { ensureUuid(id, 'stock ID'); const current = await prisma.inventoryStock.findUnique({ where: { id } }); if (!current) throw { status: 404, message: 'Stock record not found' }; await assertInventorySalonAccess(userId, current.salonId, current.branchId, admin); return prisma.$transaction(async (tx) => { const stock = await tx.inventoryStock.update({ where: { id }, data: { quantity: 0, reservedQuantity: 0 } }); if (current.quantity > 0) await tx.inventoryTransaction.create({ data: { stockId: id, type: 'ADJUSTMENT', quantity: -current.quantity, note: 'Stock removed' } }); if (current.reservedQuantity > 0) await tx.inventoryTransaction.create({ data: { stockId: id, type: 'RELEASED', quantity: current.reservedQuantity, note: 'Reserved stock released when removing stock' } }); return stock; }); },
   async listSalonProducts(userId: string, query: InventoryQuery) {

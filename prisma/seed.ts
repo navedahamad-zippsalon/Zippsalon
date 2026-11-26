@@ -5,6 +5,7 @@ import { whatsappTemplateDefinitions } from "./whatsapp-templates";
 import { encrypt } from "../src/modules/whatsapp/utils/encryption";
 import { SUBSCRIPTION_FEATURE_DEFINITIONS } from "../src/modules/subscription/subscription-features";
 import { cacheInvalidate } from "../src/infrastructure/redis/cache";
+import { ensureStaffProfile } from "../src/modules/staff/staff-profile.helper";
 const prisma = new PrismaClient();
 
 const APP_CONSTANTS = {
@@ -781,10 +782,17 @@ async function main() {
                 await prisma.userRole.create({ data: { userId: staffUser.id, roleId: staffRole.id } });
             }
 
+            const branchOwner = await prisma.salon.findUnique({
+                where: { id: branchSalon.id },
+                select: { ownerId: true, parent: { select: { ownerId: true } } },
+            });
+            if (!branchOwner) throw new Error("Cannot seed staff for a missing branch");
+            const staffProfile = await ensureStaffProfile(prisma, staffUser.id, branchOwner.parent?.ownerId ?? branchOwner.ownerId);
             await prisma.salonStaff.create({
                 data: {
                     userId: staffUser.id,
                     salonId: branchSalon.id,
+                    staffProfileId: staffProfile.id,
                     role: "Stylist",
                     isActive: true,
                     createdById: branchAdminUser.id

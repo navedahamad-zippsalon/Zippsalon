@@ -1,5 +1,95 @@
 import { z } from "zod";
 import { AttendanceStatus } from "@prisma/client";
+import { staffBankDetailsSchema } from "./staff-bank-details";
+
+const staffProfileInputSchema = z.object({
+    personal: z.object({
+        profilePhotoUrl: z.string().url().optional(),
+        whatsappNumber: z.string().min(5).max(30).optional(),
+        alternateMobileNumber: z.string().min(5).max(30).optional(),
+        address: z.string().max(500).optional(),
+        country: z.string().max(100).optional(),
+        state: z.string().max(100).optional(),
+        city: z.string().max(100).optional(),
+        pincode: z.string().max(20).optional(),
+        emergencyContactName: z.string().max(120).optional(),
+        emergencyContactNumber: z.string().min(5).max(30).optional(),
+        emergencyRelationship: z.string().max(60).optional(),
+    }).optional(),
+    employment: z.object({
+        designation: z.string().max(120).optional(),
+        jobRole: z.string().max(120).optional(),
+        department: z.string().max(120).optional(),
+        employmentType: z.enum(["FULL_TIME", "PART_TIME", "CONTRACT", "FREELANCER"]).optional(),
+        joiningDate: z.string().date(),
+        reportingManagerId: z.string().uuid().optional(),
+        employmentStatus: z.enum(["ACTIVE", "INACTIVE", "ON_LEAVE", "SUSPENDED"]).optional(),
+        experienceYears: z.number().min(0).max(80).optional(),
+        previousCompany: z.string().max(160).optional(),
+        previousDesignation: z.string().max(120).optional(),
+        description: z.string().max(2000).optional(),
+    }),
+    professional: z.object({
+        specialization: z.string().max(500).optional(),
+        skills: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
+        serviceCategoryIds: z.array(z.string().uuid()).max(100).optional(),
+        serviceIds: z.array(z.string().uuid()).max(200).optional(),
+        certifications: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
+        professionalQualification: z.string().max(500).optional(),
+        languagesKnown: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+        bio: z.string().max(5000).optional(),
+        portfolioImages: z.array(z.string().url()).max(50).optional(),
+    }).optional(),
+    salary: z.object({
+        salaryType: z.enum(["FIXED", "HOURLY", "DAILY", "COMMISSION_BASED"]),
+        basicSalary: z.number().min(0).optional(),
+        allowances: z.number().min(0).optional(),
+        incentives: z.number().min(0).optional(),
+        paymentFrequency: z.enum(["MONTHLY", "WEEKLY", "DAILY"]).optional(),
+        paymentMethod: z.enum(["BANK_TRANSFER", "CASH", "UPI", "CHEQUE", "OTHER"]).optional(),
+        effectiveDate: z.string().date(),
+        status: z.enum(["ACTIVE", "ON_HOLD", "ENDED"]).optional(),
+        notes: z.string().max(2000).optional(),
+    }).optional(),
+    commission: z.object({
+        enabled: z.boolean(),
+        commissionType: z.enum(["PERCENTAGE", "FIXED_PER_SERVICE", "SERVICE_WISE", "CATEGORY_WISE"]),
+        defaultCommissionPercent: z.number().min(0).max(100).optional(),
+        defaultFixedCommission: z.number().min(0).optional(),
+        effectiveDate: z.string().date(),
+        isActive: z.boolean().optional(),
+        rules: z.array(z.object({
+            serviceId: z.string().uuid().optional(),
+            categoryId: z.string().uuid().optional(),
+            rateType: z.enum(["PERCENTAGE", "FIXED"]),
+            rate: z.number().min(0),
+        }).refine((rule) => Boolean(rule.serviceId) !== Boolean(rule.categoryId), {
+            message: "Each commission rule must target exactly one service or category",
+        })).max(200).optional(),
+    }).optional(),
+    schedule: z.object({
+        workingDays: z.array(z.enum(["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"])).max(7).optional(),
+        weeklyOffDays: z.array(z.enum(["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"])).max(7).optional(),
+        shiftStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+        shiftEndTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+        breakStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+        breakEndTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+        leaveEligibility: z.boolean().optional(),
+        appointmentAvailability: z.boolean().optional(),
+        maximumDailyBookings: z.number().int().min(1).max(500).nullable().optional(),
+        isActive: z.boolean().optional(),
+    }).optional(),
+    bankDetails: staffBankDetailsSchema.optional(),
+});
+
+const staffProfilePatchSchema = z.object({
+    personal: staffProfileInputSchema.shape.personal,
+    employment: staffProfileInputSchema.shape.employment.partial().optional(),
+    professional: staffProfileInputSchema.shape.professional,
+    salary: staffProfileInputSchema.shape.salary,
+    commission: staffProfileInputSchema.shape.commission,
+    schedule: staffProfileInputSchema.shape.schedule,
+}).partial();
 
 export const addStaffSchema = z.object({
     salonId: z.string().uuid("Invalid salonId format"),
@@ -14,8 +104,20 @@ export const addStaffSchema = z.object({
         phone: z.string().min(5, "Phone is required"),
         countryCode: z.string().optional(),
         password: z.string().min(6).optional(),
+        gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]).optional(),
+        dob: z.string().date().optional(),
     }),
-}).passthrough();
+    branchId: z.string().uuid().optional(),
+    profile: staffProfileInputSchema.optional(),
+}).passthrough().superRefine((payload, context) => {
+    if (!payload.profile) return;
+    if (!payload.user.lastName?.trim()) {
+        context.addIssue({ code: "custom", path: ["user", "lastName"], message: "Last name is required for a complete staff profile" });
+    }
+    if (!/^\+?[0-9\s()-]{7,20}$/.test(payload.user.phone)) {
+        context.addIssue({ code: "custom", path: ["user", "phone"], message: "Enter a valid mobile number" });
+    }
+});
 
 export const updateStaffSchema = z.object({
     role: z.string().optional(),
@@ -29,7 +131,10 @@ export const updateStaffSchema = z.object({
         email: z.string().email().optional(),
         phone: z.string().min(5).optional(),
         countryCode: z.string().min(1).optional(),
+        gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]).nullable().optional(),
+        dob: z.string().date().nullable().optional(),
     }).optional(),
+    profile: staffProfilePatchSchema.optional(),
 }).passthrough();
 
 export const markAttendanceSchema = z.object({
@@ -37,6 +142,58 @@ export const markAttendanceSchema = z.object({
     date: z.string().min(1, "Date is required"),
     status: z.nativeEnum(AttendanceStatus),
 }).passthrough();
+
+export const staffCommissionSchema = z.object({
+    enabled: z.boolean(),
+    commissionType: z.enum(["PERCENTAGE", "FIXED_PER_SERVICE", "SERVICE_WISE", "CATEGORY_WISE"]),
+    defaultCommissionPercent: z.number().min(0).max(100).optional(),
+    defaultFixedCommission: z.number().min(0).optional(),
+    effectiveDate: z.string().date(),
+    isActive: z.boolean().optional(),
+    rules: z.array(z.object({
+        serviceId: z.string().uuid().optional(),
+        categoryId: z.string().uuid().optional(),
+        rateType: z.enum(["PERCENTAGE", "FIXED"]),
+        rate: z.number().min(0),
+    }).refine((rule) => Boolean(rule.serviceId) !== Boolean(rule.categoryId), {
+        message: "Each commission rule must target exactly one service or category",
+    })).max(200).optional(),
+});
+
+export const staffScheduleSchema = z.object({
+    workingDays: z.array(z.enum(["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"])).max(7).optional(),
+    weeklyOffDays: z.array(z.enum(["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"])).max(7).optional(),
+    shiftStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+    shiftEndTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+    breakStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+    breakEndTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+    leaveEligibility: z.boolean().optional(),
+    appointmentAvailability: z.boolean().optional(),
+    maximumDailyBookings: z.number().int().min(1).max(500).nullable().optional(),
+    isActive: z.boolean().optional(),
+});
+
+export const staffSalarySchema = z.object({
+    salaryType: z.enum(["FIXED", "HOURLY", "DAILY", "COMMISSION_BASED"]),
+    basicSalary: z.number().min(0).nullable().optional(),
+    allowances: z.number().min(0).optional(),
+    incentives: z.number().min(0).optional(),
+    paymentFrequency: z.enum(["MONTHLY", "WEEKLY", "DAILY"]).nullable().optional(),
+    paymentMethod: z.enum(["BANK_TRANSFER", "CASH", "UPI", "CHEQUE", "OTHER"]).nullable().optional(),
+    effectiveDate: z.string().date(),
+    status: z.enum(["ACTIVE", "ON_HOLD", "ENDED"]).optional(),
+    notes: z.string().max(2000).nullable().optional(),
+});
+
+export const staffDocumentMetadataSchema = z.object({
+    documentType: z.enum(["AADHAAR", "PAN", "ADDRESS_PROOF", "PROFESSIONAL_CERTIFICATE", "EXPERIENCE_LETTER", "BANK_PROOF", "EMPLOYMENT_AGREEMENT", "OTHER"]),
+    documentNumber: z.string().trim().max(100).optional(),
+    expiryDate: z.string().date().optional(),
+});
+
+export const staffStatusSchema = z.object({
+    status: z.enum(["ACTIVE", "INACTIVE", "ON_LEAVE", "SUSPENDED"]),
+});
 
 export const staffAttendanceQuerySchema = z.object({
     salonId: z.string().uuid().optional(),

@@ -8,6 +8,8 @@ import { normalizeEnumToken, normalizeFilterValue, normalizePagination } from '.
 import { cancelBookingFinance, recordEligibleBookingFinance } from './booking-finance.service';
 import { hasSalonPermission } from '../../common/utils/permission.util';
 import { isVendorUser } from '../../common/utils/role.util';
+import { isBranchModuleEnabled, isBranchModuleEnabledForSalon, resolveBranchSelection } from '../salon/branch-access.service';
+import { resolveSalonCustomer } from '../customer/customer.service';
 
 type BookingActor = { userId: string; roles: string[] };
 type BookingPriceItem = { price: number | string; quantity?: number };
@@ -85,15 +87,27 @@ async function resolveBookingLocation(
     }
   }
 
-  return { salonId: salon.id, branchId: branch?.id ?? null, vendorId: salon.ownerId };
+  const branchSelection = admin
+    ? undefined
+    : await resolveBranchSelection(salon.ownerId, salon.id, branch?.id);
+  return {
+    salonId: salon.id,
+    branchId: branchSelection ? branchSelection.branchId ?? null : branch?.id ?? null,
+    branchModuleEnabled: branchSelection?.enabled ?? true,
+    vendorId: salon.ownerId,
+  };
 }
 
 async function validateBookingItemLocations(
   salonId: string,
   branchId: string | null,
   items: Array<{ serviceId?: string; comboId?: string }>,
+  branchModuleEnabled = true,
 ) {
-  const allowedSalonIds = [salonId, ...(branchId ? [branchId] : [])];
+  const branchSalons = branchModuleEnabled
+    ? branchId ? [branchId] : []
+    : (await prisma.salon.findMany({ where: { parentId: salonId }, select: { id: true } })).map(({ id }) => id);
+  const allowedSalonIds = [salonId, ...branchSalons];
   for (const item of items) {
     if (item.serviceId && item.comboId) {
       throw { status: 400, code: 'INVALID_BOOKING_ITEM', message: 'A booking item cannot reference both a Service and a Combo' };
@@ -180,9 +194,15 @@ export const bookingService = {
     const normalizedBookingSource = rawBookingSource?.toUpperCase();
     const bookingSource = normalizedBookingSource === BookingSource.APP
       ? BookingSource.APP
-      : normalizedBookingSource === BookingSource.WEB ? BookingSource.WEB : undefined;
+      : normalizedBookingSource === BookingSource.WEB
+        ? BookingSource.WEB
+        : normalizedBookingSource === "DIRECT_LINK"
+          ? "DIRECT_LINK" as BookingSource
+          : normalizedBookingSource === "WHATSAPP"
+            ? "WHATSAPP" as BookingSource
+            : undefined;
     if (normalizedBookingSource && !bookingSource) {
-      throw { status: 400, code: 'INVALID_BOOKING_SOURCE', message: 'Booking source must be APP or WEB.' };
+      throw { status: 400, code: 'INVALID_BOOKING_SOURCE', message: 'Booking source must be APP, WEB, DIRECT_LINK, or WHATSAPP.' };
     }
     const normalizedCountry = normalizeFilterValue(params.country);
     const normalizedCity = normalizeFilterValue(params.city);
@@ -707,7 +727,7 @@ export const bookingService = {
     if (!Array.isArray(items) || items.length === 0) {
       throw { status: 400, message: "At least one service is required" };
     }
-    if (location) await validateBookingItemLocations(effectiveSalonId, effectiveBranchId, items);
+    if (location) await validateBookingItemLocations(effectiveSalonId, effectiveBranchId, items, location.branchModuleEnabled);
     if (items.some((item: any) => !item?.name
       || !Number.isFinite(Number(item.price))
       || Number(item.price) < 0
@@ -725,42 +745,17 @@ export const bookingService = {
       throw { status: 400, message: "A valid payment method is required when payment amount is greater than zero" };
     }
 
-    let finalCustomerId = customerId;
-
-    if (!finalCustomerId && customerData) {
-      const searchConditions: any[] = [];
-      if (customerData.phone) searchConditions.push({ phone: customerData.phone });
-      if (customerData.email) searchConditions.push({ email: customerData.email });
-
-      let user = null;
-      if (searchConditions.length > 0) {
-        user = await prisma.user.findFirst({
-          where: {
-            OR: searchConditions,
-          },
-        });
-      }
-
-      if (!user) {
-        user = await prisma.user.create({
-          data: {
-            firstName: customerData.firstName,
-            lastName: customerData.lastName,
-            email: customerData.email || `${customerData.phone}@guest.zippsalon.local`,
-            phone: customerData.phone,
-            countryCode: customerData.countryCode || '+91',
-            password: 'Customer@123',
-            source: 'ADMIN',
-          },
-        });
-      }
-
-      finalCustomerId = user.id;
+    const customerInput = payload.customer ?? customerData;
+    if (!customerId && !(customerInput?.mobile ?? customerInput?.phone)) {
+      throw { status: 400, code: 'CUSTOMER_REQUIRED', message: "Customer ID or mobile number is required" };
     }
 
-    if (!finalCustomerId) throw { status: 400, message: "Customer is required" };
-
     const selectedStaffId = staffId;
+    const branchModuleEnabled = location?.branchModuleEnabled ?? await isBranchModuleEnabledForSalon(effectiveSalonId);
+    const branchSalonIds = branchModuleEnabled
+      ? effectiveBranchId ? [effectiveBranchId] : []
+      : (await prisma.salon.findMany({ where: { parentId: effectiveSalonId }, select: { id: true } })).map(({ id }) => id);
+    const validStaffSalonIds = [effectiveSalonId, ...branchSalonIds];
 
     const [salon, branch, staff] = await Promise.all([
       location ? Promise.resolve({ id: location.salonId }) : prisma.salon.findUnique({ where: { id: salonId }, select: { id: true } }),
@@ -769,11 +764,10 @@ export const bookingService = {
         : branchId ? prisma.salon.findUnique({ where: { id: branchId }, select: { id: true, parentId: true } }) : Promise.resolve(null),
       selectedStaffId
         ? prisma.salonStaff.findUnique({ where: { id: selectedStaffId }, select: { id: true, salonId: true, isActive: true } })
-        : prisma.salonStaff.findFirst({ where: { salonId: effectiveSalonId, isActive: true }, orderBy: { createdAt: "asc" }, select: { id: true, salonId: true, isActive: true } }),
+        : prisma.salonStaff.findFirst({ where: { salonId: { in: validStaffSalonIds }, isActive: true }, orderBy: { createdAt: "asc" }, select: { id: true, salonId: true, isActive: true } }),
     ]);
     if (!salon) throw { status: 404, message: "Salon not found" };
     if (effectiveBranchId && (!branch || branch.parentId !== effectiveSalonId)) throw { status: 400, message: "Selected branch does not belong to this salon" };
-    const validStaffSalonIds = location ? [effectiveSalonId, ...(effectiveBranchId ? [effectiveBranchId] : [])] : [effectiveSalonId];
     if (!staff || (location && !staff.isActive) || !validStaffSalonIds.includes(staff.salonId)) {
       throw { status: 400, message: "Selected staff member does not belong to this salon" };
     }
@@ -807,6 +801,13 @@ export const bookingService = {
 
     try {
       return await prisma.$transaction(async (tx) => {
+        const { customer } = await resolveSalonCustomer(
+          tx,
+          effectiveSalonId,
+          customerInput ? { ...customerInput, mobile: customerInput.mobile ?? customerInput.phone } : {},
+          customerId,
+        );
+        const finalCustomerId = customer.id;
         if (coupon) {
           const currentCoupon = await tx.coupon.findUnique({ where: { id: coupon.coupon.id }, select: { isActive: true, startAt: true, endAt: true, usageLimit: true, usagePerCustomer: true } });
           if (!currentCoupon || !currentCoupon.isActive || currentCoupon.startAt > new Date() || currentCoupon.endAt < new Date()) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is no longer applicable" };
@@ -814,12 +815,6 @@ export const bookingService = {
           if (currentCoupon.usageLimit !== null && usage >= currentCoupon.usageLimit) throw { status: 400, code: "COUPON_USAGE_LIMIT", message: "Coupon usage limit reached" };
           if (currentCoupon.usagePerCustomer !== null && customerUsage >= currentCoupon.usagePerCustomer) throw { status: 400, code: "COUPON_CUSTOMER_LIMIT", message: "Coupon usage limit reached for this customer" };
         }
-        await tx.salonCustomer.upsert({
-          where: { salonId_userId: { salonId: effectiveSalonId, userId: finalCustomerId } },
-          create: { salonId: effectiveSalonId, userId: finalCustomerId },
-          update: {},
-        });
-
         const booking = await tx.booking.create({
           data: {
             salonId: effectiveSalonId,
@@ -877,7 +872,18 @@ export const bookingService = {
           include: {
             services: true,
             payments: true,
-            customer: true,
+            customer: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                email: true,
+                phone: true,
+                countryCode: true,
+                gender: true,
+                address: true,
+              },
+            },
             gstConfig: true,
             salon: { select: { id: true, name: true, owner: { select: { id: true, firstName: true, lastName: true } } } },
             branch: { select: { id: true, name: true, parentId: true } },
@@ -915,6 +921,7 @@ export const bookingService = {
     const location = locationWasRequested
       ? await resolveBookingLocation(nextSalonId, nextBranchId, payload.vendorId, actor)
       : null;
+    const branchModuleEnabled = location?.branchModuleEnabled ?? await isBranchModuleEnabled(booking.salon.ownerId);
     if (location || payload.items !== undefined) {
       const bookingItems: Array<{ serviceId?: string | null; comboId?: string | null }> = payload.items ?? await prisma.bookingService.findMany({
         where: { bookingId: id },
@@ -923,7 +930,7 @@ export const bookingService = {
       await validateBookingItemLocations(location?.salonId ?? booking.salonId, location?.branchId ?? booking.branchId, bookingItems.map(({ serviceId, comboId }) => ({
         serviceId: serviceId ?? undefined,
         comboId: comboId ?? undefined,
-      })));
+      })), branchModuleEnabled);
     }
 
     const requestedTotalAmount = payload.totalAmount === undefined ? undefined : Number(payload.totalAmount);
@@ -1023,7 +1030,11 @@ export const bookingService = {
       }
       if (payload.staffId !== undefined || location) {
         const staffId = payload.staffId ?? booking.staffId;
-        const allowedSalonIds = [location?.salonId ?? booking.salonId, ...(location?.branchId ?? booking.branchId ? [location?.branchId ?? booking.branchId!] : [])];
+        const rootSalonId = location?.salonId ?? booking.salonId;
+        const branchSalonIds = branchModuleEnabled
+          ? location?.branchId ?? booking.branchId ? [location?.branchId ?? booking.branchId!] : []
+          : (await tx.salon.findMany({ where: { parentId: rootSalonId }, select: { id: true } })).map(({ id }) => id);
+        const allowedSalonIds = [rootSalonId, ...branchSalonIds];
         if (staffId) {
           const staff = await tx.salonStaff.findUnique({ where: { id: staffId }, select: { salonId: true, isActive: true } });
           if (!staff || !staff.isActive || !allowedSalonIds.includes(staff.salonId)) {
@@ -1056,6 +1067,7 @@ export const bookingService = {
         },
       });
       if (payload.status === BookingStatus.CANCELLED || payload.status === BookingStatus.NO_SHOW) await cancelBookingFinance(id, tx);
+      if (payload.status === BookingStatus.DONE) await recordEligibleBookingFinance(tx, id);
       return updated;
     });
   },

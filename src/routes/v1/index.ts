@@ -40,6 +40,8 @@ import expensesRoutes from "../../modules/expenses/expenses.routes";
 import { getLanguageCoverage, getMyLanguage, listLanguages, updateMyLanguage } from "../../modules/i18n/i18n.controller";
 import { languagePreferenceSchema } from "../../modules/i18n/i18n.validation";
 import { validate } from "../../common/middleware/validate.middleware";
+import { directBookingOwnerRouter, directBookingPublicRouter } from "../../modules/direct-booking/direct-booking.routes";
+import { staffInvitationRouter, staffOnboardingPublicRouter } from "../../modules/staff/staff-onboarding.routes";
 
 const router = Router();
 
@@ -169,6 +171,8 @@ router.get("/me", authenticate, async (req, res) => {
 router.use("/salons", salonRoutes);
 router.use("/branches", branchDirectoryRouter);
 router.use("/admin", adminRoutes);
+router.use("/staff/invitations", staffInvitationRouter);
+router.use("/staff/onboarding", staffOnboardingPublicRouter);
 router.use("/staff", staffRoutes);
 router.use("/upload", uploadRoutes);
 router.use("/services", serviceRoutes);
@@ -205,5 +209,7 @@ router.use("/admin/settings", deliveryConfigRoutes);
 router.use("/settings", communicationConfigRoutes);
 // Backwards-compatible alias; it uses the same Settings permission model and services.
 router.use("/config", communicationConfigRoutes);
+router.use("/direct-booking-links", directBookingOwnerRouter);
+router.use("/public/booking", directBookingPublicRouter);
 
 export default router;

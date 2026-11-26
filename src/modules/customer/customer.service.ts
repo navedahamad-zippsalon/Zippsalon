@@ -1,5 +1,209 @@
+import crypto from 'crypto';
+import bcrypt from 'bcrypt';
+import { Gender, Prisma } from '@prisma/client';
 import { prisma } from '../../infrastructure/database/prisma';
 import { normalizeEnumToken, normalizeFilterValue, normalizePagination } from '../../common/utils/filter-utils';
+import { normalizePhone } from '../whatsapp/utils/phone';
+import { hasSalonPermission } from '../../common/utils/permission.util';
+
+type CustomerInput = {
+  userId?: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  mobile?: string;
+  countryCode?: string;
+  email?: string;
+  gender?: string;
+  address?: string;
+  dob?: Date;
+};
+
+const customerSelect = {
+  id: true,
+  firstName: true,
+  lastName: true,
+  email: true,
+  phone: true,
+  countryCode: true,
+  gender: true,
+  address: true,
+} as const;
+
+const normalizeMobile = (mobile: string, countryCode = '+91') => {
+  try {
+    const normalizedMobile = normalizePhone(mobile, countryCode);
+    const normalizedCountryCode = countryCode.startsWith('+') ? countryCode : `+${countryCode}`;
+    const phone = mobile.trim().startsWith('+')
+      ? normalizedMobile
+      : normalizedMobile.slice(normalizedCountryCode.length);
+    return {
+      normalizedMobile,
+      digits: normalizedMobile.slice(1),
+      phone,
+      countryCode: normalizedCountryCode,
+    };
+  } catch {
+    throw Object.assign(new Error('Enter a valid mobile number'), { status: 400, code: 'INVALID_MOBILE' });
+  }
+};
+
+export async function findSalonCustomerByMobile(salonId: string, mobile: string, countryCode?: string) {
+  const normalized = normalizeMobile(mobile, countryCode);
+  const matches = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT u."id"
+    FROM "SalonCustomer" sc
+    JOIN "User" u ON u."id" = sc."userId"
+    WHERE sc."salonId" = ${salonId}
+      AND (
+        CASE
+          WHEN left(u."phone", 1) = '+'
+            THEN regexp_replace(u."phone", '[^0-9]', '', 'g')
+          ELSE regexp_replace(u."countryCode", '[^0-9]', '', 'g')
+            || regexp_replace(regexp_replace(u."phone", '[^0-9]', '', 'g'), '^0+', '', 'g')
+        END
+      ) = ${normalized.digits}
+    LIMIT 1
+  `);
+  if (!matches[0]) return null;
+  return prisma.user.findUnique({ where: { id: matches[0].id }, select: customerSelect });
+}
+
+const customerGender = (gender?: string): Gender | undefined => {
+  if (!gender) return undefined;
+  const normalized = gender.toUpperCase();
+  if (normalized === 'MALE') return Gender.MALE;
+  if (normalized === 'FEMALE') return Gender.FEMALE;
+  if (normalized === 'OTHER') return Gender.OTHER;
+  return Gender.PREFER_NOT_TO_SAY;
+};
+
+const customerDetails = (input?: CustomerInput) => ({
+  firstName: input?.firstName?.trim(),
+  lastName: input?.lastName?.trim(),
+  email: input?.email?.trim().toLowerCase(),
+  gender: customerGender(input?.gender),
+  address: input?.address?.trim(),
+  dob: input?.dob,
+});
+
+const assertSalonAccess = async (salonId: string, actor: { userId: string; roles: string[] }) => {
+  const salon = await prisma.salon.findUnique({
+    where: { id: salonId },
+    select: { id: true, parentId: true, isActive: true },
+  });
+  if (!salon || !salon.isActive) {
+    throw Object.assign(new Error('Salon not found'), { status: 404, code: 'SALON_NOT_FOUND' });
+  }
+  if (!await hasSalonPermission(salonId, actor.userId, actor.roles)) {
+    throw Object.assign(new Error('You do not have access to this salon'), { status: 403, code: 'SALON_ACCESS_DENIED' });
+  }
+  return salon.parentId ?? salon.id;
+};
+
+export async function resolveSalonCustomer(
+  tx: Prisma.TransactionClient,
+  salonId: string,
+  input: CustomerInput = {},
+  existingCustomerId?: string,
+) {
+  const mobile = input.mobile ?? input.phone;
+  const details = customerDetails(input);
+
+  if (existingCustomerId) {
+    const mapping = await tx.salonCustomer.findUnique({
+      where: { salonId_userId: { salonId, userId: existingCustomerId } },
+      include: { user: true },
+    });
+    if (!mapping) {
+      throw Object.assign(new Error('Customer not found for this salon'), { status: 404, code: 'CUSTOMER_NOT_FOUND' });
+    }
+    if (mobile && normalizeMobile(mapping.user.phone, mapping.user.countryCode).normalizedMobile !== normalizeMobile(mobile, input.countryCode).normalizedMobile) {
+      throw Object.assign(new Error('Customer ID does not match the supplied mobile number'), { status: 400, code: 'CUSTOMER_MOBILE_MISMATCH' });
+    }
+    return { customer: await updateCustomerDetails(tx, mapping.user, details), created: false };
+  }
+
+  if (!mobile) {
+    throw Object.assign(new Error('A customer mobile number is required'), { status: 400, code: 'CUSTOMER_MOBILE_REQUIRED' });
+  }
+  const normalized = normalizeMobile(mobile, input.countryCode);
+
+  await tx.$queryRaw(Prisma.sql`
+    SELECT pg_advisory_xact_lock(hashtext(${`salon-customer:${salonId}:${normalized.digits}`})::bigint)
+  `);
+
+  const matches = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT u."id"
+    FROM "SalonCustomer" sc
+    JOIN "User" u ON u."id" = sc."userId"
+    WHERE sc."salonId" = ${salonId}
+      AND (
+        CASE
+          WHEN left(u."phone", 1) = '+'
+            THEN regexp_replace(u."phone", '[^0-9]', '', 'g')
+          ELSE regexp_replace(u."countryCode", '[^0-9]', '', 'g')
+            || regexp_replace(regexp_replace(u."phone", '[^0-9]', '', 'g'), '^0+', '', 'g')
+        END
+      ) = ${normalized.digits}
+    LIMIT 1
+  `);
+
+  if (matches[0]) {
+    const user = await tx.user.findUniqueOrThrow({ where: { id: matches[0].id } });
+    return { customer: await updateCustomerDetails(tx, user, details), created: false };
+  }
+
+  if (details.email) {
+    const emailOwner = await tx.user.findUnique({ where: { email: details.email }, select: { id: true } });
+    if (emailOwner) {
+      throw Object.assign(new Error('This email address is already associated with another account'), { status: 409, code: 'CUSTOMER_EMAIL_IN_USE' });
+    }
+  }
+
+  const customer = await tx.user.create({
+    data: {
+      firstName: details.firstName || 'Guest',
+      lastName: details.lastName || null,
+      email: details.email || `guest-${crypto.randomUUID()}@guest.zippsalon.local`,
+      phone: normalized.phone,
+      countryCode: normalized.countryCode,
+      password: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12),
+      passwordConfigured: false,
+      source: 'CUSTOMER',
+      gender: details.gender,
+      address: details.address || null,
+      dob: details.dob,
+    },
+  });
+  await tx.salonCustomer.create({ data: { salonId, userId: customer.id } });
+  const role = await tx.role.upsert({ where: { name: 'CUSTOMER' }, update: {}, create: { name: 'CUSTOMER' } });
+  await tx.userRole.create({ data: { userId: customer.id, roleId: role.id } });
+  return { customer, created: true };
+}
+
+async function updateCustomerDetails(
+  tx: Prisma.TransactionClient,
+  user: { id: string; firstName: string; lastName: string | null; email: string; gender: Gender | null; address: string | null; dob: Date | null },
+  details: ReturnType<typeof customerDetails>,
+) {
+  const update: Prisma.UserUpdateInput = {};
+  if (details.firstName && (!user.firstName || user.firstName === 'Guest')) update.firstName = details.firstName;
+  if (details.lastName && !user.lastName) update.lastName = details.lastName;
+  if (details.gender && !user.gender) update.gender = details.gender;
+  if (details.address && !user.address) update.address = details.address;
+  if (details.dob && !user.dob) update.dob = details.dob;
+  if (details.email && user.email.endsWith('@guest.zippsalon.local')) {
+    const emailOwner = await tx.user.findUnique({ where: { email: details.email }, select: { id: true } });
+    if (emailOwner && emailOwner.id !== user.id) {
+      throw Object.assign(new Error('This email address is already associated with another account'), { status: 409, code: 'CUSTOMER_EMAIL_IN_USE' });
+    }
+    update.email = details.email;
+  }
+  return Object.keys(update).length
+    ? tx.user.update({ where: { id: user.id }, data: update })
+    : tx.user.findUniqueOrThrow({ where: { id: user.id } });
+}
 
 const customerStatusAliases: Record<string, string> = {
   active: 'ACTIVE',
@@ -152,55 +356,20 @@ export const customerService = {
     });
   },
 
-  async findOrCreateCustomer(salonId: string, payload: any) {
-    const searchConditions: any[] = [];
-    if (payload.phone) searchConditions.push({ phone: payload.phone });
-    if (payload.email) searchConditions.push({ email: payload.email });
-
-    let user = null;
-    if (searchConditions.length > 0) {
-      user = await prisma.user.findFirst({
-        where: {
-          OR: searchConditions,
-        },
-      });
-    }
-
-    if (!user) {
-      // Create new user as customer
-      user = await prisma.user.create({
-        data: {
-          firstName: payload.firstName,
-          lastName: payload.lastName,
-          email: payload.email,
-          phone: payload.phone,
-          countryCode: payload.countryCode || '+91',
-          password: 'Customer@123', // Default password for customers
-          source: 'ADMIN',
-        },
-      });
-    }
-
-    // Map user to salon if not already mapped
-    const mapping = await prisma.salonCustomer.findUnique({
-      where: {
-        salonId_userId: {
-          salonId,
-          userId: user.id,
-        },
-      },
+  async findOrCreateCustomer(salonId: string, payload: CustomerInput, actor?: { userId: string; roles: string[] }) {
+    const effectiveSalonId = actor ? await assertSalonAccess(salonId, actor) : salonId;
+    const normalizedPayload = {
+      ...payload,
+      mobile: payload.mobile ?? payload.phone,
+    };
+    return prisma.$transaction(async (tx) => {
+      return resolveSalonCustomer(tx, effectiveSalonId, normalizedPayload, payload.userId);
     });
+  },
 
-    if (!mapping) {
-      await prisma.salonCustomer.create({
-        data: {
-          salonId,
-          userId: user.id,
-        },
-      });
-    }
-
-    return user;
+  async lookupCustomerByMobile(salonId: string, mobile: string, countryCode: string | undefined, actor: { userId: string; roles: string[] }) {
+    const effectiveSalonId = await assertSalonAccess(salonId, actor);
+    return findSalonCustomerByMobile(effectiveSalonId, mobile, countryCode);
   },
 
   async getCustomerById(salonId: string, customerId: string) {

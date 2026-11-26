@@ -1,6 +1,7 @@
 import "dotenv/config";
 import bcrypt from "bcrypt";
 import { PrismaClient, FeedMediaType, FeedVisibility, FeedPostStatus, ProductType, ProductStatus, ListingStatus, InventoryEntityStatus, AttendanceStatus } from "@prisma/client";
+import { ensureStaffProfile } from "../src/modules/staff/staff-profile.helper";
 
 if (process.env.NODE_ENV === "production") {
   throw new Error("CRITICAL: Refusing to run seed:dummy in production environment!");
@@ -594,9 +595,11 @@ async function main() {
     });
 
     // 5. Link to SalonStaff with staffRoleId
+    const staffProfile = await ensureStaffProfile(prisma, user.id, vendor.id);
     const staffRecord = await prisma.salonStaff.upsert({
       where: { userId_salonId: { userId: user.id, salonId: salon.id } },
       update: {
+        staffProfileId: staffProfile.id,
         role: item.title,
         staffRoleId: staffRole.id,
         isActive: true,
@@ -604,6 +607,7 @@ async function main() {
       create: {
         userId: user.id,
         salonId: salon.id,
+        staffProfileId: staffProfile.id,
         role: item.title,
         staffRoleId: staffRole.id,
         isActive: true,
@@ -615,6 +619,7 @@ async function main() {
     await prisma.salonStaff.upsert({
       where: { userId_salonId: { userId: user.id, salonId: branch.id } },
       update: {
+        staffProfileId: staffProfile.id,
         role: item.title,
         staffRoleId: staffRole.id,
         isActive: true,
@@ -622,6 +627,7 @@ async function main() {
       create: {
         userId: user.id,
         salonId: branch.id,
+        staffProfileId: staffProfile.id,
         role: item.title,
         staffRoleId: staffRole.id,
         isActive: true,

@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { BookingCommissionType, BookingFinanceApprovalStatus, BookingSettlementIntervalUnit, BookingSettlementMode, BookingSettlementStatus, BookingStatus, PaymentStatus, Prisma, VendorSettlementStatus, VendorWalletBucket, VendorWalletEntryType } from "@prisma/client";
+import { BookingCommissionType, BookingFinanceApprovalStatus, BookingSettlementIntervalUnit, BookingSettlementMode, BookingSettlementStatus, BookingStatus, PaymentStatus, Prisma, StaffCommissionPayoutStatus, StaffCommissionRateType, VendorSettlementStatus, VendorWalletBucket, VendorWalletEntryType } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { decrypt, encrypt } from "../whatsapp/utils/encryption";
 
@@ -111,12 +111,90 @@ async function moveWallet(tx: Prisma.TransactionClient, input: {
 export async function recordEligibleBookingFinance(tx: Prisma.TransactionClient, bookingId: string) {
   const booking = await tx.booking.findUnique({
     where: { id: bookingId },
-    include: { salon: { select: { id: true, ownerId: true } }, payments: { where: { status: PaymentStatus.COMPLETED }, select: { amount: true, transactionId: true } } },
+    include: {
+      salon: { select: { id: true, ownerId: true } },
+      staff: { select: { staffProfileId: true } },
+      services: { include: { service: { select: { categoryId: true } } } },
+      payments: {
+        where: { status: PaymentStatus.COMPLETED },
+        select: {
+          amount: true,
+          transactionId: true,
+          refunds: { where: { status: "PROCESSED" }, select: { id: true } },
+        },
+      },
+    },
   });
   if (!booking || booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW) return null;
   const bookingAmountCents = cents(booking.finalAmount);
   const paidAmountCents = booking.payments.reduce((total, payment) => total + cents(payment.amount), 0);
   if (bookingAmountCents <= 0 || paidAmountCents < bookingAmountCents) return null;
+  if (booking.status === BookingStatus.DONE && booking.staff?.staffProfileId
+    && booking.payments.every((payment) => payment.refunds.length === 0)) {
+    const config = await tx.staffCommissionConfig.findFirst({
+      where: {
+        staffProfileId: booking.staff.staffProfileId,
+        enabled: true,
+        isActive: true,
+        effectiveDate: { lte: booking.bookingDate },
+      },
+      include: { rules: true },
+    });
+    const lineGrossCents = booking.services.map((line) => ({
+      line,
+      grossCents: Math.max(0, cents(line.price) * line.quantity),
+    }));
+    const grossTotalCents = lineGrossCents.reduce((total, item) => total + item.grossCents, 0);
+    if (config && grossTotalCents > 0) {
+      const netServiceAmountCents = Math.max(0, cents(booking.totalAmount) - cents(booking.discountAmount));
+      const serviceCategoryIds = new Map(
+        booking.services.filter((line) => line.serviceId && line.service?.categoryId)
+          .map((line) => [line.serviceId!, line.service!.categoryId!]),
+      );
+      const transactions = lineGrossCents.flatMap(({ line, grossCents }) => {
+        if (grossCents <= 0) return [];
+        const transactionCents = Math.round(grossCents * netServiceAmountCents / grossTotalCents);
+        const categoryId = line.serviceId ? serviceCategoryIds.get(line.serviceId) : undefined;
+        const rule = config.rules.find((candidate) =>
+          candidate.serviceId === line.serviceId && candidate.serviceId !== null,
+        ) ?? config.rules.find((candidate) =>
+          candidate.categoryId === categoryId && candidate.categoryId !== null,
+        );
+        const rateType = rule?.rateType
+          ?? (config.commissionType === "FIXED_PER_SERVICE"
+            ? StaffCommissionRateType.FIXED
+            : config.defaultFixedCommission && !config.defaultCommissionPercent
+              ? StaffCommissionRateType.FIXED
+              : StaffCommissionRateType.PERCENTAGE);
+        const rate = rule?.rate
+          ?? (rateType === StaffCommissionRateType.FIXED
+            ? config.defaultFixedCommission
+            : config.defaultCommissionPercent);
+        if (!rate || transactionCents <= 0) return [];
+        const rateCents = cents(rate);
+        if (rateType === StaffCommissionRateType.PERCENTAGE && rateCents > 10000) return [];
+        const commissionCents = rateType === StaffCommissionRateType.PERCENTAGE
+          ? Math.round(transactionCents * rateCents / 10000)
+          : Math.min(transactionCents, rateCents);
+        if (commissionCents <= 0) return [];
+        return [{
+          staffProfileId: booking.staff!.staffProfileId!,
+          bookingId: booking.id,
+          bookingServiceId: line.id,
+          serviceId: line.serviceId,
+          transactionAmount: decimal(transactionCents),
+          commissionRate: rate,
+          commissionType: rateType,
+          commissionAmount: decimal(commissionCents),
+          transactionDate: new Date(),
+          payoutStatus: StaffCommissionPayoutStatus.PENDING,
+        }];
+      });
+      if (transactions.length) {
+        await tx.staffCommissionTransaction.createMany({ data: transactions, skipDuplicates: true });
+      }
+    }
+  }
 
   const existing = await tx.bookingFinancialTransaction.findUnique({ where: { bookingId } });
   if (existing) return existing;
@@ -1482,6 +1560,10 @@ export async function processRazorpayXPayoutWebhook(rawBody: Buffer, signature: 
 
 export async function cancelBookingFinance(bookingId: string, transaction?: Prisma.TransactionClient) {
   const cancelWithTransaction = async (tx: Prisma.TransactionClient) => {
+    await tx.staffCommissionTransaction.updateMany({
+      where: { bookingId, payoutStatus: { not: StaffCommissionPayoutStatus.PAID } },
+      data: { payoutStatus: StaffCommissionPayoutStatus.REVERSED },
+    });
     const finance = await tx.bookingFinancialTransaction.findUnique({ where: { bookingId } });
     if (!finance) return null;
     if (finance.settlementStatus === BookingSettlementStatus.PAID || finance.settlementStatus === BookingSettlementStatus.PROCESSING) {

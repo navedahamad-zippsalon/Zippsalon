@@ -6,8 +6,33 @@ import { prisma } from "../../infrastructure/database/prisma";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 import { saveBase64Image } from "../../common/utils/file.util";
+import { isBranchModuleEnabledForSalon, resolveBranchSelection } from "../salon/branch-access.service";
 
 const isAdmin = (roles: string[]) => roles.includes(APP_CONSTANTS.ROLES.ADMIN) || roles.includes("SUPER_ADMIN");
+const isStaffOnly = (roles: string[]) =>
+    roles.includes(APP_CONSTANTS.ROLES.STAFF)
+    && !roles.includes(APP_CONSTANTS.ROLES.VENDOR)
+    && !isAdmin(roles);
+
+const serviceSalonScope = async (salonId: string, userId: string, userRoles: string[]) => {
+    if (isAdmin(userRoles) || !userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)
+        || await isBranchModuleEnabledForSalon(salonId)) return [salonId];
+
+    const salon = await prisma.salon.findUnique({
+        where: { id: salonId },
+        select: { id: true, ownerId: true, parentId: true, parent: { select: { ownerId: true } } },
+    });
+    const rootSalonId = salon?.parentId ?? salon?.id;
+    const rootOwnerId = salon?.parent?.ownerId ?? salon?.ownerId;
+    if (!rootSalonId || rootOwnerId !== userId) {
+        throw { status: 403, code: "SALON_ACCESS_DENIED", message: "You do not have access to this salon." };
+    }
+    const salons = await prisma.salon.findMany({
+        where: { OR: [{ id: rootSalonId }, { parentId: rootSalonId }] },
+        select: { id: true },
+    });
+    return salons.map(({ id }) => id);
+};
 
 const saveUploadedImage = async (file: Express.Multer.File, folder = "services") => {
     const safeFolder = folder.replace(/[^a-zA-Z0-9_-]/g, "") || "services";
@@ -50,6 +75,20 @@ const resolveServiceLocation = async (
         : requestedSalon;
     if (!rootSalon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found" };
 
+    let branchSelection: Awaited<ReturnType<typeof resolveBranchSelection>> | undefined;
+    if (!isAdmin(userRoles)) {
+        try {
+            branchSelection = await resolveBranchSelection(rootSalon.ownerId, rootSalon.id, branchId);
+        } catch (error) {
+            if (branchId && userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)
+                && typeof error === "object" && error !== null && "code" in error
+                && error.code === "INVALID_SALON_BRANCH_RELATIONSHIP") {
+                throw { status: 403, code: "BRANCH_ACCESS_DENIED", message: "You do not have access to this branch." };
+            }
+            throw error;
+        }
+    }
+
     if (isAdmin(userRoles)) {
         if (vendorId) {
             const vendor = await prisma.user.findFirst({
@@ -75,11 +114,10 @@ const resolveServiceLocation = async (
 
     let locationId = requestedSalon.id;
     if (branchId) {
-        const branch = await prisma.salon.findUnique({
-            where: { id: branchId },
-            select: { id: true, parentId: true },
-        });
-        if (!branch || branch.parentId !== rootSalon.id) {
+        const branch = isAdmin(userRoles)
+            ? await prisma.salon.findFirst({ where: { id: branchId, parentId: rootSalon.id }, select: { id: true } })
+            : { id: branchSelection?.validatedBranchId };
+        if (!branch?.id) {
             const vendorUser = userRoles.includes(APP_CONSTANTS.ROLES.VENDOR);
             throw {
                 status: isAdmin(userRoles) || !vendorUser ? 400 : 403,
@@ -93,7 +131,9 @@ const resolveServiceLocation = async (
             && !await hasSalonPermission(branch.id, userId, userRoles)) {
             throw { status: 403, code: "BRANCH_ACCESS_DENIED", message: "You do not have access to this branch." };
         }
-        locationId = branch.id;
+        locationId = isAdmin(userRoles) || branchSelection?.enabled ? branch.id : rootSalon.id;
+    } else if (branchSelection && !branchSelection.enabled && requestedSalon.parentId) {
+        locationId = rootSalon.id;
     }
 
     return locationId;
@@ -142,7 +182,7 @@ export const getAllCategoriesService = async (isAdmin: boolean = false) => {
 // --- Services ---
 
 export const createServiceService = async (salonId: string, userId: string, userRoles: string[], payload: any, file?: Express.Multer.File) => {
-    if (userRoles.includes(APP_CONSTANTS.ROLES.STAFF)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
+    if (isStaffOnly(userRoles)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
     const targetSalonId = await resolveServiceLocation(salonId, userId, userRoles, payload.vendorId, payload.branchId);
 
     const { images = [], ...data } = payload;
@@ -175,7 +215,7 @@ export const createServiceService = async (salonId: string, userId: string, user
 };
 
 export const updateServiceService = async (serviceId: string, userId: string, userRoles: string[], payload: any, file?: Express.Multer.File) => {
-    if (userRoles.includes(APP_CONSTANTS.ROLES.STAFF)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
+    if (isStaffOnly(userRoles)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
     const service = await prisma.service.findUnique({ where: { id: serviceId } });
     if (!service) throw { status: 404, message: "Service not found" };
 
@@ -238,7 +278,7 @@ export const updateServiceService = async (serviceId: string, userId: string, us
 };
 
 export const deleteServiceService = async (serviceId: string, userId: string, userRoles: string[]) => {
-    if (userRoles.includes(APP_CONSTANTS.ROLES.STAFF)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
+    if (isStaffOnly(userRoles)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
     const service = await prisma.service.findUnique({ where: { id: serviceId }, select: { id: true, salonId: true } });
     if (!service) throw { status: 404, message: "Service not found" };
     if (!await hasSalonPermission(service.salonId, userId, userRoles)) {
@@ -371,6 +411,12 @@ export const getSalonServicesService = async (salonId: string, userId: string, u
     if (isAllSalons) {
         if (userRoles.includes(APP_CONSTANTS.ROLES.ADMIN) || userRoles.includes("SUPER_ADMIN")) {
             accessibleSalonIds = undefined;
+        } else if (userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)) {
+            const salons = await prisma.salon.findMany({
+                where: { OR: [{ ownerId: userId }, { parent: { ownerId: userId } }] },
+                select: { id: true },
+            });
+            accessibleSalonIds = salons.map(({ id }) => id);
         } else if (userRoles.includes(APP_CONSTANTS.ROLES.STAFF)) {
             const memberships = await prisma.salonStaff.findMany({
                 where: { userId, isActive: true },
@@ -390,17 +436,25 @@ export const getSalonServicesService = async (salonId: string, userId: string, u
     } else {
         const hasPerm = await hasSalonPermission(salonId, userId, userRoles);
         if (!hasPerm) throw { status: 403, message: "Forbidden: Access denied" };
+        accessibleSalonIds = await serviceSalonScope(salonId, userId, userRoles);
     }
 
     const where: any = {
-        salonId: isAllSalons ? (accessibleSalonIds ? { in: accessibleSalonIds } : undefined) : salonId,
-        category: { isActive: true } // Hide services if category is inactive
+        salonId: isAllSalons ? (accessibleSalonIds ? { in: accessibleSalonIds } : undefined) : { in: accessibleSalonIds },
+        OR: [
+            { categoryId: null },
+            { category: { isActive: true } },
+        ],
     };
 
     if (search) {
-        where.OR = [
-            { name: { contains: search, mode: 'insensitive' } },
-            { description: { contains: search, mode: 'insensitive' } },
+        where.AND = [
+            {
+                OR: [
+                    { name: { contains: search, mode: 'insensitive' } },
+                    { description: { contains: search, mode: 'insensitive' } },
+                ],
+            },
         ];
     }
 
@@ -429,7 +483,7 @@ export const getSalonServicesService = async (salonId: string, userId: string, u
 // --- Combos ---
 
 export const createComboService = async (salonId: string, userId: string, userRoles: string[], payload: any, file?: Express.Multer.File) => {
-    if (userRoles.includes(APP_CONSTANTS.ROLES.STAFF)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
+    if (isStaffOnly(userRoles)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
     const targetSalonId = await resolveServiceLocation(salonId, userId, userRoles, payload.vendorId, payload.branchId);
 
     const { serviceIds = [], ...data } = payload;
@@ -458,7 +512,7 @@ export const createComboService = async (salonId: string, userId: string, userRo
 };
 
 export const updateComboService = async (comboId: string, userId: string, userRoles: string[], payload: any, file?: Express.Multer.File) => {
-    if (userRoles.includes(APP_CONSTANTS.ROLES.STAFF)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
+    if (isStaffOnly(userRoles)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
     const combo = await prisma.combo.findUnique({ where: { id: comboId } });
     if (!combo) throw { status: 404, message: "Combo not found" };
 
@@ -516,6 +570,12 @@ export const getCombosBySalonService = async (salonId: string, userId: string, u
     if (isAllSalons) {
         if (userRoles.includes(APP_CONSTANTS.ROLES.ADMIN) || userRoles.includes("SUPER_ADMIN")) {
             accessibleSalonIds = undefined;
+        } else if (userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)) {
+            const salons = await prisma.salon.findMany({
+                where: { OR: [{ ownerId: userId }, { parent: { ownerId: userId } }] },
+                select: { id: true },
+            });
+            accessibleSalonIds = salons.map(({ id }) => id);
         } else if (userRoles.includes(APP_CONSTANTS.ROLES.STAFF)) {
             const memberships = await prisma.salonStaff.findMany({
                 where: { userId, isActive: true },
@@ -535,10 +595,11 @@ export const getCombosBySalonService = async (salonId: string, userId: string, u
     } else {
         const hasPerm = await hasSalonPermission(salonId, userId, userRoles);
         if (!hasPerm) throw { status: 403, message: "Forbidden: Access denied" };
+        accessibleSalonIds = await serviceSalonScope(salonId, userId, userRoles);
     }
 
     const where: any = {
-        salonId: isAllSalons ? (accessibleSalonIds ? { in: accessibleSalonIds } : undefined) : salonId,
+        salonId: isAllSalons ? (accessibleSalonIds ? { in: accessibleSalonIds } : undefined) : { in: accessibleSalonIds },
         items: {
             every: {
                 service: {

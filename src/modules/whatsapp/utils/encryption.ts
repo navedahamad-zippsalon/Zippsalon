@@ -5,8 +5,8 @@ const key = () => {
   const value =
     process.env.PAYMENT_ENCRYPTION_KEY ||
     process.env.WHATSAPP_ENCRYPTION_KEY ||
-    process.env.JWT_SECRET ||
-    "zippsalon-default-secure-encryption-key-2026";
+    process.env.JWT_SECRET;
+  if (!value) throw new Error("A configured encryption key is required");
   return crypto.createHash("sha256").update(value).digest();
 };
 export const encrypt = (plain: string) => {

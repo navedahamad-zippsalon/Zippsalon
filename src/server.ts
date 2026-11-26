@@ -22,6 +22,17 @@ const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Docs available at http://localhost:${PORT}/api-docs`);
 });
 
+server.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EADDRINUSE") {
+        logger.error("server_start_failed", { message: `Port ${PORT} is already in use`, code: error.code });
+        console.error(`Server failed to start: port ${PORT} is already in use.`);
+    } else {
+        logger.error("server_start_failed", { message: error.message, code: error.code });
+        console.error(`Server failed to start: ${error.message}`);
+    }
+    process.exitCode = 1;
+});
+
 const shutdown = async (signal: string) => {
     logger.info("server_shutdown", { signal });
     server.close(async () => {

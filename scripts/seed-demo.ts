@@ -1,5 +1,6 @@
 import "dotenv/config";
 import bcrypt from "bcrypt";
+import { ensureStaffProfile } from "../src/modules/staff/staff-profile.helper";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -383,7 +384,8 @@ async function main() {
       await addRole(staffUser.id, staffRole.id);
       const staffSalon = staffLocations[s % staffLocations.length];
       const staffRoleRecord = await prisma.staffRole.upsert({ where: { salonId_name: { salonId: staffSalon.id, name: `${demoMarker}:Stylist` } }, update: {}, create: { salonId: staffSalon.id, name: `${demoMarker}:Stylist`, description: "Demo stylist role" } });
-      const record = await prisma.salonStaff.upsert({ where: { userId_salonId: { userId: staffUser.id, salonId: staffSalon.id } }, update: { role: "Stylist", staffRoleId: staffRoleRecord.id, isActive: true }, create: { userId: staffUser.id, salonId: staffSalon.id, role: "Stylist", staffRoleId: staffRoleRecord.id, isActive: true, createdById: vendor.id } });
+      const staffProfile = await ensureStaffProfile(prisma, staffUser.id, vendor.id);
+      const record = await prisma.salonStaff.upsert({ where: { userId_salonId: { userId: staffUser.id, salonId: staffSalon.id } }, update: { staffProfileId: staffProfile.id, role: "Stylist", staffRoleId: staffRoleRecord.id, isActive: true }, create: { userId: staffUser.id, salonId: staffSalon.id, staffProfileId: staffProfile.id, role: "Stylist", staffRoleId: staffRoleRecord.id, isActive: true, createdById: vendor.id } });
       await prisma.attendance.upsert({ where: { staffId_date: { staffId: record.id, date: new Date(new Date().toISOString().slice(0, 10)) } }, update: { status: s === 3 ? AttendanceStatus.HALF_DAY : AttendanceStatus.PRESENT }, create: { staffId: record.id, date: new Date(new Date().toISOString().slice(0, 10)), status: s === 3 ? AttendanceStatus.HALF_DAY : AttendanceStatus.PRESENT, markedById: vendor.id } });
       staff.push(record);
     }

@@ -1,5 +1,20 @@
 import { z } from "zod";
 
+const salonAddressSchema = z.object({
+    line1: z.string().min(1),
+    line2: z.string().optional(),
+    city: z.string().min(1),
+    state: z.string().min(1),
+    pincode: z.string().min(1),
+    country: z.string().min(1),
+    latitude: z.number().finite().min(-90).max(90).optional(),
+    longitude: z.number().finite().min(-180).max(180).optional(),
+}).superRefine((address, context) => {
+    if ((address.latitude === undefined) !== (address.longitude === undefined)) {
+        context.addIssue({ code: "custom", path: ["longitude"], message: "Latitude and longitude must be supplied together" });
+    }
+});
+
 export const createSalonSchema = z.object({
     name: z.string().min(2, "Salon name must be at least 2 characters"),
     parentId: z.string().uuid().optional(),
@@ -17,14 +32,7 @@ export const createSalonSchema = z.object({
             isWhatsapp: z.boolean().optional(),
         })
     ).optional(),
-    address: z.object({
-        line1: z.string().min(1),
-        line2: z.string().optional(),
-        city: z.string().min(1),
-        state: z.string().min(1),
-        pincode: z.string().min(1),
-        country: z.string().min(1),
-    }).optional(),
+    address: salonAddressSchema.optional(),
 }).passthrough();
 
 export const updateSalonSchema = createSalonSchema.partial();

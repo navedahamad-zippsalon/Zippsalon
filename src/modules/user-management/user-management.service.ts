@@ -3,6 +3,7 @@ import { prisma } from "../../infrastructure/database/prisma";
 import { cacheInvalidate } from "../../infrastructure/redis/cache";
 import { getUserPermissions } from "../rbac/rbac.service";
 import { ensureAiImageGenerationPermission, getSubscriptionPermissionActions } from "../subscription/subscription.service";
+import { ensureStaffProfile } from "../staff/staff-profile.helper";
 
 type Actor = { userId: string; roles: string[] };
 type CreateUserInput = {
@@ -271,10 +272,27 @@ export async function createUser(actor: Actor, input: CreateUserInput, vendorSco
             select: { id: true },
         });
         await tx.userRole.create({ data: { userId: user.id, roleId: role.kind === "SYSTEM" ? role.id : (await tx.role.upsert({ where: { name: "STAFF" }, update: {}, create: { name: "STAFF" } })).id } });
+        const assignmentSalons = await tx.salon.findMany({
+            where: { id: { in: memberships } },
+            select: { id: true, ownerId: true, parent: { select: { ownerId: true } } },
+        });
+        const profilesByVendor = new Map<string, string>();
+        const profileIdsBySalon = new Map<string, string>();
+        for (const salon of assignmentSalons) {
+            const vendorId = salon.parent?.ownerId ?? salon.ownerId;
+            let profileId = profilesByVendor.get(vendorId);
+            if (!profileId) {
+                const profile = await ensureStaffProfile(tx, user.id, vendorId);
+                profileId = profile.id;
+                profilesByVendor.set(vendorId, profileId);
+            }
+            profileIdsBySalon.set(salon.id, profileId);
+        }
         await tx.salonStaff.createMany({
             data: memberships.map((salonId) => ({
                 userId: user.id,
                 salonId,
+                staffProfileId: profileIdsBySalon.get(salonId),
                 role: role.name,
                 staffRoleId: role.kind === "STAFF" && (!role.salonId || role.salonId === salonId) ? role.id : null,
                 isActive: input.isActive,
@@ -574,6 +592,22 @@ export async function replaceUserAccess(userId: string, actor: Actor, input: Acc
                 await tx.salonStaff.update({ where: { id: membership.id }, data: { isActive: false, updatedById: actor.userId } });
             }
         }
+        const assignmentSalons = await tx.salon.findMany({
+            where: { id: { in: [...requestedSalonIds] } },
+            select: { id: true, ownerId: true, parent: { select: { ownerId: true } } },
+        });
+        const profilesByVendor = new Map<string, string>();
+        const profileIdsBySalon = new Map<string, string>();
+        for (const salon of assignmentSalons) {
+            const vendorId = salon.parent?.ownerId ?? salon.ownerId;
+            let profileId = profilesByVendor.get(vendorId);
+            if (!profileId) {
+                const profile = await ensureStaffProfile(tx, userId, vendorId);
+                profileId = profile.id;
+                profilesByVendor.set(vendorId, profileId);
+            }
+            profileIdsBySalon.set(salon.id, profileId);
+        }
         for (const salonId of requestedSalonIds) {
             const previous = previousMemberships.get(salonId);
             const applicableStaffRole = previous?.staffRole
@@ -582,6 +616,7 @@ export async function replaceUserAccess(userId: string, actor: Actor, input: Acc
             await tx.salonStaff.upsert({
                 where: { userId_salonId: { userId, salonId } },
                 update: {
+                    staffProfileId: profileIdsBySalon.get(salonId),
                     isActive: user.isActive,
                     role,
                     staffRoleId: applicableStaffRole ? (previous?.staffRoleId ?? globalStaffRole?.id ?? null) : null,
@@ -590,6 +625,7 @@ export async function replaceUserAccess(userId: string, actor: Actor, input: Acc
                 create: {
                     userId,
                     salonId,
+                    staffProfileId: profileIdsBySalon.get(salonId),
                     isActive: user.isActive,
                     role,
                     staffRoleId: applicableStaffRole ? (previous?.staffRoleId ?? globalStaffRole?.id ?? null) : null,

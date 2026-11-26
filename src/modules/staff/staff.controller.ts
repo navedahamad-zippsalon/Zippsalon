@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { addStaffSchema, markAttendanceSchema, updateStaffSchema } from "./staff.validation";
+import { addStaffSchema, markAttendanceSchema, updateStaffSchema } from "../../validators/staff";
 import { 
     addStaffService, 
     getAllStaffService, 
@@ -28,6 +28,26 @@ import {
     updateMyStoryService,
     deleteMyStoryService,
     getMyNotificationsService,
+    getStaffBankDetailsService,
+    saveManagedStaffBankDetailsService,
+    getStaffSalaryService,
+    saveStaffSalaryService,
+    getStaffCommissionService,
+    saveStaffCommissionService,
+    getStaffCommissionHistoryService,
+    getStaffCommissionSummaryService,
+    getStaffScheduleService,
+    saveStaffScheduleService,
+    createStaffDocumentService,
+    getStaffDocumentsService,
+    getStaffDocumentFileService,
+    deleteStaffDocumentService,
+    getStaffBookingsService,
+    getStaffAttendanceRecordsService,
+    getStaffPerformanceService,
+    getStaffProfileCompletionService,
+    updateStaffEmploymentStatusService,
+    type StaffDocumentUpload,
     getMyBankDetailsService,
     updateMyBankDetailsService,
     deleteMyBankDetailsService,
@@ -40,7 +60,14 @@ import {
 } from "./staff.service";
 import { AuthRequest } from "../../common/middleware/auth.middleware";
 import { sendCsv } from "../../common/utils/csv.util";
-import { staffAttendanceQuerySchema } from "../../validators/staff";
+import {
+    staffAttendanceQuerySchema,
+    staffCommissionSchema,
+    staffDocumentMetadataSchema,
+    staffSalarySchema,
+    staffScheduleSchema,
+    staffStatusSchema,
+} from "../../validators/staff";
 
 export const addStaff = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
@@ -106,6 +133,7 @@ export const getStaffFilterOptions = async (req: AuthRequest, res: Response, nex
 export const getStaffById = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const staff = await getStaffByIdService(req.params.id as string, req.user!.userId, req.user!.roles);
+        res.setHeader("Cache-Control", "private, no-store");
         res.status(200).json({ success: true, message: "Staff fetched successfully", data: staff });
     } catch (err) {
         next(err);
@@ -165,6 +193,7 @@ export const getMyAttendance = async (req: AuthRequest, res: Response, next: Nex
 export const getMyProfile = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const profile = await getMyProfileService(req.user!.userId);
+        res.setHeader("Cache-Control", "private, no-store");
         res.status(200).json({
             success: true,
             message: "Staff profile fetched successfully",
@@ -490,5 +519,243 @@ export const markAllMyNotificationsRead = async (req: AuthRequest, res: Response
         });
     } catch (err) {
         next(err);
+    }
+};
+
+const staffActor = (req: AuthRequest) => ({
+    userId: req.user!.userId,
+    roles: req.user!.roles,
+});
+
+export const getManagedStaffBankDetails = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffBankDetailsService(req.params.id as string, actor.userId, actor.roles);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const createManagedStaffBankDetails = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await saveManagedStaffBankDetailsService(req.params.id as string, actor.userId, actor.roles, req.body);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(201).json({ success: true, message: "Bank details saved successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const updateManagedStaffBankDetails = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await saveManagedStaffBankDetailsService(req.params.id as string, actor.userId, actor.roles, req.body);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, message: "Bank details updated successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffSalary = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffSalaryService(req.params.id as string, actor.userId, actor.roles);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const saveStaffSalary = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const payload = staffSalarySchema.parse(req.body);
+        const data = await saveStaffSalaryService(req.params.id as string, actor.userId, actor.roles, payload);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, message: "Salary details saved successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffCommission = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffCommissionService(req.params.id as string, actor.userId, actor.roles);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const saveStaffCommission = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const payload = staffCommissionSchema.parse(req.body);
+        const data = await saveStaffCommissionService(req.params.id as string, actor.userId, actor.roles, payload);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, message: "Commission configuration saved successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffCommissionHistory = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffCommissionHistoryService(req.params.id as string, actor.userId, actor.roles, req.query);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, ...data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffCommissionSummary = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffCommissionSummaryService(actor.userId, actor.roles);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffSchedule = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffScheduleService(req.params.id as string, actor.userId, actor.roles);
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const saveStaffSchedule = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const payload = staffScheduleSchema.parse(req.body);
+        const data = await saveStaffScheduleService(req.params.id as string, actor.userId, actor.roles, payload);
+        res.status(200).json({ success: true, message: "Working schedule saved successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffDocuments = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffDocumentsService(req.params.id as string, actor.userId, actor.roles);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const uploadStaffDocument = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        if (!req.file) throw { status: 400, code: "STAFF_DOCUMENT_REQUIRED", message: "A document file is required." };
+        const actor = staffActor(req);
+        const metadata = staffDocumentMetadataSchema.parse(req.body);
+        const file: StaffDocumentUpload = {
+            buffer: req.file.buffer,
+            originalname: req.file.originalname,
+            mimetype: req.file.mimetype,
+            size: req.file.size,
+        };
+        const data = await createStaffDocumentService(req.params.id as string, actor.userId, actor.roles, metadata, file);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(201).json({ success: true, message: "Staff document uploaded successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const downloadStaffDocument = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const document = await getStaffDocumentFileService(
+            req.params.id as string,
+            req.params.documentId as string,
+            actor.userId,
+            actor.roles,
+        );
+        res.setHeader("Cache-Control", "private, no-store");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.type(document.mimeType);
+        res.download(document.filePath, document.fileName, (error) => {
+            if (error) next(error);
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const deleteStaffDocument = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        await deleteStaffDocumentService(req.params.id as string, req.params.documentId as string, actor.userId, actor.roles);
+        res.status(200).json({ success: true, message: "Staff document deleted successfully" });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffBookings = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffBookingsService(req.params.id as string, actor.userId, actor.roles, req.query);
+        res.status(200).json({ success: true, ...data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffAttendanceRecords = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffAttendanceRecordsService(req.params.id as string, actor.userId, actor.roles, req.query);
+        res.status(200).json({ success: true, ...data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffPerformance = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffPerformanceService(req.params.id as string, actor.userId, actor.roles);
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffProfileCompletion = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const data = await getStaffProfileCompletionService(req.params.id as string, actor.userId, actor.roles);
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const updateStaffStatus = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const actor = staffActor(req);
+        const { status } = staffStatusSchema.parse(req.body);
+        const data = await updateStaffEmploymentStatusService(req.params.id as string, actor.userId, actor.roles, status);
+        res.status(200).json({ success: true, message: "Staff status updated successfully", data });
+    } catch (error) {
+        next(error);
     }
 };

@@ -5,6 +5,7 @@ import { importDashboardDemoData } from "./demo-data-import.service";
 import { sendCsv } from "../../common/utils/csv.util";
 import { customerService } from "../customer/customer.service";
 import { bookingService } from "../booking/booking.service";
+import { isBranchModuleEnabledForActor } from "../salon/branch-access.service";
 
 export const adminCreateSalon = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -47,6 +48,9 @@ export const getAllSalons = async (req: AuthRequest, res: Response, next: NextFu
         const location = { country: req.query.country as string | undefined, state: req.query.state as string | undefined, city: req.query.city as string | undefined, status: req.query.status as 'ACTIVE' | 'INACTIVE' | undefined, createdFrom: req.query.createdFrom as Date | undefined, createdTo: req.query.createdTo as Date | undefined, updatedFrom: req.query.updatedFrom as Date | undefined, updatedTo: req.query.updatedTo as Date | undefined, vendorId: req.query.vendorId as string | undefined };
 
         const result = await getAllSalonsService(page, limit, search, sortBy, sortOrder, parentId, filter, req.user, location);
+        if (req.user && !await isBranchModuleEnabledForActor(req.user, req.user.salonId)) {
+            result.salons = result.salons.map((salon) => ({ ...salon, branches: [] }));
+        }
         res.status(200).json({
             success: true,
             message: "Salons fetched successfully",

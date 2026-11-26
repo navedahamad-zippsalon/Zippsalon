@@ -7,11 +7,24 @@ export const createBookingSchema = z.object({
     branchId: z.string().uuid().nullable().optional(),
     customerId: z.string().uuid().optional(),
     customerData: z.object({
-        firstName: z.string().min(1, "First name is required"),
-        lastName: z.string().optional(),
+        firstName: z.string().trim().min(1).max(80).optional(),
+        lastName: z.string().trim().max(80).optional(),
         email: z.string().email().optional().or(z.literal("")),
-        phone: z.string().min(5, "Phone is required"),
-        countryCode: z.string().optional(),
+        phone: z.string().trim().min(8).max(20).optional(),
+        mobile: z.string().trim().min(8).max(20).optional(),
+        countryCode: z.string().trim().min(1).max(5).optional(),
+        gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", "Male", "Female", "Other"]).optional(),
+        address: z.string().trim().max(500).optional(),
+    }).optional(),
+    customer: z.object({
+        firstName: z.string().trim().min(1).max(80).optional(),
+        lastName: z.string().trim().max(80).optional(),
+        email: z.string().email().optional().or(z.literal("")),
+        mobile: z.string().trim().min(8).max(20).optional(),
+        phone: z.string().trim().min(8).max(20).optional(),
+        countryCode: z.string().trim().min(1).max(5).optional(),
+        gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", "Male", "Female", "Other"]).optional(),
+        address: z.string().trim().max(500).optional(),
     }).optional(),
     staffId: z.string().min(1, "Staff ID is required"),
     bookingDate: z.string().min(1, "Booking date is required"),
@@ -33,7 +46,10 @@ export const createBookingSchema = z.object({
         method: z.nativeEnum(PaymentMethod),
         transactionId: z.string().optional(),
     }).optional(),
-}).passthrough();
+}).passthrough().refine((data) => {
+    const customer = data.customer ?? data.customerData;
+    return Boolean(data.customerId || customer?.mobile || customer?.phone);
+}, { message: "A customerId or customer mobile number is required" });
 
 export const updateBookingSchema = z.object({
     status: z.nativeEnum(BookingStatus).optional(),

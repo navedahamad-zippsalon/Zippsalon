@@ -57,7 +57,7 @@ router.get('/lookups/:type', requireAnyPermissionOrRoles(['bookings.view', 'book
  *         description: Filter by the original booking source.
  *         schema:
  *           type: string
- *           enum: [APP, WEB]
+ *           enum: [APP, WEB, DIRECT_LINK, WHATSAPP]
  *     responses:
  *       200:
  *         description: List of bookings

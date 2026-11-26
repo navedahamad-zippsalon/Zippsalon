@@ -1,4 +1,4 @@
-import { PaymentMethod, PaymentStatus, Prisma, RefundStatus } from "@prisma/client";
+import { PaymentMethod, PaymentStatus, Prisma, RefundStatus, StaffCommissionPayoutStatus } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { createClient } from "../payment-gateway/razorpay.service";
 import { userNameContains, userSearchWhere } from "./payment-wallet.helpers";
@@ -382,6 +382,10 @@ export async function createRazorpayRefund(input: {
         const sums = await tx.paymentRefund.aggregate({
           where: { paymentId: payment.id, status: RefundStatus.PROCESSED },
           _sum: { amount: true },
+        });
+        await tx.staffCommissionTransaction.updateMany({
+          where: { bookingId: payment.bookingId },
+          data: { payoutStatus: StaffCommissionPayoutStatus.REVERSED },
         });
         if (Number(sums._sum.amount ?? 0) >= payment.amount - 0.000001) {
           await tx.payment.update({ where: { id: payment.id }, data: { status: PaymentStatus.REFUNDED } });

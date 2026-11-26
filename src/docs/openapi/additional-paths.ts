@@ -158,6 +158,54 @@ additionalOpenapiPaths["/api/v1/languages"] = {
     responses: { "200": { description: "English, Hindi, and Hinglish language options" } },
   },
 };
+
+additionalOpenapiPaths["/api/v1/direct-booking-links/{salonId}"] = {
+  get: {
+    summary: "Get direct booking links configured for an owned salon",
+    tags: ["Direct Booking"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ in: "path", name: "salonId", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: { "200": { description: "Configured salon and branch booking links" }, "403": { description: "Salon access denied" } },
+  },
+  put: {
+    summary: "Create or update a salon or branch direct booking link",
+    tags: ["Direct Booking"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ in: "path", name: "salonId", required: true, schema: { type: "string", format: "uuid" } }],
+    requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { branchId: { type: "string", nullable: true }, isActive: { type: "boolean" }, whatsappMessage: { type: "string", nullable: true } } } } } },
+    responses: { "200": { description: "Link and public URL returned" } },
+  },
+};
+additionalOpenapiPaths["/api/v1/direct-booking-links/{linkId}/regenerate"] = {
+  post: { summary: "Regenerate a direct booking link slug", tags: ["Direct Booking"], security: [{ bearerAuth: [] }], parameters: [{ in: "path", name: "linkId", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "New link and public URL" } } },
+};
+additionalOpenapiPaths["/api/v1/direct-booking-links/{linkId}/status"] = {
+  patch: { summary: "Activate or deactivate a direct booking link", tags: ["Direct Booking"], security: [{ bearerAuth: [] }], parameters: [{ in: "path", name: "linkId", required: true, schema: { type: "string", format: "uuid" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["isActive"], properties: { isActive: { type: "boolean" } } } } } }, responses: { "200": { description: "Updated link" } } },
+};
+additionalOpenapiPaths["/api/v1/direct-booking-links/{linkId}/whatsapp"] = {
+  get: { summary: "Generate a WhatsApp sharing link and message", tags: ["Direct Booking"], security: [{ bearerAuth: [] }], parameters: [{ in: "path", name: "linkId", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Mobile and desktop WhatsApp sharing URLs" } } },
+};
+additionalOpenapiPaths["/api/v1/public/booking/{slug}"] = {
+  get: { summary: "Get public salon and booking-link details", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }], responses: { "200": { description: "Public salon details" }, "404": { description: "Inactive or unknown booking link" } } },
+};
+additionalOpenapiPaths["/api/v1/public/booking/{slug}/services"] = {
+  get: { summary: "List active public services", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Active services" } } },
+};
+additionalOpenapiPaths["/api/v1/public/booking/{slug}/staff"] = {
+  get: { summary: "List public available staff", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", schema: { type: "string" } }], responses: { "200": { description: "Staff list including Any Available Staff" } } },
+};
+additionalOpenapiPaths["/api/v1/public/booking/{slug}/availability"] = {
+  get: { summary: "Get available direct-booking slots", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", required: true, schema: { type: "string" } }, { in: "query", name: "staffId", schema: { type: "string" } }, { in: "query", name: "date", required: true, schema: { type: "string", format: "date" } }], responses: { "200": { description: "Available and unavailable time slots" } } },
+};
+additionalOpenapiPaths["/api/v1/public/booking/check-customer"] = {
+  post: { summary: "Check whether a mobile number exists for a salon", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["mobile", "salonId"], properties: { mobile: { type: "string" }, salonId: { type: "string", format: "uuid" } } } } } }, responses: { "200": { description: "Boolean existence result without exposing customer details" } } },
+};
+additionalOpenapiPaths["/api/v1/public/booking/create"] = {
+  post: { summary: "Create a guest direct-link booking", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["slug", "customer", "services", "bookingDate", "startTime", "paymentMethod"], properties: { slug: { type: "string" }, branchId: { type: "string", nullable: true }, customer: { type: "object", required: ["mobile"], properties: { mobile: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" }, gender: { type: "string" }, age: { type: "integer" }, address: { type: "string" } } }, services: { type: "array", items: { type: "object", required: ["serviceId"], properties: { serviceId: { type: "string", format: "uuid" } } } }, staffId: { type: "string" }, bookingDate: { type: "string", format: "date" }, startTime: { type: "string", example: "15:00" }, paymentMethod: { type: "string", enum: ["pay_later", "pay_online"] }, idempotencyKey: { type: "string" }, source: { type: "string", enum: ["DIRECT_LINK", "WHATSAPP"] } } } } } }, responses: { "201": { description: "Guest booking created; Razorpay checkout returned for pay_online" } } },
+};
+additionalOpenapiPaths["/api/v1/public/booking/verify-payment"] = {
+  post: { summary: "Verify Razorpay payment signature for a guest booking", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["bookingId", "razorpayOrderId", "razorpayPaymentId", "razorpaySignature"], properties: { bookingId: { type: "string", format: "uuid" }, razorpayOrderId: { type: "string" }, razorpayPaymentId: { type: "string" }, razorpaySignature: { type: "string" } } } } } }, responses: { "200": { description: "Verified payment status" }, "400": { description: "Invalid signature" } } },
+};
 additionalOpenapiPaths["/api/v1/languages/coverage"] = {
   get: {
     summary: "Report translation coverage and missing translation keys",
@@ -714,6 +762,69 @@ additionalOpenapiPaths["/api/v1/customer/me"].get = {
   security: [{ bearerAuth: [] }],
   responses: { "200": { description: "Customer profile, primary address, passwordConfigured, profileCompleted, and missingFields. No password hash is returned." }, "401": { description: "Unauthorized." } },
 };
+additionalOpenapiPaths["/api/v1/customer/salons/nearby"] = {
+  get: {
+    summary: "Discover nearby salons and branches",
+    description: "Searches valid salon GPS coordinates by geographic distance, applies salon visibility and branch access rules, and expands through configured radius bands as cursor pages are exhausted. The customer account must be authenticated and its profile completed.",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { name: "latitude", in: "query", required: true, schema: { type: "number", minimum: -90, maximum: 90 }, example: 28.6139 },
+      { name: "longitude", in: "query", required: true, schema: { type: "number", minimum: -180, maximum: 180 }, example: 77.209 },
+      { name: "radius", in: "query", schema: { type: "number", minimum: 0, exclusiveMinimum: true, maximum: 100, default: 5 }, description: "Initial cumulative search radius in kilometres; later cursor pages expand automatically." },
+      { name: "page", in: "query", schema: { type: "integer", minimum: 1, maximum: 10000, default: 1 }, description: "Legacy offset pagination. Prefer cursor for infinite scrolling." },
+      { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 50, default: 20 } },
+      { name: "cursor", in: "query", schema: { type: "string" }, description: "Opaque continuation token returned by the previous response." },
+      { name: "search", in: "query", schema: { type: "string", maxLength: 120 }, description: "Match salon name, city, or street address." },
+      { name: "city", in: "query", schema: { type: "string", maxLength: 120 }, description: "Filter to a city name." },
+      { name: "serviceIds", in: "query", schema: { type: "string", example: "uuid1,uuid2" }, description: "Comma-separated service UUIDs; all requested services must be offered." },
+      { name: "minRating", in: "query", schema: { type: "number", minimum: 0, maximum: 5 } },
+      { name: "isOpen", in: "query", schema: { type: "boolean" } },
+      { name: "sortBy", in: "query", schema: { type: "string", enum: ["distance", "rating", "popularity"], default: "distance" } },
+      { name: "sortOrder", in: "query", schema: { type: "string", enum: ["asc", "desc"], default: "asc" } },
+    ],
+    responses: {
+      "200": {
+        description: "Nearby salon results with actual distance, radius progression, pagination, rating, and open status.",
+        content: {
+          "application/json": {
+            example: {
+              success: true,
+              message: "Nearby salons fetched successfully",
+              data: {
+                customerLocation: { latitude: 28.6139, longitude: 77.209 },
+                searchRadius: 5,
+                nextRadius: 10,
+                total: 1,
+                hasMore: true,
+                nextCursor: "opaque-cursor",
+                salons: [{
+                  salonId: "SALON_ID",
+                  branchId: null,
+                  salonName: "Royal Hair Studio",
+                  address: "Connaught Place, New Delhi",
+                  latitude: 28.6315,
+                  longitude: 77.2167,
+                  distanceKm: 2.15,
+                  distanceText: "2.2 km away",
+                  coverImage: "https://example.test/cover.jpg",
+                  logo: "https://example.test/logo.jpg",
+                  rating: 4.5,
+                  reviewCount: 12,
+                  isOpen: true,
+                  popularity: 30,
+                }],
+              },
+            },
+          },
+        },
+      },
+      "400": { description: "Invalid coordinates, filters, pagination, or cursor." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Customer role or completed profile required." },
+    },
+  },
+};
 additionalOpenapiPaths["/api/v1/customer/addresses"].get = {
   summary: "List the authenticated customer's addresses",
   tags: ["Customer"],
@@ -803,3 +914,557 @@ for (const channel of ["email", "whatsapp"] as const) {
     },
   };
 }
+
+additionalOpenapiPaths["/api/v1/staff/invitations"] = {
+  post: {
+    summary: "Generate a secure staff onboarding invitation",
+    description: "Requires staff.create permission and is automatically associated with the authenticated vendor's owned salon.",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: { type: "object", properties: {
+        staffName: { type: "string", maxLength: 200 },
+        email: { type: "string", format: "email" },
+        phone: { type: "string" },
+        branchId: { type: "string", format: "uuid", nullable: true },
+        designation: { type: "string", maxLength: 120 },
+        expiresInHours: { type: "integer", minimum: 1, maximum: 720, default: 72 },
+      } } } },
+    },
+    responses: { "201": { description: "Invitation generated with a secret URL; only a token hash is stored." }, "400": { description: "Invalid branch or expiry." }, "401": { description: "Authentication required." }, "403": { description: "Permission or salon ownership denied." } },
+  },
+  get: {
+    summary: "List staff onboarding invitations",
+    description: "Requires staff.view permission and is scoped to accessible salon accounts.",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { name: "search", in: "query", schema: { type: "string", maxLength: 160 } },
+      { name: "branchId", in: "query", schema: { type: "string", format: "uuid" } },
+      { name: "status", in: "query", schema: { type: "string", enum: ["PENDING", "IN_PROGRESS", "COMPLETED", "EXPIRED", "REVOKED"] } },
+      { name: "dateFrom", in: "query", schema: { type: "string", format: "date" } },
+      { name: "dateTo", in: "query", schema: { type: "string", format: "date" } },
+      { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
+      { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+    ],
+    responses: { "200": { description: "Paginated invitation list without token hashes." }, "401": { description: "Authentication required." }, "403": { description: "Permission denied." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/staff/invitations/{id}"] = {
+  get: {
+    summary: "Get staff invitation details",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: { "200": { description: "Invitation details and draft progress." }, "404": { description: "Invitation not found or outside salon scope." } },
+  },
+  delete: {
+    summary: "Revoke a staff onboarding invitation",
+    description: "Requires staff.delete permission and immediately invalidates the invitation token.",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: { "200": { description: "Invitation revoked." }, "404": { description: "Invitation not found." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/staff/invitations/{id}/resend"] = {
+  post: {
+    summary: "Resend a staff onboarding invitation",
+    description: "Requires staff.edit permission. Generates a new token and invalidates the previous token.",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: { "200": { description: "New invitation URL returned." }, "409": { description: "Completed invitation cannot be resent." }, "404": { description: "Invitation not found." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/staff/onboarding/{token}"] = {
+  get: {
+    summary: "Validate a public staff onboarding invitation",
+    tags: ["Staff"],
+    security: [],
+    parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
+    responses: { "200": { description: "Public salon and onboarding status." }, "404": { description: "Unknown invitation." }, "410": { description: "Expired or revoked invitation." }, "429": { description: "Public rate limit reached." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/staff/onboarding/{token}/config"] = {
+  get: {
+    summary: "Get public staff onboarding form configuration",
+    tags: ["Staff"],
+    security: [],
+    parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
+    responses: { "200": { description: "Eight-section configuration, required fields, and permitted selectable options." }, "410": { description: "Expired or revoked invitation." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/staff/onboarding/{token}/draft"] = {
+  put: {
+    summary: "Save an incomplete public staff onboarding draft",
+    tags: ["Staff"],
+    security: [],
+    parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: { type: "object", properties: {
+        personal: { type: "object" },
+        employment: { type: "object" },
+        professional: { type: "object" },
+        bankDetails: { type: "object" },
+        salary: { type: "object" },
+        commission: { type: "object" },
+        schedule: { type: "object" },
+        documents: { type: "array", items: { type: "object" } },
+        access: { type: "object", properties: { requestAccountAccess: { type: "boolean" } } },
+        completed: { type: "array", items: { type: "string", enum: ["personal", "employment", "professional", "bank", "salaryCommission", "schedule", "documents", "access"] } },
+      } } } },
+    },
+    responses: { "200": { description: "Draft saved; no active staff account is created." }, "400": { description: "Invalid partial section data." }, "410": { description: "Expired or revoked invitation." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/staff/onboarding/{token}/documents"] = {
+  post: {
+    summary: "Upload a staff onboarding document",
+    description: "Multipart upload. PDF, JPEG, and PNG are accepted up to 10 MB. Files remain private until final submission.",
+    tags: ["Staff"],
+    security: [],
+    parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
+    requestBody: {
+      required: true,
+      content: { "multipart/form-data": { schema: { type: "object", required: ["file", "documentType"], properties: {
+        file: { type: "string", format: "binary" },
+        documentType: { type: "string", enum: ["AADHAAR", "PAN", "ADDRESS_PROOF", "PROFESSIONAL_CERTIFICATE", "EXPERIENCE_LETTER", "BANK_PROOF", "EMPLOYMENT_AGREEMENT", "OTHER"] },
+        documentNumber: { type: "string", maxLength: 100 },
+        expiryDate: { type: "string", format: "date" },
+      } } } },
+    },
+    responses: { "201": { description: "Private document staged for invitation submission." }, "400": { description: "Invalid document type or file." }, "410": { description: "Expired or revoked invitation." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/staff/onboarding/{token}/submit"] = {
+  post: {
+    summary: "Submit and create the complete staff profile",
+    description: "Validates the complete eight-section draft, creates the staff record in one transactional workflow, transfers staged documents, and prevents duplicate retry submission.",
+    tags: ["Staff"],
+    security: [],
+    parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
+    requestBody: { required: false, content: { "application/json": { schema: { type: "object", description: "Submission uses the previously saved draft. No salonId, vendorId, role, branchId, or permissions are accepted from the guest." } } } },
+    responses: { "201": { description: "Staff created and invitation marked COMPLETED." }, "400": { description: "Required onboarding fields or relationships are invalid." }, "409": { description: "Duplicate staff or already completed invitation." }, "410": { description: "Expired or revoked invitation." }, "429": { description: "Public rate limit reached." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customers/lookup"] = {
+  post: {
+    summary: "Look up a customer by mobile within an authorized salon",
+    description: "Requires customer or booking access to the supplied salon. Results are scoped to that salon and never reveal records belonging only to another salon.",
+    tags: ["Customers"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object",
+        required: ["mobile", "salonId"],
+        properties: {
+          mobile: { type: "string", minLength: 8, maxLength: 20, example: "9876543210" },
+          countryCode: { type: "string", example: "+91" },
+          salonId: { type: "string", format: "uuid" },
+        },
+      } } },
+    },
+    responses: {
+      "200": { description: "Returns exists=true with minimal customer fields, or exists=false with data=null." },
+      "400": { description: "Invalid mobile number or request." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Salon permission denied." },
+      "404": { description: "Salon not found." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customers"] ??= {};
+additionalOpenapiPaths["/api/v1/customers"].get = {
+  summary: "List customers visible to the authenticated salon user",
+  tags: ["Customers"],
+  security: [{ bearerAuth: [] }],
+  parameters: [
+    { name: "salonId", in: "query", schema: { type: "string", format: "uuid" } },
+    { name: "branchId", in: "query", schema: { type: "string", format: "uuid" } },
+    { name: "search", in: "query", schema: { type: "string" } },
+    { name: "page", in: "query", schema: { type: "integer", minimum: 1 } },
+    { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100 } },
+  ],
+  responses: { "200": { description: "Paginated customer list, scoped to the user's authorized salon." }, "401": { description: "Authentication required." }, "403": { description: "Permission or salon access denied." } },
+};
+additionalOpenapiPaths["/api/v1/customers"].post = {
+    summary: "Create or return a salon-scoped customer",
+    description: "Requires customers.create permission. Mobile is mandatory unless an already-mapped customerId is supplied. Optional fields are only filled when the existing profile has no value.",
+    tags: ["Customers"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object",
+        required: ["salonId"],
+        properties: {
+          salonId: { type: "string", format: "uuid" },
+          userId: { type: "string", format: "uuid", description: "Must already be associated with the selected salon." },
+          mobile: { type: "string", minLength: 8, maxLength: 20, example: "9876543210" },
+          countryCode: { type: "string", example: "+91" },
+          firstName: { type: "string", maxLength: 80 },
+          lastName: { type: "string", maxLength: 80 },
+          email: { type: "string", format: "email" },
+          gender: { type: "string", enum: ["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", "Male", "Female", "Other"] },
+          address: { type: "string", maxLength: 500 },
+        },
+      } } },
+    },
+    responses: {
+      "200": { description: "Existing salon customer returned without creating a duplicate." },
+      "201": { description: "Customer created and associated with the salon." },
+      "400": { description: "Invalid request or mobile number." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Salon permission denied." },
+      "404": { description: "Salon or customer not found." },
+      "409": { description: "Email address is already associated with another account." },
+    },
+};
+additionalOpenapiPaths["/api/v1/customers/all"] = {
+  get: {
+    summary: "List customers visible to the authenticated salon user",
+    tags: ["Customers"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { name: "salonId", in: "query", schema: { type: "string", format: "uuid" } },
+      { name: "branchId", in: "query", schema: { type: "string", format: "uuid" } },
+      { name: "search", in: "query", schema: { type: "string" } },
+      { name: "page", in: "query", schema: { type: "integer", minimum: 1 } },
+      { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100 } },
+    ],
+    responses: { "200": { description: "Paginated customer list, scoped to the user's authorized salon." }, "401": { description: "Authentication required." }, "403": { description: "Permission or salon access denied." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/bookings/salon/{salonId}"] ??= {};
+additionalOpenapiPaths["/api/v1/bookings/salon/{salonId}"].post = {
+    summary: "Create a salon booking and resolve its salon-scoped customer",
+    description: "Requires bookings.create permission. Use customerId for an existing customer already associated with this salon, or provide customer.mobile/customerData.phone; existing customers are reused by normalized mobile and new accounts receive a random, unconfigured password.",
+    tags: ["Bookings"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: "salonId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object",
+        required: ["staffId", "bookingDate", "items"],
+        properties: {
+          customerId: { type: "string", format: "uuid" },
+          customer: { type: "object", properties: {
+            mobile: { type: "string", example: "9876543210" },
+            countryCode: { type: "string", example: "+91" },
+            firstName: { type: "string" },
+            lastName: { type: "string" },
+            email: { type: "string", format: "email" },
+            gender: { type: "string" },
+            address: { type: "string" },
+          } },
+          customerData: { type: "object", description: "Backward-compatible form; phone may be used instead of mobile." },
+          staffId: { type: "string" },
+          bookingDate: { type: "string", format: "date-time" },
+          items: { type: "array", minItems: 1, items: { type: "object" } },
+        },
+      } } },
+    },
+    responses: {
+      "201": { description: "Booking created with the resolved salon customer." },
+      "400": { description: "Invalid booking or customer details." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Salon permission denied." },
+      "404": { description: "Salon or salon-associated customer not found." },
+      "409": { description: "Customer email conflict or booking conflict." },
+    },
+};
+
+type ApiDocParameter = {
+  name: string;
+  in: "path" | "query";
+  required?: boolean;
+  schema: Record<string, unknown>;
+  description?: string;
+};
+
+const apiPathId = (name: string): ApiDocParameter => ({
+  name,
+  in: "path",
+  required: true,
+  schema: { type: "string", format: "uuid" },
+});
+const apiQuery = (name: string, schema: Record<string, unknown> = { type: "string" }): ApiDocParameter => ({
+  name,
+  in: "query",
+  schema,
+});
+const staffId = apiPathId("id");
+const documentId = apiPathId("documentId");
+const staffPageParameters = [
+  apiQuery("page", { type: "integer", minimum: 1, default: 1 }),
+  apiQuery("limit", { type: "integer", minimum: 1, maximum: 100, default: 20 }),
+];
+const staffBankDetailsSchema = {
+  type: "object",
+  properties: {
+    accountHolderName: { type: "string", maxLength: 120 },
+    bankName: { type: "string", maxLength: 120 },
+    accountNumber: { type: "string", description: "8–20 digits, or a masked value ending in four digits" },
+    ifscCode: { type: "string", pattern: "^[A-Z]{4}0[A-Z0-9]{6}$" },
+    accountType: { type: "string", enum: ["SAVINGS", "CURRENT", "SALARY", "OTHER"] },
+    branchName: { type: "string", maxLength: 120, nullable: true },
+    upiId: { type: "string", nullable: true },
+    upiName: { type: "string", maxLength: 120, nullable: true },
+  },
+};
+const staffScheduleSchema = {
+  type: "object",
+  properties: {
+    workingDays: { type: "array", items: { type: "string", enum: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"] } },
+    weeklyOffDays: { type: "array", items: { type: "string", enum: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"] } },
+    shiftStartTime: { type: "string", pattern: "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+    shiftEndTime: { type: "string", pattern: "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+    breakStartTime: { type: "string", pattern: "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+    breakEndTime: { type: "string", pattern: "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+    leaveEligibility: { type: "boolean" },
+    appointmentAvailability: { type: "boolean" },
+    maximumDailyBookings: { type: "integer", minimum: 1, maximum: 500, nullable: true },
+    isActive: { type: "boolean" },
+  },
+};
+const staffCommissionSchema = {
+  type: "object",
+  required: ["enabled", "commissionType", "effectiveDate"],
+  properties: {
+    enabled: { type: "boolean" },
+    commissionType: { type: "string", enum: ["PERCENTAGE", "FIXED_PER_SERVICE", "SERVICE_WISE", "CATEGORY_WISE"] },
+    defaultCommissionPercent: { type: "number", minimum: 0, maximum: 100 },
+    defaultFixedCommission: { type: "number", minimum: 0 },
+    effectiveDate: { type: "string", format: "date" },
+    isActive: { type: "boolean" },
+    rules: { type: "array", items: { type: "object", properties: {
+      serviceId: { type: "string", format: "uuid" },
+      categoryId: { type: "string", format: "uuid" },
+      rateType: { type: "string", enum: ["PERCENTAGE", "FIXED"] },
+      rate: { type: "number", minimum: 0 },
+    } } },
+  },
+};
+
+function documentedOperation(
+  summary: string,
+  tag: string,
+  parameters: ApiDocParameter[] = [],
+  requestBody?: Record<string, unknown>,
+  successCode = "200",
+  successDescription = "Successful operation.",
+) {
+  return {
+    summary,
+    tags: [tag],
+    security: [{ bearerAuth: [] }],
+    ...(parameters.length ? { parameters } : {}),
+    ...(requestBody ? { requestBody } : {}),
+    responses: {
+      [successCode]: { description: successDescription },
+      "400": { description: "Validation error." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Permission denied." },
+      "404": { description: "Resource not found or outside the user's access scope." },
+    },
+  };
+}
+const jsonRequest = (schema: Record<string, unknown>) => ({
+  required: true,
+  content: { "application/json": { schema } },
+});
+const staffOperation = (
+  summary: string,
+  parameters: ApiDocParameter[] = [],
+  requestBody?: Record<string, unknown>,
+  successCode = "200",
+  successDescription?: string,
+) => documentedOperation(summary, "Staff", parameters, requestBody, successCode, successDescription);
+
+const feedFilterParameters: ApiDocParameter[] = [
+  ...staffPageParameters,
+  ...["search", "countryId", "cityId"].map((name) => apiQuery(name)),
+  ...["vendorId", "salonId", "branchId", "staffId"].map((name) => apiQuery(name, { type: "string", format: "uuid" })),
+];
+additionalOpenapiPaths["/api/v1/admin/filters"] = {
+  get: documentedOperation("Get administrative feed filter metadata", "Admin", feedFilterParameters, undefined, "200", "Countries, cities, vendors, salons, branches, staff, and status options."),
+};
+additionalOpenapiPaths["/api/v1/admin/filters/{type}"] = {
+  get: documentedOperation("Get a paginated administrative feed filter option list", "Admin", [
+    { ...apiPathId("type"), schema: { type: "string", enum: ["countries", "cities", "vendors", "salons", "branches", "staff"] } },
+    ...feedFilterParameters,
+  ], undefined, "200", "Filter options and pagination metadata for the selected type."),
+};
+additionalOpenapiPaths["/api/v1/admin/posts/{id}"] = {
+  get: documentedOperation("Get administrative feed post details", "Admin", [apiPathId("id")], undefined, "200", "Post details with salon, branch, author, and moderation metadata."),
+  patch: documentedOperation("Update an administrative feed post", "Admin", [apiPathId("id")], jsonRequest({
+    type: "object",
+    properties: {
+      caption: { type: "string", maxLength: 2200, nullable: true },
+      salonId: { type: "string", format: "uuid" },
+      branchId: { type: "string", format: "uuid", nullable: true },
+      visibility: { type: "string", enum: ["PUBLIC", "SALON", "BRANCH", "PRIVATE"] },
+      status: { type: "string", enum: ["ACTIVE", "INACTIVE", "DRAFT", "PUBLISHED", "ARCHIVED", "DELETED"] },
+      mediaIds: { type: "array", items: { type: "string", format: "uuid" } },
+    },
+  }), "200", "Updated post."),
+  delete: documentedOperation("Delete an administrative feed post", "Admin", [apiPathId("id")], undefined, "200", "Post deleted or archived according to its history and ownership rules."),
+};
+additionalOpenapiPaths["/api/v1/admin/stories/{id}"] = {
+  get: documentedOperation("Get administrative feed story details", "Admin", [apiPathId("id")], undefined, "200", "Story details with salon, branch, author, and moderation metadata."),
+  patch: documentedOperation("Update an administrative feed story", "Admin", [apiPathId("id")], jsonRequest({
+    type: "object",
+    properties: {
+      caption: { type: "string", maxLength: 2200, nullable: true },
+      status: { type: "string", enum: ["ACTIVE", "INACTIVE", "PUBLISHED", "ARCHIVED", "DELETED", "REJECTED"] },
+    },
+  }), "200", "Updated story."),
+  delete: documentedOperation("Delete an administrative feed story", "Admin", [apiPathId("id")], undefined, "200", "Story deleted or archived according to its history and ownership rules."),
+};
+additionalOpenapiPaths["/api/v1/admin/demo-data/import"] = {
+  post: documentedOperation("Import dashboard demo data", "Admin", [], undefined, "201", "Import summary for the demo data created."),
+};
+
+additionalOpenapiPaths["/api/v1/staff/filter-options"] = {
+  get: staffOperation("Get staff list filter options", [], undefined, "200", "Salon, branch, role, status, and designation options available to the authenticated user."),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}"] ??= {};
+additionalOpenapiPaths["/api/v1/staff/{id}"].put = staffOperation("Replace editable staff member details", [staffId], jsonRequest({
+  type: "object",
+  properties: {
+    role: { type: "string" },
+    isActive: { type: "boolean" },
+    staffRoleId: { type: "string", format: "uuid" },
+    salonId: { type: "string", format: "uuid" },
+    branchId: { type: "string", format: "uuid", nullable: true },
+    user: { type: "object", description: "Editable name, email, phone, gender, and date-of-birth fields." },
+    profile: { type: "object", description: "Optional personal, employment, professional, salary, commission, and schedule profile sections." },
+  },
+}), "200", "Updated staff member.");
+additionalOpenapiPaths["/api/v1/staff/{id}/status"] = {
+  patch: staffOperation("Update staff employment status", [staffId], jsonRequest({
+    type: "object",
+    required: ["status"],
+    properties: { status: { type: "string", enum: ["ACTIVE", "INACTIVE", "ON_LEAVE", "SUSPENDED"] } },
+  })),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}"].delete = staffOperation("Delete a staff member", [staffId], undefined, "200", "Staff member deleted.");
+additionalOpenapiPaths["/api/v1/staff/commission/summary"] = {
+  get: staffOperation("Get staff commission summary"),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/bank-details"] = {
+  get: staffOperation("Get a staff member's masked bank details", [staffId]),
+  post: staffOperation("Create a staff member's bank details", [staffId], jsonRequest(staffBankDetailsSchema), "201", "Bank details created; sensitive values are masked."),
+  put: staffOperation("Update a staff member's bank details", [staffId], jsonRequest(staffBankDetailsSchema), "200", "Bank details updated; sensitive values are masked."),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/salary"] = {
+  get: staffOperation("Get a staff member's salary configuration", [staffId]),
+  put: staffOperation("Save a staff member's salary configuration", [staffId], jsonRequest({
+    type: "object",
+    required: ["salaryType", "effectiveDate"],
+    properties: {
+      salaryType: { type: "string", enum: ["FIXED", "HOURLY", "DAILY", "COMMISSION_BASED"] },
+      basicSalary: { type: "number", minimum: 0, nullable: true },
+      allowances: { type: "number", minimum: 0 },
+      incentives: { type: "number", minimum: 0 },
+      paymentFrequency: { type: "string", enum: ["MONTHLY", "WEEKLY", "DAILY"], nullable: true },
+      paymentMethod: { type: "string", enum: ["BANK_TRANSFER", "CASH", "UPI", "CHEQUE", "OTHER"], nullable: true },
+      effectiveDate: { type: "string", format: "date" },
+      status: { type: "string", enum: ["ACTIVE", "ON_HOLD", "ENDED"] },
+      notes: { type: "string", maxLength: 2000, nullable: true },
+    },
+  })),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/commission"] = {
+  get: staffOperation("Get a staff member's commission configuration", [staffId]),
+  post: staffOperation("Save a staff member's commission configuration", [staffId], jsonRequest(staffCommissionSchema)),
+  put: staffOperation("Update a staff member's commission configuration", [staffId], jsonRequest(staffCommissionSchema)),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/commission-history"] = {
+  get: staffOperation("List a staff member's commission history", [staffId, ...staffPageParameters]),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/schedule"] = {
+  get: staffOperation("Get a staff member's schedule", [staffId]),
+  post: staffOperation("Save a staff member's schedule", [staffId], jsonRequest(staffScheduleSchema)),
+  put: staffOperation("Update a staff member's schedule", [staffId], jsonRequest(staffScheduleSchema)),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/documents"] = {
+  post: staffOperation("Upload a private staff document", [staffId], {
+    required: true,
+    content: { "multipart/form-data": { schema: {
+      type: "object",
+      required: ["file", "documentType"],
+      properties: {
+        file: { type: "string", format: "binary" },
+        documentType: { type: "string", enum: ["AADHAAR", "PAN", "ADDRESS_PROOF", "PROFESSIONAL_CERTIFICATE", "EXPERIENCE_LETTER", "BANK_PROOF", "EMPLOYMENT_AGREEMENT", "OTHER"] },
+        documentNumber: { type: "string", maxLength: 100 },
+        expiryDate: { type: "string", format: "date" },
+      },
+    } } },
+  }, "201", "Private document metadata returned; file contents are not exposed."),
+  get: staffOperation("List a staff member's document metadata", [staffId]),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/documents/{documentId}/download"] = {
+  get: {
+    ...staffOperation("Download a private staff document", [staffId, documentId], undefined, "200", "Private document file."),
+    responses: {
+      "200": { description: "Private document file.", content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
+      "401": { description: "Authentication required." },
+      "403": { description: "Permission denied." },
+      "404": { description: "Document not found or outside the user's access scope." },
+    },
+  },
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/documents/{documentId}"] = {
+  delete: staffOperation("Delete a staff member's document", [staffId, documentId]),
+};
+const staffRecordQueryParameters = [
+  ...staffPageParameters,
+  apiQuery("startDate", { type: "string", format: "date" }),
+  apiQuery("endDate", { type: "string", format: "date" }),
+  apiQuery("status"),
+];
+additionalOpenapiPaths["/api/v1/staff/{id}/bookings"] = {
+  get: staffOperation("List bookings assigned to a staff member", [staffId, ...staffRecordQueryParameters]),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/attendance"] = {
+  get: staffOperation("List attendance records for a staff member", [staffId, ...staffRecordQueryParameters]),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/performance"] = {
+  get: staffOperation("Get a staff member's performance summary", [staffId]),
+};
+additionalOpenapiPaths["/api/v1/staff/{id}/profile-completion"] = {
+  get: staffOperation("Get a staff member's profile completion status", [staffId]),
+};
+
+const bookingFilterParameters: ApiDocParameter[] = [
+  ...staffPageParameters,
+  ...["search", "status", "paymentStatus", "bookingSource", "source", "startDate", "endDate", "dateFrom", "dateTo", "createdFrom", "createdTo", "updatedFrom", "updatedTo", "sortBy"].map((name) => apiQuery(name)),
+  apiQuery("sortOrder", { type: "string", enum: ["asc", "desc"] }),
+  ...["vendorId", "salonId", "branchId", "staffId", "serviceId", "customerId"].map((name) => apiQuery(name, { type: "string", format: "uuid" })),
+];
+const bookingListOperation = documentedOperation(
+  "List bookings visible to the authenticated user",
+  "Bookings",
+  bookingFilterParameters,
+  undefined,
+  "200",
+  "Paginated booking list, scoped by the caller's booking permissions and salon ownership.",
+);
+additionalOpenapiPaths["/api/v1/bookings"] = { get: bookingListOperation };
+additionalOpenapiPaths["/api/v1/bookings/all"] = { get: bookingListOperation };
