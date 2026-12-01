@@ -54,6 +54,13 @@ const upload = multer({
  */
 
 router.use(authenticate);
+const postsModule = requireFeature("posts");
+router.use((req, res, next) => {
+  const contentWrite = req.method === "POST" && ["/media/upload", "/posts", "/stories"].includes(req.path)
+    || ["PUT", "PATCH", "DELETE"].includes(req.method)
+      && (/^\/posts\/[^/]+(?:\/archive)?$/.test(req.path) || /^\/stories\/[^/]+$/.test(req.path));
+  return contentWrite ? postsModule(req, res, next) : next();
+});
 router.use(requireAnyPermissionOrRoles(["feed.view", "customer.feed.view"], APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR, APP_CONSTANTS.ROLES.STAFF, "CUSTOMER"));
 router.use(requireCompletedCustomerProfile);
 router.post("/media/upload", requirePermissionOrRoles("feed.media.upload", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR, APP_CONSTANTS.ROLES.STAFF), upload.array("media", 10), async (req, res, next) => { try { const files = (req.files as Express.Multer.File[]) ?? []; if (!files.length) return res.status(400).json({ success: false, message: "Media is required" }); const result = await Promise.all(files.map(async (file) => { const ext = path.extname(file.originalname).toLowerCase() || extensionForMime(file.mimetype); const isImage = imageTypes.has(file.mimetype) || imageExtensions.has(ext); if (isImage && file.size > 10 * 1024 * 1024) throw { status: 400, message: "Image exceeds 10 MB" }; const allowed = isImage ? imageExtensions : videoExtensions; if (!allowed.has(ext)) throw { status: 400, message: "Unsupported media format" }; const fileName = `${randomUUID()}${ext}`; const savedUrl = `/public/uploads/feed/${fileName}`; await fs.promises.writeFile(path.join(uploadDir, fileName), file.buffer); const mediaRecord = await prisma.feedMedia.create({ data: { type: isImage ? "IMAGE" : "VIDEO", url: savedUrl, thumbnailUrl: savedUrl, fileName, mimeType: file.mimetype || null, fileSize: file.size, width: undefined, height: undefined, durationSeconds: undefined, sortOrder: 0 } }); return { id: mediaRecord.id, url: savedUrl, type: mediaRecord.type, thumbnailUrl: mediaRecord.thumbnailUrl ?? savedUrl, fileName, mimeType: file.mimetype, fileSize: file.size }; })); res.json({ success: true, data: result }); } catch (error) { next(error); } });

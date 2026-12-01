@@ -2,16 +2,36 @@ import { Router } from 'express';
 import { bookingController } from './booking.controller';
 import { authenticate, rejectCustomerAccount } from '../../common/middleware/auth.middleware';
 import { validate } from '../../common/middleware/validate.middleware';
-import { createBookingSchema, updateBookingSchema, addPaymentSchema, bookingFilterOptionsQuerySchema, bookingListQuerySchema } from '../../validators/bookings';
+import {
+  createBookingSchema,
+  updateBookingSchema,
+  updateBookingStatusSchema,
+  updateBookingServiceStatusSchema,
+  bookingServiceStatusParamsSchema,
+  addPaymentSchema,
+  bookingFilterOptionsQuerySchema,
+  bookingListQuerySchema,
+  bookingInventoryConsumptionAdjustmentSchema,
+  bookingInventoryConsumptionCreateSchema,
+  bookingInventoryConsumptionUpdateSchema,
+  bookingInventoryProductQuerySchema,
+  bookingInventoryConsumptionItemParamsSchema,
+} from '../../validators/bookings';
 import { uuidParam } from '../../validators/common';
 import { requireAnyPermissionOrRoles, requirePermissionOrRoles } from '../../common/middleware/permission.middleware';
 import { serviceLookupQuerySchema, serviceLookupTypeSchema } from '../../validators/services';
+import { checkModuleAccess } from '../subscription/module-access.middleware';
 
 const router = Router();
 
-router.use(authenticate, rejectCustomerAccount);
+router.use(authenticate, rejectCustomerAccount, checkModuleAccess('booking_management'));
 
 const allow = (permission: string) => requirePermissionOrRoles(permission, 'ADMIN', 'SUPER_ADMIN');
+const couponModule = checkModuleAccess('coupons');
+const couponAccessWhenUsed = (req: import('express').Request, res: import('express').Response, next: import('express').NextFunction) =>
+  typeof req.body?.couponCode === 'string' && req.body.couponCode.trim()
+    ? couponModule(req, res, next)
+    : next();
 
 router.get('/', allow('bookings.view'), validate({ query: bookingListQuerySchema }), bookingController.getAllBookings);
 router.get('/all', allow('bookings.view'), validate({ query: bookingListQuerySchema }), bookingController.getAllBookings);
@@ -84,6 +104,145 @@ router.get('/:id', allow('bookings.view'), validate({ params: uuidParam("id") })
 
 /**
  * @swagger
+ * components:
+ *   schemas:
+ *     BookingInventoryEstimate:
+ *       type: object
+ *       required: [available, configured, items]
+ *       properties:
+ *         available: { type: boolean, description: Whether an estimate could be calculated }
+ *         configured: { type: boolean }
+ *         message: { type: string }
+ *         items:
+ *           type: array
+ *           items:
+ *             type: object
+ *             required: [productId, productName, requiredQuantity, availableQuantity, unit, remainingQuantity, stockStatus]
+ *             properties:
+ *               productId: { type: string, format: uuid }
+ *               productName: { type: string }
+ *               categoryName: { type: string, nullable: true }
+ *               requiredQuantity: { type: number }
+ *               availableQuantity: { type: number }
+ *               unit: { type: string }
+ *               remainingQuantity: { type: number }
+ *               stockStatus: { type: string, enum: [AVAILABLE, INSUFFICIENT, OUT_OF_STOCK] }
+ * /api/v1/bookings/{id}/inventory-consumption/preview:
+ *   get:
+ *     summary: Preview configured inventory required for a booking's services
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses: { 200: { description: Service-level requirements and aggregated product totals }, 403: { description: Unauthorized salon or branch access } }
+ * /api/v1/bookings/{id}/inventory-estimate:
+ *   get:
+ *     summary: Estimate service inventory requirements without reserving or deducting stock
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses:
+ *       200:
+ *         description: Inventory estimate; no mapping produces an empty non-error response
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data: { $ref: '#/components/schemas/BookingInventoryEstimate' }
+ *       403: { description: Unauthorized salon or branch access }
+ * /api/v1/bookings/{id}/inventory-consumption:
+ *   get:
+ *     summary: Get recorded actual inventory consumption
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses: { 200: { description: Actual consumption and configured defaults } }
+ *   patch:
+ *     summary: Adjust actual consumption after service completion
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [items]
+ *             properties:
+ *               items:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [id, quantity]
+ *                   properties:
+ *                     id: { type: string, format: uuid }
+ *                     quantity: { type: number, minimum: 0 }
+ *     responses: { 200: { description: Stock delta recorded in inventory transaction history }, 409: { description: Insufficient stock or service not completed } }
+ *   post:
+ *     summary: Save actual products and quantities before finalizing a booking
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [items]
+ *             properties:
+ *               items:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [stockId, serviceId, quantity, unit]
+ *                   properties:
+ *                     stockId: { type: string, format: uuid }
+ *                     serviceId: { type: string, format: uuid }
+ *                     quantity: { type: number, exclusiveMinimum: 0 }
+ *                     unit: { type: string, enum: [PIECE, ML, LITRE, GRAM, KG, PACK, UNIT] }
+ *     responses: { 200: { description: Draft consumption saved without deducting stock }, 409: { description: Consumption has already been finalized } }
+ * /api/v1/bookings/{id}/inventory-consumption/products:
+ *   get:
+ *     summary: List active inventory products available to the booking salon or branch
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: categoryId, schema: { type: string, format: uuid } }
+ *     responses: { 200: { description: Dynamic products, categories, available stock, and supported units } }
+ * /api/v1/bookings/{id}/inventory-consumption/{consumptionId}:
+ *   put:
+ *     summary: Update a draft quantity or record a finalized stock adjustment
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: path, name: consumptionId, required: true, schema: { type: string, format: uuid } }
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [quantity], properties: { quantity: { type: number, exclusiveMinimum: 0 } } } } } }
+ *     responses: { 200: { description: Quantity saved or stock delta recorded }, 409: { description: Insufficient stock } }
+ *   delete:
+ *     summary: Remove a draft item or reverse finalized consumption
+ *     tags: [Inventory Consumption]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: path, name: consumptionId, required: true, schema: { type: string, format: uuid } }
+ *     responses: { 200: { description: Draft item removed or finalized quantity reversed } }
+ */
+router.get('/:id/inventory-estimate', allow('bookings.view'), validate({ params: uuidParam("id") }), bookingController.inventoryEstimate);
+router.get('/:id/inventory-consumption/preview', allow('bookings.view'), validate({ params: uuidParam("id") }), bookingController.inventoryConsumptionPreview);
+router.get('/:id/inventory-consumption/products', allow('inventory.view'), validate({ params: uuidParam("id"), query: bookingInventoryProductQuerySchema }), bookingController.inventoryConsumptionProducts);
+router.get('/:id/inventory-consumption', allow('bookings.view'), validate({ params: uuidParam("id") }), bookingController.inventoryConsumption);
+router.post('/:id/inventory-consumption', allow('inventory.edit'), validate({ params: uuidParam("id"), body: bookingInventoryConsumptionCreateSchema }), bookingController.saveInventoryConsumption);
+router.patch('/:id/inventory-consumption', allow('inventory.edit'), validate({ params: uuidParam("id"), body: bookingInventoryConsumptionAdjustmentSchema }), bookingController.adjustInventoryConsumption);
+router.put('/:id/inventory-consumption/:consumptionId', allow('inventory.edit'), validate({ params: bookingInventoryConsumptionItemParamsSchema, body: bookingInventoryConsumptionUpdateSchema }), bookingController.updateInventoryConsumptionItem);
+router.delete('/:id/inventory-consumption/:consumptionId', allow('inventory.edit'), validate({ params: bookingInventoryConsumptionItemParamsSchema }), bookingController.deleteInventoryConsumptionItem);
+
+/**
+ * @swagger
  * /api/v1/bookings/salon/{salonId}:
  *   post:
  *     summary: Create a new booking
@@ -124,7 +283,7 @@ router.get('/:id', allow('bookings.view'), validate({ params: uuidParam("id") })
  *       201:
  *         description: Booking created
  */
-router.post('/salon/:salonId', allow('bookings.create'), validate({ params: uuidParam("salonId"), body: createBookingSchema }), bookingController.createBooking);
+router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), validate({ params: uuidParam("salonId"), body: createBookingSchema }), bookingController.createBooking);
 
 /**
  * @swagger
@@ -146,8 +305,56 @@ router.post('/salon/:salonId', allow('bookings.create'), validate({ params: uuid
  *     responses:
  *       200:
  *         description: Booking updated
+ *   put:
+ *     summary: Update booking details
+ *     tags: [Bookings]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: { type: object }
+ *     responses: { 200: { description: Booking updated }, 409: { description: Inventory stock is insufficient when completing the booking } }
+ * /api/v1/bookings/{id}/status:
+ *   patch:
+ *     summary: Change booking status and process inventory only when completed
+ *     tags: [Bookings]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] }
+ *     responses: { 200: { description: Booking status updated }, 409: { description: Insufficient inventory prevents completion } }
+ * /api/v1/bookings/{id}/services/{bookingServiceId}/status:
+ *   patch:
+ *     summary: Mark one booking service completed, pending, or cancelled
+ *     tags: [Bookings]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: path, name: bookingServiceId, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status: { type: string, enum: [PENDING, COMPLETED, CANCELLED] }
+ *     responses: { 200: { description: Service status updated and eligible mapped stock synchronized }, 409: { description: Invoice is not finalized or inventory is insufficient } }
  */
 router.patch('/:id', allow('bookings.edit'), validate({ params: uuidParam("id"), body: updateBookingSchema }), bookingController.updateBooking);
+router.put('/:id', allow('bookings.edit'), validate({ params: uuidParam("id"), body: updateBookingSchema }), bookingController.updateBooking);
+router.patch('/:id/status', allow('bookings.edit'), validate({ params: uuidParam("id"), body: updateBookingStatusSchema }), bookingController.updateBooking);
+router.patch('/:id/services/:bookingServiceId/status', allow('bookings.edit'), validate({ params: bookingServiceStatusParamsSchema, body: updateBookingServiceStatusSchema }), bookingController.updateBookingServiceStatus);
 
 /**
  * @swagger

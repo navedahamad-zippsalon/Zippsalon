@@ -5,7 +5,7 @@ const jwt = require("jsonwebtoken");
 const { prisma } = require("../dist/infrastructure/database/prisma");
 const app = require("../dist/app").default;
 const { getEffectivePermissions, getMenus } = require("../dist/modules/rbac/rbac.service");
-const { getSubscriptionPermissionActions, subscriptionMenuIds } = require("../dist/modules/subscription/subscription.service");
+const { getSubscriptionPermissionActions, subscriptionMenuIds, hasFeature } = require("../dist/modules/subscription/subscription.service");
 const { DEFAULT_PLAN_ENABLED_FEATURE_KEYS, SUBSCRIPTION_FEATURE_DEFINITIONS } = require("../dist/modules/subscription/subscription-features");
 const { cacheInvalidate } = require("../dist/infrastructure/redis/cache");
 
@@ -133,6 +133,34 @@ test("admin can read and update plan menu entitlements", async () => {
   assert.equal(updated.status, 200);
   const saved = await prisma.subscriptionPlanMenu.findUnique({ where: { planId_menuId_userType: { planId: basic.id, menuId: inventory.id, userType: "VENDOR" } } });
   assert.equal(saved.enabled, false);
+
+  const menuParents = await prisma.menu.findMany({
+    where: { parentId: null },
+    select: { id: true, children: { take: 1, select: { id: true } } },
+  });
+  const parent = menuParents.find((menu) => menu.children.length > 0);
+  assert.ok(parent, "A menu parent with a child is required for cascade coverage");
+  const child = parent.children[0];
+  const updatedAccess = await request(`/api/v1/admin/subscription-plans/${basic.id}/access`, {
+    method: "PUT",
+    body: JSON.stringify({
+      vendor: {
+        menus: [{ menuId: parent.id, enabled: false }],
+        modules: [{ menuId: parent.id, moduleId: child.id, enabled: true }],
+        permissions: [],
+      },
+      staff: { menus: [], modules: [], permissions: [] },
+    }),
+  });
+  assert.equal(updatedAccess.status, 200, JSON.stringify(updatedAccess.body));
+  const cascaded = await prisma.subscriptionPlanMenu.findMany({
+    where: { planId: basic.id, userType: "VENDOR", menuId: { in: [parent.id, child.id] } },
+    select: { menuId: true, enabled: true },
+  });
+  assert.deepEqual(new Map(cascaded.map(({ menuId, enabled }) => [menuId, enabled])), new Map([
+    [parent.id, false],
+    [child.id, false],
+  ]));
 });
 
 test("Admin-created Vendors receive their role and subscription and can manage services when entitled", async () => {
@@ -441,6 +469,20 @@ test("role-level Service Management Access Control grants and denies vendor CRUD
       });
       return { status: response.status, body: await response.json().catch(() => null) };
     };
+    const disabledService = await sendAsVendor(`/api/v1/services/salon/${user.ownedSalons[0].id}`, "POST", {
+      name: "Disabled Plan Service",
+      categoryId: category.id,
+      basePrice: 125,
+      baseDuration: 45,
+    });
+    assert.equal(disabledService.status, 403);
+    assert.equal(disabledService.body.code, "MODULE_DISABLED");
+    await prisma.subscriptionPlanMenu.update({
+      where: { planId_menuId_userType: { planId: basic.id, menuId: serviceMenu.id, userType: "VENDOR" } },
+      data: { enabled: true },
+    });
+    await cacheInvalidate("rbac:perms:*");
+    await cacheInvalidate("menus:*");
     const basicPlanPermissions = await getEffectivePermissions(user.id);
     for (const action of ["services.create", "services.edit", "services.delete"]) {
       assert.ok(basicPlanPermissions.includes(action),
@@ -506,7 +548,7 @@ test("role-level Service Management Access Control grants and denies vendor CRUD
       },
     );
     assert.equal(featureRestrictedCreate.status, 403);
-    assert.equal(featureRestrictedCreate.body.code, "FEATURE_NOT_AVAILABLE");
+    assert.equal(featureRestrictedCreate.body.code, "MODULE_DISABLED");
     await prisma.subscriptionPlanFeature.update({
       where: { planId_featureId: { planId: basic.id, featureId: feature.id } },
       data: { enabled: true },
@@ -529,9 +571,9 @@ test("role-level Service Management Access Control grants and denies vendor CRUD
     });
     const featureRestrictedDelete = await sendAsVendor(`/api/v1/services/${service.id}`, "DELETE");
     assert.equal(featureRestrictedUpdate.status, 403);
-    assert.equal(featureRestrictedUpdate.body.code, "FEATURE_NOT_AVAILABLE");
+    assert.equal(featureRestrictedUpdate.body.code, "MODULE_DISABLED");
     assert.equal(featureRestrictedDelete.status, 403);
-    assert.equal(featureRestrictedDelete.body.code, "FEATURE_NOT_AVAILABLE");
+    assert.equal(featureRestrictedDelete.body.code, "MODULE_DISABLED");
     await prisma.subscriptionPlanFeature.update({
       where: { planId_featureId: { planId: basic.id, featureId: feature.id } },
       data: { enabled: true },
@@ -1032,7 +1074,10 @@ test("assigned Vendor roles receive Access Control grants and revocations", asyn
     const viewOnlySave = await updateAccess({ view: true });
     assert.equal(viewOnlySave.status, 200);
     assert.equal((await vendorRequest("/api/v1/rbac/permissions/me", "GET")).status, 200);
-    assert.equal((await expenseListResponse()).status, 200);
+    assert.equal(await hasFeature(vendor.id, "expenses_management"), true);
+    assert.equal(await subscriptionMenuIds(vendor.id, "VENDOR"), undefined);
+    const viewOnlyList = await expenseListResponse();
+    assert.equal(viewOnlyList.status, 200, await viewOnlyList.text());
     assert.equal((await vendorRequest("/api/v1/expenses", "POST", {})).status, 403);
 
     const allowedSave = await updateAccess({ view: true, full: true });

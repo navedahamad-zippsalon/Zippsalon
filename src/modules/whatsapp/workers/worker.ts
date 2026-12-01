@@ -5,6 +5,8 @@ import { prisma } from "../../../infrastructure/database/prisma";
 import { processCampaign } from "./campaign.worker";
 import { processMessage } from "./message.worker";
 import { dequeue, enqueue, retryDelay } from "./queue";
+import { scheduleDailyInventoryReports, syncInventoryDailyReportDelivery } from "../../inventory/inventory-report.service";
+import { syncInventoryNotificationDelivery } from "../../inventory/inventory-notification.service";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let stopping = false;
@@ -53,7 +55,7 @@ async function failStaleSubmissions() {
   const cutoff = new Date(Date.now() - 10 * 60000);
   const messages = await prisma.whatsAppMessage.findMany({
     where: { status: "SUBMITTED", providerMessageId: null, submittedAt: { lt: cutoff } },
-    select: { id: true, campaignId: true, contactId: true },
+    select: { id: true, campaignId: true, contactId: true, inventoryReportId: true },
     take: 100,
     orderBy: { submittedAt: "asc" },
   });
@@ -68,7 +70,10 @@ async function failStaleSubmissions() {
           failedAt: new Date(),
         },
       });
-      if (!failed.count || !message.campaignId || !message.contactId) return;
+      if (!failed.count) return;
+      if (message.inventoryReportId) await syncInventoryDailyReportDelivery(tx, message.inventoryReportId);
+      await syncInventoryNotificationDelivery(tx, message.id, "FAILED", "Provider submission outcome is unknown.");
+      if (!message.campaignId || !message.contactId) return;
       const recipient = await tx.whatsAppCampaignRecipient.updateMany({
         where: { campaignId: message.campaignId, contactId: message.contactId, status: "SUBMITTED" },
         data: {
@@ -87,6 +92,42 @@ async function failStaleSubmissions() {
   }
 }
 
+async function recoverInventoryNotificationJobs() {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 60000);
+  const pending = await prisma.inventoryNotificationLog.findMany({
+    where: {
+      status: "QUEUED",
+      whatsAppMessageId: { not: null },
+      OR: [{ lastEnqueuedAt: null }, { lastEnqueuedAt: { lt: cutoff } }],
+      whatsAppMessage: { is: { status: "QUEUED" } },
+    },
+    select: { id: true, whatsAppMessageId: true },
+    take: 100,
+    orderBy: { createdAt: "asc" },
+  });
+  for (const notification of pending) {
+    const claimed = await prisma.inventoryNotificationLog.updateMany({
+      where: {
+        id: notification.id,
+        status: "QUEUED",
+        OR: [{ lastEnqueuedAt: null }, { lastEnqueuedAt: { lt: cutoff } }],
+      },
+      data: { lastEnqueuedAt: now },
+    });
+    if (!claimed.count || !notification.whatsAppMessageId) continue;
+    try {
+      await enqueue("message", { type: "message", id: notification.whatsAppMessageId });
+    } catch (error) {
+      await prisma.inventoryNotificationLog.updateMany({
+        where: { id: notification.id, status: "QUEUED", lastEnqueuedAt: now },
+        data: { lastEnqueuedAt: null },
+      });
+      logger.error("inventory_notification_enqueue_failed", { notificationId: notification.id, code: errorCode(error) });
+    }
+  }
+}
+
 process.once("SIGINT", () => { stopping = true; });
 process.once("SIGTERM", () => { stopping = true; });
 
@@ -97,7 +138,9 @@ async function run() {
       lastRecovery = Date.now();
       try {
         await recoverCampaignJobs();
+        await recoverInventoryNotificationJobs();
         await failStaleSubmissions();
+        await scheduleDailyInventoryReports();
       } catch (error) {
         logger.error("whatsapp_worker_recovery_failed", { code: errorCode(error) });
       }

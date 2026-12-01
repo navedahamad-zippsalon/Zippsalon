@@ -1,6 +1,26 @@
 import { Response } from 'express';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { customerService } from './customer.service';
+import logger from '../../infrastructure/logger/logger';
+
+const createCustomerError = (req: AuthRequest, res: Response, error: any) => {
+  const status = error?.status || 500;
+  const requestId = req.header('X-Request-ID') ?? String(res.getHeader('X-Request-ID') ?? '');
+  if (status >= 500) {
+    logger.error('customer_creation_failed', {
+      requestId: requestId || undefined,
+      location: 'customer.service.findOrCreateCustomer',
+      errorName: error?.name,
+      errorCode: error?.code,
+    });
+  }
+  return res.status(status).json({
+    success: false,
+    ...(status >= 500 ? { code: 'CUSTOMER_CREATE_FAILED' } : error?.code ? { code: error.code } : {}),
+    message: status >= 500 ? 'Unable to create customer right now.' : error?.message || 'Unable to create customer.',
+    ...(requestId ? { requestId } : {}),
+  });
+};
 
 const customerResponse = (customer: any) => ({
   id: customer.id,
@@ -61,10 +81,11 @@ export const customerController = {
       const payload = req.body.newCustomer
         ? { ...req.body.newCustomer, userId: req.body.userId }
         : req.body;
-      const result = await customerService.findOrCreateCustomer(salonId, payload, req.user!);
+      const requestId = req.header('X-Request-ID') ?? String(res.getHeader('X-Request-ID') ?? '');
+      const result = await customerService.findOrCreateCustomer(salonId, payload, req.user!, requestId || undefined);
       res.status(201).json({ success: true, data: customerResponse(result.customer) });
     } catch (error: any) {
-      res.status(error.status || 500).json({ success: false, message: error.message });
+      createCustomerError(req, res, error);
     }
   },
 
@@ -92,14 +113,15 @@ export const customerController = {
   async createCustomerForSalon(req: AuthRequest, res: Response) {
     try {
       const { salonId, ...payload } = req.body;
-      const result = await customerService.findOrCreateCustomer(salonId, payload, req.user!);
+      const requestId = req.header('X-Request-ID') ?? String(res.getHeader('X-Request-ID') ?? '');
+      const result = await customerService.findOrCreateCustomer(salonId, payload, req.user!, requestId || undefined);
       res.status(result.created ? 201 : 200).json({
         success: true,
         message: result.created ? 'Customer created successfully' : 'Customer found successfully',
         data: customerResponse(result.customer),
       });
     } catch (error: any) {
-      res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
+      createCustomerError(req, res, error);
     }
   },
 

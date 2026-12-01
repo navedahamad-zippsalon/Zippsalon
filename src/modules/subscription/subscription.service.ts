@@ -266,47 +266,6 @@ export async function subscriptionMenuIds(vendorId: string, userType: Subscripti
   }
   const hasExplicitMenuAssignments = effectiveRows.length > 0;
   const enabledMenuIds = new Set(effectiveRows.filter(({ enabled }) => enabled).map(({ menuId }) => menuId));
-  const paymentWalletEnabled = subscription.plan.features.some(
-    ({ enabled, feature }) => enabled && feature.isActive && feature.key === "payment_wallet",
-  );
-  const serviceManagementEnabled = userType === "VENDOR" && subscription.plan.features.some(
-    ({ enabled, feature }) => enabled && feature.isActive && feature.key === "service_management",
-  );
-  if (paymentWalletEnabled) {
-    const featurePermissions = await prisma.subscriptionFeaturePermission.findMany({
-      where: { feature: { key: "payment_wallet", isActive: true } },
-      select: { permissionId: true },
-    });
-    const menuLinks = featurePermissions.length
-      ? await prisma.menuPermission.findMany({
-        where: { permissionId: { in: featurePermissions.map(({ permissionId }) => permissionId) } },
-        select: { menuId: true, menu: { select: { parentId: true } } },
-      })
-      : [];
-    for (const { menuId, menu } of menuLinks) {
-      enabledMenuIds.add(menuId);
-      if (menu.parentId) enabledMenuIds.add(menu.parentId);
-    }
-  }
-  if (serviceManagementEnabled) {
-    const featurePermissions = await prisma.subscriptionFeaturePermission.findMany({
-      where: { feature: { key: "service_management", isActive: true } },
-      select: { permissionId: true },
-    });
-    const menuLinks = featurePermissions.length
-      ? await prisma.menuPermission.findMany({
-        where: {
-          permissionId: { in: featurePermissions.map(({ permissionId }) => permissionId) },
-          permission: { action: { in: ["services.view", "services.create", "services.edit", "services.delete"] } },
-        },
-        select: { menuId: true, menu: { select: { parentId: true } } },
-      })
-      : [];
-    for (const { menuId, menu } of menuLinks) {
-      enabledMenuIds.add(menuId);
-      if (menu.parentId) enabledMenuIds.add(menu.parentId);
-    }
-  }
   return hasExplicitMenuAssignments ? [...enabledMenuIds] : undefined;
 }
 
@@ -530,7 +489,7 @@ export async function replacePlanAccess(actorId: string, planId: string, input: 
     for (const userType of ["VENDOR", "STAFF"] as const) {
       const group = input[userType.toLowerCase()];
       await replacePlanPermissionsForAccess(tx, planId, userType, group.permissions, actorId);
-      const menuValues = new Map(group.menus.map((item: any) => [item.menuId, item.enabled]));
+      const menuValues = new Map<string, boolean>(group.menus.map((item: any) => [item.menuId, item.enabled]));
       for (const item of group.modules) menuValues.set(item.moduleId, item.enabled);
       const allMenus = await tx.menu.findMany({ select: { id: true, parentId: true } });
       const requested = new Set([...group.menus.map((item: any) => item.menuId), ...group.modules.map((item: any) => item.moduleId)]);
@@ -538,20 +497,53 @@ export async function replacePlanAccess(actorId: string, planId: string, input: 
         const module = allMenus.find((menu) => menu.id === item.moduleId);
         if (!module || module.parentId !== item.menuId) fail(400, "Module is not a child of the selected menu", "MODULE_NOT_FOUND");
       }
+      if (group.menus.length) {
+        for (const menu of allMenus) {
+          if (!requested.has(menu.id)) menuValues.set(menu.id, false);
+        }
+      }
+      const resolvedMenuValues = resolveMenuAccess(allMenus, menuValues);
       for (const menu of allMenus) {
-        if (!requested.has(menu.id) && group.menus.length) menuValues.set(menu.id, false);
-        const enabled = Boolean(menuValues.get(menu.id) ?? false);
+        const enabled = Boolean(resolvedMenuValues.get(menu.id) ?? false);
         const previous = await tx.subscriptionPlanMenu.findUnique({ where: { planId_menuId_userType: { planId, menuId: menu.id, userType } }, select: { enabled: true } });
         if ((previous?.enabled ?? false) !== enabled) await tx.subscriptionAuditLog.create({ data: { actorId, action: "UPDATE_SUBSCRIPTION_PLAN_ACCESS", targetType: "SUBSCRIPTION_PLAN_MENU", targetId: menu.id, details: { planId, menuId: menu.id, userType, oldEnabled: previous?.enabled ?? false, newEnabled: enabled } } });
         await tx.subscriptionPlanMenu.upsert({ where: { planId_menuId_userType: { planId, menuId: menu.id, userType } }, update: { enabled }, create: { planId, menuId: menu.id, userType, enabled } });
-      }
-      for (const child of allMenus.filter((menu) => menu.parentId)) {
-        if (menuValues.get(child.id)) await tx.subscriptionPlanMenu.update({ where: { planId_menuId_userType: { planId, menuId: child.parentId!, userType } }, data: { enabled: true } });
       }
     }
   });
   await invalidateSubscriptionAccess("*");
   return getPlanAccess(planId);
+}
+
+function resolveMenuAccess(
+  menus: Array<{ id: string; parentId: string | null }>,
+  requested: Map<string, boolean>,
+) {
+  const states = new Map(requested);
+  const explicitlyDisabled = new Set([...requested].filter(([, enabled]) => !enabled).map(([id]) => id));
+  const menuById = new Map(menus.map((menu) => [menu.id, menu]));
+
+  const hasDisabledAncestor = (menuId: string) => {
+    let parentId = menuById.get(menuId)?.parentId ?? null;
+    while (parentId) {
+      if (explicitlyDisabled.has(parentId)) return true;
+      parentId = menuById.get(parentId)?.parentId ?? null;
+    }
+    return false;
+  };
+
+  for (const menu of menus) {
+    if (hasDisabledAncestor(menu.id)) states.set(menu.id, false);
+  }
+  for (const menu of menus) {
+    if (states.get(menu.id) !== true) continue;
+    let parentId = menu.parentId;
+    while (parentId && !explicitlyDisabled.has(parentId)) {
+      states.set(parentId, true);
+      parentId = menuById.get(parentId)?.parentId ?? null;
+    }
+  }
+  return states;
 }
 
 async function replacePlanMenuAssignments(actorId: string, planId: string, assignments: Array<{ menuId: string; enabled: boolean }>, action: string, userType: SubscriptionAccessUserType = "VENDOR") {
@@ -563,9 +555,10 @@ async function replacePlanMenuAssignments(actorId: string, planId: string, assig
   const result = await prisma.$transaction(async (tx) => {
     const existing = await tx.subscriptionPlanMenu.findMany({ where: { planId, userType }, select: { menuId: true, enabled: true } });
     const existingMap = new Map(existing.map((item) => [item.menuId, item.enabled]));
-    const allMenus = await tx.menu.findMany({ select: { id: true } });
+    const allMenus = await tx.menu.findMany({ select: { id: true, parentId: true } });
+    const resolvedValues = resolveMenuAccess(allMenus, values);
     for (const menu of allMenus) {
-      const enabled = values.get(menu.id) ?? false;
+      const enabled = resolvedValues.get(menu.id) ?? false;
       if (existingMap.get(menu.id) !== enabled) {
         await tx.subscriptionAuditLog.create({ data: { actorId, action, targetType: "SUBSCRIPTION_PLAN_MENU", targetId: menu.id, details: { planId, menuId: menu.id, userType, oldEnabled: existingMap.get(menu.id) ?? false, newEnabled: enabled } } });
       }
@@ -632,7 +625,6 @@ export async function getSubscriptionPermissionActions(vendorId: string, userTyp
   let menuUserType = userType;
   const [allFeaturePermissions, initialPlanMenus] = await Promise.all([
     prisma.subscriptionFeaturePermission.findMany({
-      where: { feature: { isActive: true } },
       select: { permission: { select: { action: true } } },
     }),
     prisma.subscriptionPlanMenu.findMany({
@@ -665,20 +657,14 @@ export async function getSubscriptionPermissionActions(vendorId: string, userTyp
   const enabledMenuActions = new Set(effectivePlanMenus
     .filter(({ enabled }) => enabled)
     .flatMap(({ menu }) => menu.menuPermissions.map(({ permission }) => permission.action)));
-  const enabledVendorServiceActions = new Set(userType === "VENDOR"
-    ? [...enabledFeatureActions].filter((action) => ["services.view", "services.create", "services.edit", "services.delete"].includes(action))
-    : []);
   const directActions = new Set(direct.map(({ permission }) => permission.action));
   const hasConfiguredPermissionAllowList = direct.length > 0;
   const actions = new Set(hasConfiguredPermissionAllowList
     ? directActions
     : [...enabledFeatureActions, ...enabledMenuActions]);
   if (userType === "VENDOR") {
-    const serviceManagement = subscription.plan.features.find(
-      (item) => item.enabled && item.feature.isActive && item.feature.key === "service_management",
-    );
-    for (const { permission } of serviceManagement?.feature.permissions ?? []) {
-      if (permission.action.startsWith("services.")) actions.add(permission.action);
+    for (const action of enabledFeatureActions) {
+      if (action.startsWith("services.")) actions.add(action);
     }
   }
   const enabledPaymentWalletActions = subscription.plan.features
@@ -688,8 +674,7 @@ export async function getSubscriptionPermissionActions(vendorId: string, userTyp
 
   for (const action of actions) {
     if (featureControlledActions.has(action) && !enabledFeatureActions.has(action)) actions.delete(action);
-    if (menuControlledActions.has(action) && !enabledMenuActions.has(action)
-      && !enabledPaymentWalletActions.includes(action) && !enabledVendorServiceActions.has(action)) actions.delete(action);
+    if (menuControlledActions.has(action) && !enabledMenuActions.has(action)) actions.delete(action);
   }
   if (targetRoleId) {
     const scoped = await getPlanRolePermissionActions(subscription.planId, targetRoleId);

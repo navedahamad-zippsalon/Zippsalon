@@ -3,6 +3,7 @@ import { prisma } from "../../infrastructure/database/prisma";
 import { authenticate, AuthRequest, authorizeRoles } from "../../common/middleware/auth.middleware";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 import { requireAnyPermissionOrRoles, requirePermission, requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
+import { checkModuleAccess } from "../subscription/module-access.middleware";
 import * as commerce from "../customer/customer-commerce.service";
 import { validate } from "../../common/middleware/validate.middleware";
 import { z } from "zod";
@@ -103,11 +104,11 @@ vendorDirectoryRouter.get("/", validate({ query: vendorSearchQuerySchema }), asy
  * /api/v1/vendor/me/coupons/{id}/status:
  *   patch: { summary: Activate or deactivate a vendor coupon, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon status updated } } }
  */
-router.get("/me/coupons", requirePermission("coupons.view"), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.listOwnedCoupons(req.user!.userId, "VENDOR", req.query) }); } catch (e) { next(e); } });
-router.post("/me/coupons", requireAnyPermissionOrRoles(["coupons.create", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.status(201).json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body) }); } catch (e) { next(e); } });
-router.put("/me/coupons/:id", requireAnyPermissionOrRoles(["coupons.update", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body, String(req.params.id)) }); } catch (e) { next(e); } });
-router.patch("/me/coupons/:id/status", requireAnyPermissionOrRoles(["coupons.status", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { const isActive = req.body.isActive !== undefined ? Boolean(req.body.isActive) : req.body.status === "ACTIVE"; res.json({ success: true, data: await commerce.setCouponStatus(req.user!.userId, String(req.params.id), isActive) }); } catch (e) { next(e); } });
-router.delete("/me/coupons/:id", requireAnyPermissionOrRoles(["coupons.delete", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.deleteCoupon(req.user!.userId, String(req.params.id)) }); } catch (e) { next(e); } });
+router.get("/me/coupons", checkModuleAccess("coupons"), requirePermission("coupons.view"), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.listOwnedCoupons(req.user!.userId, "VENDOR", req.query) }); } catch (e) { next(e); } });
+router.post("/me/coupons", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.create", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.status(201).json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body) }); } catch (e) { next(e); } });
+router.put("/me/coupons/:id", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.update", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body, String(req.params.id)) }); } catch (e) { next(e); } });
+router.patch("/me/coupons/:id/status", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.status", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { const isActive = req.body.isActive !== undefined ? Boolean(req.body.isActive) : req.body.status === "ACTIVE"; res.json({ success: true, data: await commerce.setCouponStatus(req.user!.userId, String(req.params.id), isActive) }); } catch (e) { next(e); } });
+router.delete("/me/coupons/:id", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.delete", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.deleteCoupon(req.user!.userId, String(req.params.id)) }); } catch (e) { next(e); } });
 
 router.get(
   "/me/posts",

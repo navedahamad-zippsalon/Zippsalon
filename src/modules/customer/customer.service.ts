@@ -5,6 +5,7 @@ import { prisma } from '../../infrastructure/database/prisma';
 import { normalizeEnumToken, normalizeFilterValue, normalizePagination } from '../../common/utils/filter-utils';
 import { normalizePhone } from '../whatsapp/utils/phone';
 import { hasSalonPermission } from '../../common/utils/permission.util';
+import logger from '../../infrastructure/logger/logger';
 
 type CustomerInput = {
   userId?: string;
@@ -106,21 +107,31 @@ export async function resolveSalonCustomer(
   salonId: string,
   input: CustomerInput = {},
   existingCustomerId?: string,
+  context: { requestId?: string } = {},
 ) {
   const mobile = input.mobile ?? input.phone;
   const details = customerDetails(input);
 
   if (existingCustomerId) {
-    const mapping = await tx.salonCustomer.findUnique({
-      where: { salonId_userId: { salonId, userId: existingCustomerId } },
-      include: { user: true },
-    });
-    if (!mapping) {
-      throw Object.assign(new Error('Customer not found for this salon'), { status: 404, code: 'CUSTOMER_NOT_FOUND' });
+    const [user, salon] = await Promise.all([
+      tx.user.findUnique({ where: { id: existingCustomerId } }),
+      tx.salon.findFirst({ where: { id: salonId, isActive: true }, select: { id: true } }),
+    ]);
+    if (!user) {
+      throw Object.assign(new Error('Customer not found'), { status: 404, code: 'CUSTOMER_NOT_FOUND' });
     }
-    if (mobile && normalizeMobile(mapping.user.phone, mapping.user.countryCode).normalizedMobile !== normalizeMobile(mobile, input.countryCode).normalizedMobile) {
+    if (!salon) {
+      throw Object.assign(new Error('Salon not found or inactive'), { status: 404, code: 'SALON_NOT_FOUND' });
+    }
+    if (mobile && normalizeMobile(user.phone, user.countryCode).normalizedMobile !== normalizeMobile(mobile, input.countryCode).normalizedMobile) {
       throw Object.assign(new Error('Customer ID does not match the supplied mobile number'), { status: 400, code: 'CUSTOMER_MOBILE_MISMATCH' });
     }
+    const mapping = await tx.salonCustomer.upsert({
+      where: { salonId_userId: { salonId, userId: existingCustomerId } },
+      update: {},
+      create: { salonId, userId: existingCustomerId },
+      include: { user: true },
+    });
     return { customer: await updateCustomerDetails(tx, mapping.user, details), created: false };
   }
 
@@ -129,9 +140,19 @@ export async function resolveSalonCustomer(
   }
   const normalized = normalizeMobile(mobile, input.countryCode);
 
-  await tx.$queryRaw(Prisma.sql`
-    SELECT pg_advisory_xact_lock(hashtext(${`salon-customer:${salonId}:${normalized.digits}`})::bigint)
-  `);
+  try {
+    await tx.$queryRaw<Array<{ lockResult: string }>>(Prisma.sql`
+      SELECT pg_advisory_xact_lock(hashtext(${`salon-customer:${salonId}:${normalized.digits}`})::bigint)::text AS "lockResult"
+    `);
+  } catch (error) {
+    logger.error('salon_customer_advisory_lock_failed', {
+      requestId: context.requestId,
+      location: 'customer.service.resolveSalonCustomer.advisoryLock',
+      inTransaction: true,
+      databaseCode: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined,
+    });
+    throw error;
+  }
 
   const matches = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT u."id"
@@ -356,14 +377,19 @@ export const customerService = {
     });
   },
 
-  async findOrCreateCustomer(salonId: string, payload: CustomerInput, actor?: { userId: string; roles: string[] }) {
+  async findOrCreateCustomer(
+    salonId: string,
+    payload: CustomerInput,
+    actor?: { userId: string; roles: string[] },
+    requestId?: string,
+  ) {
     const effectiveSalonId = actor ? await assertSalonAccess(salonId, actor) : salonId;
     const normalizedPayload = {
       ...payload,
       mobile: payload.mobile ?? payload.phone,
     };
     return prisma.$transaction(async (tx) => {
-      return resolveSalonCustomer(tx, effectiveSalonId, normalizedPayload, payload.userId);
+      return resolveSalonCustomer(tx, effectiveSalonId, normalizedPayload, payload.userId, { requestId });
     });
   },
 

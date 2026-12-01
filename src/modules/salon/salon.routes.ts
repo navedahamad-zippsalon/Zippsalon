@@ -185,6 +185,6 @@ router.get("/:id/branches", authenticate, requireBranchModule, requirePermission
  *       500:
  *         description: Internal Server Error
  */
-router.get("/:id", authenticate, requireBranchModule, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getSalonById);
+router.get("/:id", authenticate, validate({ params: uuidParam("id") }), getSalonById);
 
 export default router;

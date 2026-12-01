@@ -56,3 +56,13 @@ Verifies that 100% of registered routes and HTTP methods are fully documented in
    - Path traversal folder sanitization
    - Missing upload file returns HTTP 400
 
+## 4. Glow Studio Demo Data
+
+On the local `zippsalon` database, run:
+
+```bash
+npm run seed:glowstudio-demo
+```
+
+The script resolves `glowstudio.demo@zippsalon.test` and its active root salon, then idempotently adds demo inventory, opening-stock ledger entries, service mappings, and marked demo invoices. It does not create branch records, alter pre-existing stock balances, or touch invoices without its demo marker. It refuses to run in production or against a non-local/non-`zippsalon` database unless `ALLOW_GLOWSTUDIO_DEMO_SEED=true` is explicitly supplied for an approved non-production target.
+

@@ -8,6 +8,8 @@ import { categoryFor, isAdmin } from "./whatsapp.types";
 import { providerFor } from "./providers";
 import { enqueue } from "./workers/queue";
 import { Prisma, WhatsAppMessageType, WhatsAppTemplateCategory } from "@prisma/client";
+import { syncInventoryDailyReportDelivery } from "../inventory/inventory-report.service";
+import { syncInventoryNotificationDelivery } from "../inventory/inventory-notification.service";
 
 const fail = (status: number, code: string): never => { throw Object.assign(new Error(code), { status, code }); };
 const clean = (value: any) => { if (!value) return value; const { encryptedAccessToken, encryptedMetaAppSecret, encryptedWebhookSecret, webhookVerifyToken, ...safe } = value; return safe; };
@@ -859,7 +861,12 @@ export const whatsappService = {
                 } : {}),
               },
             });
-            if (!update.count || !current.campaignId) return;
+            if (!update.count) return;
+            if (current.inventoryReportId) await syncInventoryDailyReportDelivery(tx, current.inventoryReportId);
+            await syncInventoryNotificationDelivery(tx, current.id, nextStatus, nextStatus === "FAILED"
+              ? String(errorDetail?.title ?? errorDetail?.message ?? "Message delivery failed")
+              : undefined);
+            if (!current.campaignId) return;
             const recipientStatus = nextStatus;
             const previousRecipientStatuses: ("QUEUED" | "SUBMITTED" | "SENT" | "DELIVERED")[] = nextStatus === "SENT" ? ["QUEUED", "SUBMITTED"] : nextStatus === "DELIVERED" ? ["QUEUED", "SUBMITTED", "SENT"] : ["QUEUED", "SUBMITTED", "SENT", "DELIVERED"];
             const recipientUpdate = await tx.whatsAppCampaignRecipient.updateMany({

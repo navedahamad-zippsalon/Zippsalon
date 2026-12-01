@@ -18,6 +18,12 @@ export type InventoryQuery = {
   listingStatus?: string;
   productType?: string;
   productId?: string;
+  bookingId?: string;
+  invoiceId?: string;
+  customerId?: string;
+  staffId?: string;
+  serviceId?: string;
+  type?: string;
   stockStatus?: string;
   sortBy?: string;
   sortOrder?: string;

@@ -35,12 +35,13 @@ test("translation fallback uses English, then the supplied label, then the key",
 test("menu metadata keeps its original label and adds translated labels recursively", () => {
   const menu = addMenuTranslations({
     label: "Payment & Wallet",
-    children: [{ label: "Payment Overview" }],
+    children: [{ label: "Payment Overview" }, { label: "Billing" }],
   }, "hi");
   assert.equal(menu.label, "Payment & Wallet");
   assert.equal(menu.key, "payment_wallet");
   assert.equal(menu.localizedLabel, "भुगतान और वॉलेट");
   assert.equal(menu.children[0].translationKey, "navigation.payment_overview");
+  assert.equal(menu.children[1].localizedLabel, "बिलिंग");
   assert.equal(menuTranslationKey("Payment & Wallet"), "navigation.payment_wallet");
 });
 

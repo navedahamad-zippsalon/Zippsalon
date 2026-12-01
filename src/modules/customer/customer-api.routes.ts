@@ -1,13 +1,40 @@
 import { Router } from "express";
 import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
-import { requirePermission } from "../../common/middleware/permission.middleware";
+import { requirePermission, requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import * as c from "./customer-api.controller";
 import { requireCompletedProfileExceptOnboarding } from "./customer-profile.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { nearbySalonQuerySchema } from "../../validators/customer-discovery";
 import { nearbySalons } from "./customer-discovery.controller";
+import { uuidParam } from "../../validators/common";
+import { customerBookingCreateSchema } from "../../validators/bookings";
+import { isPureCustomerUser } from "../../common/utils/role.util";
 
 const router = Router();
+const bookingDetailPermission = (req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) => {
+  const roles = ((req as any).user?.roles ?? []) as string[];
+  if (isPureCustomerUser(roles)) {
+    return requireCompletedProfileExceptOnboarding(req, res, (error?: unknown) => {
+      if (error) return next(error);
+      return requirePermission("customer.bookings.view")(req, res, next);
+    });
+  }
+  return requirePermissionOrRoles("bookings.view", "ADMIN", "SUPER_ADMIN")(req, res, next);
+};
+/**
+ * @swagger
+ * /api/v1/customer/bookings/{id}:
+ *   get:
+ *     summary: Get an authorized booking's details
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Booking, salon, customer, services, staff, and payment details }
+ *       404: { description: Booking not found or not accessible }
+ */
+router.get("/bookings/:id", authenticate, bookingDetailPermission, validate({ params: uuidParam() }), c.bookingDetails);
 router.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExceptOnboarding);
 /**
  * @swagger
@@ -120,7 +147,7 @@ router.delete("/favorites/:salonId", c.removeFavorite);
 router.get("/profile/dashboard", c.profileDashboard);
 /** @swagger /api/v1/customer/coupons: { get: { summary: List coupons applicable to the selected booking context, tags: [Customer], security: [{ bearerAuth: [] }], parameters: [{ in: query, name: salonId, schema: { type: string } }, { in: query, name: branchId, schema: { type: string } }, { in: query, name: serviceId, schema: { type: string } }, { in: query, name: vendorId, schema: { type: string } }, { in: query, name: bookingAmount, schema: { type: number } }], responses: { 200: { description: Applicable coupons } } } } */
 router.get("/coupons", c.customerCoupons);
-/** @swagger /api/v1/customer/coupons/validate: { post: { summary: Validate and calculate a coupon for a booking, tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code, salonId, amount], properties: { code: { type: string }, couponCode: { type: string }, vendorId: { type: string }, salonId: { type: string }, branchId: { type: string }, serviceIds: { type: array, items: { type: string } }, amount: { type: number }, bookingAmount: { type: number } } } } } }, responses: { 200: { description: Calculated coupon discount } } } } */
+/** @swagger /api/v1/customer/coupons/validate: { post: { summary: Validate and calculate a coupon for a booking, tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code, salonId, amount], properties: { code: { type: string }, couponCode: { type: string }, vendorId: { type: string }, salonId: { type: string }, branchId: { type: string }, serviceIds: { type: array, items: { type: string } }, amount: { type: number }, bookingAmount: { type: number } } } } } }, responses: { 200: { description: Calculated coupon discount }, 403: { description: Coupons module is disabled for this salon (MODULE_DISABLED) } } } } */
 router.post("/coupons/validate", c.validateCoupon);
 router.get("/salons/:salonId/reviews", c.customerReviews);
 router.get("/staff/:staffId/reviews", c.customerReviews);
@@ -166,6 +193,6 @@ router.get("/products", requirePermission("customer.products.view"), c.products)
 /** @swagger /api/v1/customer/bookings: { get: { summary: List customer bookings, tags: [Customer], security: [{ bearerAuth: [] }], responses: { 200: { description: "Bookings include medium; APP is Mobile App and ONLINE is Web." } } } } */
 router.get("/bookings", requirePermission("customer.bookings.view"), c.bookings);
 /** @swagger /api/v1/customer/bookings: { post: { summary: Create a booking from the customer app, description: "medium is assigned server-side as APP; client-supplied values are ignored.", tags: [Customer], security: [{ bearerAuth: [] }], responses: { 201: { description: "Booking created with medium APP." } } } } */
-router.post("/bookings", requirePermission("customer.bookings.create"), c.createBooking);
+router.post("/bookings", requirePermission("customer.bookings.create"), validate({ body: customerBookingCreateSchema }), c.createBooking);
 router.post("/bookings/:id/cancel", requirePermission("customer.bookings.cancel"), c.cancelBooking);
 export default router;

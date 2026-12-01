@@ -5,7 +5,7 @@ export const SUBSCRIPTION_FEATURE_DEFINITIONS = [
   { key: "booking_management", displayName: "Booking Management", permissions: ["bookings.view", "bookings.create", "bookings.edit", "bookings.delete"] },
   { key: "inventory_management", displayName: "Inventory Management", permissions: ["inventory.view", "inventory.create", "inventory.edit", "inventory.delete", "inventory.navbar"] },
   { key: "storage", displayName: "Storage", permissions: [] },
-  { key: "billing", displayName: "Billing", permissions: ["subscriptions.view"] },
+  { key: "billing", displayName: "Billing", permissions: ["billing.view", "billing.invoice.create", "billing.invoice.edit", "billing.invoice.delete", "billing.invoice.download", "billing.invoice.print", "billing.payment.collect", "billing.payment.refund", "billing.reports.view", "billing.discount.apply"] },
   {
     key: "reports",
     displayName: "Reports",
@@ -107,3 +107,60 @@ export const DEFAULT_PLAN_ENABLED_FEATURE_KEYS = {
 export const SUBSCRIPTION_FEATURE_PERMISSION_MAP = new Map(
   SUBSCRIPTION_FEATURE_DEFINITIONS.map((feature) => [feature.key, feature.permissions]),
 );
+
+const moduleMenuPaths: Record<string, string> = {
+  dashboard: "/dashboard",
+  posts: "/feed",
+  whatsapp: "/whatsapp",
+  inventory_management: "/inventory",
+  branch_management: "/branch",
+  staff_management: "/staff",
+  service_management: "/services",
+  customer_management: "/customers",
+  booking_management: "/bookings",
+  billing: "/billing",
+  expenses_management: "/expenses",
+  reports: "/reports-analytics",
+  payment_wallet: "/booking-finance",
+};
+
+const optionalModuleIntegrations: Record<string, readonly string[]> = {
+  booking_management: [],
+  billing: ["booking_management"],
+  inventory_management: ["booking_management", "service_management"],
+  service_management: [],
+  customer_management: [],
+  staff_management: [],
+  branch_management: [],
+  expenses_management: [],
+  reports: [],
+  whatsapp: [],
+  payment_wallet: [],
+  posts: [],
+  dashboard: [],
+};
+
+export const CRM_MODULE_REGISTRY = [
+  ...SUBSCRIPTION_FEATURE_DEFINITIONS.map((feature) => ({
+    moduleId: feature.key,
+    key: feature.key,
+    name: feature.displayName,
+    description: "description" in feature ? feature.description : undefined,
+    featureKey: feature.key,
+    menuPath: moduleMenuPaths[feature.key],
+    permissions: feature.permissions,
+    optionalIntegrations: optionalModuleIntegrations[feature.key] ?? [],
+  })),
+  {
+    moduleId: "coupons",
+    key: "coupons",
+    name: "Coupons",
+    description: "Create and apply salon discount coupons.",
+    featureKey: undefined,
+    menuPath: "/coupons",
+    permissions: ["coupons.view", "coupons.create", "coupons.update", "coupons.delete", "coupons.status", "coupons.manage"],
+    optionalIntegrations: ["booking_management", "billing"],
+  },
+] as const;
+
+export type CrmModuleKey = typeof CRM_MODULE_REGISTRY[number]["key"];

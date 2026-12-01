@@ -10,6 +10,21 @@ import {
     updateComboSchema,
 } from "../../validators/services";
 import { serviceLookupQuerySchema, serviceLookupTypeSchema } from "../../validators/services";
+import { serviceInventoryMappingsSchema } from "../../validators/services";
+import {
+    addServiceInventoryMapping,
+    copyServiceInventoryMappings,
+    listServiceInventory,
+    removeServiceInventoryMapping,
+    replaceServiceInventory,
+    updateServiceInventoryMapping as updateServiceInventoryMappingService,
+} from "../inventory/service-consumption.service";
+import {
+    serviceInventoryMappingCreateSchema,
+    serviceInventoryMappingParamsSchema,
+    serviceInventoryMappingUpdateSchema,
+    copyServiceInventoryMappingsSchema,
+} from "../inventory/inventory.validation";
 
 // --- Categories ---
 
@@ -103,6 +118,84 @@ export const getServiceDetails = async (req: AuthRequest, res: Response, next: N
     try {
         const service = await serviceService.getServiceDetailsService(String(req.params.id), req.user!.userId, req.user!.roles);
         res.status(200).json({ success: true, data: service });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const getServiceInventory = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const data = await listServiceInventory(String(req.params.id), {
+            userId: req.user!.userId,
+            roles: req.user!.roles,
+        });
+        res.status(200).json({ success: true, data });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const replaceServiceInventoryMappings = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { items } = serviceInventoryMappingsSchema.parse(req.body);
+        const data = await replaceServiceInventory(String(req.params.id), {
+            userId: req.user!.userId,
+            roles: req.user!.roles,
+        }, items);
+        res.status(200).json({ success: true, message: "Service inventory mappings updated successfully", data });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const copyServiceInventory = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { sourceServiceId } = copyServiceInventoryMappingsSchema.parse(req.body);
+        const data = await copyServiceInventoryMappings(String(req.params.id), sourceServiceId, {
+            userId: req.user!.userId,
+            roles: req.user!.roles,
+        });
+        res.status(200).json({ success: true, data });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const createServiceInventoryMapping = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const mapping = serviceInventoryMappingCreateSchema.parse(req.body);
+        const data = await addServiceInventoryMapping(String(req.params.id), {
+            userId: req.user!.userId,
+            roles: req.user!.roles,
+        }, mapping);
+        res.status(201).json({ success: true, data });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const updateServiceInventoryMapping = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { id, mappingId } = serviceInventoryMappingParamsSchema.parse(req.params);
+        const input = serviceInventoryMappingUpdateSchema.parse(req.body);
+        const data = await updateServiceInventoryMappingService(id, mappingId, {
+            userId: req.user!.userId,
+            roles: req.user!.roles,
+        }, input);
+        res.status(200).json({ success: true, data });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const deleteServiceInventoryMapping = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { id, mappingId } = serviceInventoryMappingParamsSchema.parse(req.params);
+        const data = await removeServiceInventoryMapping(id, mappingId, {
+            userId: req.user!.userId,
+            roles: req.user!.roles,
+        });
+        res.status(200).json({ success: true, data });
     } catch (err) {
         next(err);
     }

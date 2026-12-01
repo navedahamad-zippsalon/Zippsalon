@@ -81,8 +81,8 @@ async function resolveScope(query: ExpenseScopeQuery, user: ExpenseUser): Promis
   const roots = salons.filter(({ parentId }) => parentId === null);
   let rootSalonIds = roots.map(({ id }) => id);
   let selectedSalonId: string | undefined;
-  const requestedBranchId = query.branchId || undefined;
-  let branchId = branchModuleEnabled ? requestedBranchId : undefined;
+  const requestedBranchId = branchModuleEnabled ? query.branchId || undefined : undefined;
+  let branchId = requestedBranchId;
 
   if (query.salonId) {
     const selected = salons.find(({ id }) => id === query.salonId) ?? fail(403, "expenses.salon_access_denied");

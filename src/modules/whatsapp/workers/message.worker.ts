@@ -1,6 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../infrastructure/database/prisma";
 import { providerFor } from "../providers";
+import { syncInventoryDailyReportDelivery } from "../../inventory/inventory-report.service";
+import { syncInventoryNotificationDelivery } from "../../inventory/inventory-notification.service";
 
 const finalizeCampaignIfDone = async (tx: Prisma.TransactionClient, campaignId: string) => {
   const [remaining, campaign] = await Promise.all([
@@ -33,6 +35,7 @@ export const processMessage = async (messageId: string, attempts = 0) => {
         data: { status: "SUBMITTED" },
       });
     }
+    if (updated.count) await syncInventoryNotificationDelivery(tx, messageId, "SUBMITTED");
     return updated;
   });
   if (!claimed.count) return;
@@ -51,10 +54,11 @@ export const processMessage = async (messageId: string, attempts = 0) => {
     const code = String(error?.code ?? (providerStatus ? `HTTP_${providerStatus}` : "WHATSAPP_PROVIDER_ERROR")).slice(0, 200);
     if (retryable && attempts < 3) {
       await prisma.$transaction(async (tx) => {
-        await tx.whatsAppMessage.updateMany({
+        const retry = await tx.whatsAppMessage.updateMany({
           where: { id: messageId, status: "SUBMITTED", providerMessageId: null },
           data: { status: "QUEUED", submittedAt: null },
         });
+        if (retry.count) await syncInventoryNotificationDelivery(tx, messageId, "QUEUED");
         if (message.campaignId && message.contactId) {
           await tx.whatsAppCampaignRecipient.updateMany({
             where: { campaignId: message.campaignId, contactId: message.contactId, status: "SUBMITTED" },
@@ -69,7 +73,10 @@ export const processMessage = async (messageId: string, attempts = 0) => {
         where: { id: messageId, status: "SUBMITTED", providerMessageId: null },
         data: { status: "FAILED", failureCode: code, failureReason: code, failedAt: new Date() },
       });
-      if (!failed.count || !message.campaignId || !message.contactId) return;
+      if (!failed.count) return;
+      if (message.inventoryReportId) await syncInventoryDailyReportDelivery(tx, message.inventoryReportId);
+      await syncInventoryNotificationDelivery(tx, messageId, "FAILED", code);
+      if (!message.campaignId || !message.contactId) return;
       const recipient = await tx.whatsAppCampaignRecipient.updateMany({
         where: { campaignId: message.campaignId, contactId: message.contactId, status: "SUBMITTED" },
         data: { status: "FAILED", failureCode: code, failureReason: code, failedAt: new Date() },
@@ -124,6 +131,8 @@ export const processMessage = async (messageId: string, attempts = 0) => {
       }],
       skipDuplicates: true,
     });
+    if (message.inventoryReportId) await syncInventoryDailyReportDelivery(tx, message.inventoryReportId);
+    await syncInventoryNotificationDelivery(tx, messageId, "SENT");
     if (!inserted.count) return;
 
     if (message.campaignId && message.campaign) {

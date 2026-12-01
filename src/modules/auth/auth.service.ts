@@ -10,6 +10,7 @@ import {
 import { prisma } from "../../infrastructure/database/prisma";
 import { getEffectivePermissions } from "../rbac/rbac.service";
 import { currentSubscription, ensureDefaultVendorSubscription } from "../subscription/subscription.service";
+import { normalizePhone } from "../whatsapp/utils/phone";
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
 
@@ -101,18 +102,49 @@ export const registerUser = async (data: any) => {
     });
 };
 
-export const loginUser = async (email: string, passwordString: string) => {
-    const user = await prisma.user.findUnique({
-        where: { email },
-        include: { roles: { where: { role: { isActive: true } }, include: { role: true } } },
-    });
+export const loginUser = async (identifier: string, passwordString: string) => {
+    const normalizedIdentifier = identifier.trim();
+    const userCandidates = normalizedIdentifier.includes("@")
+        ? await prisma.user.findMany({
+            where: { email: { equals: normalizedIdentifier.toLowerCase(), mode: "insensitive" } },
+            include: { roles: { where: { role: { isActive: true } }, include: { role: true } } },
+        })
+        : await (async () => {
+            let normalizedPhone: string;
+            try {
+                normalizedPhone = normalizePhone(normalizedIdentifier, "+91");
+            } catch {
+                return [];
+            }
+            const phoneTail = normalizedPhone.slice(-10);
+            const matches = await prisma.user.findMany({
+                where: {
+                    OR: [
+                        { phone: normalizedPhone },
+                        { phone: { contains: phoneTail } },
+                    ],
+                },
+                include: { roles: { where: { role: { isActive: true } }, include: { role: true } } },
+            });
+            return matches.filter((candidate) => {
+                try {
+                    return normalizePhone(candidate.phone, candidate.countryCode) === normalizedPhone;
+                } catch {
+                    return false;
+                }
+            });
+        })();
+    if (userCandidates.length !== 1) {
+        throw { status: 401, message: "Invalid credentials", messageKey: "errors.invalid_credentials" };
+    }
+    const user = userCandidates[0];
     if (!user) {
-        throw { status: 400, message: "Invalid credentials", messageKey: "errors.invalid_credentials" };
+        throw { status: 401, message: "Invalid credentials", messageKey: "errors.invalid_credentials" };
     }
 
     const isMatch = await bcrypt.compare(passwordString, user.password);
     if (!isMatch) {
-        throw { status: 400, message: "Invalid credentials", messageKey: "errors.invalid_credentials" };
+        throw { status: 401, message: "Invalid credentials", messageKey: "errors.invalid_credentials" };
     }
 
     // Do not issue a usable token for a disabled account.  Besides being safer,

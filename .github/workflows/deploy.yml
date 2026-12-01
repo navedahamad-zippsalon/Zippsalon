@@ -40,6 +40,7 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             cd /opt/zippsalon-backend
-            npm ci --production
+            npm ci
             npx prisma migrate deploy
-            pm2 restart zippsalon-backend || pm2 start dist/src/index.js --name "zippsalon-backend"
+            pm2 restart zippsalon-backend || pm2 start dist/server.js --name "zippsalon-backend"
+            pm2 restart zippsalon-whatsapp-worker || pm2 start dist/modules/whatsapp/workers/worker.js --name "zippsalon-whatsapp-worker"

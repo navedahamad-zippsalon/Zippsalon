@@ -32,8 +32,12 @@ export const registerSchema = z.object({
 });
 
 export const loginSchema = z.object({
-    email: z.string().email("Invalid email format"),
+    identifier: z.string().trim().min(1, "Email or mobile number is required").max(254).optional(),
+    email: z.string().trim().email("Invalid email format").optional(),
     password: z.string().min(1, "Password is required"),
+}).refine((value) => Boolean(value.identifier || value.email), {
+    message: "Email or mobile number is required",
+    path: ["identifier"],
 });
 
 export const forgotPasswordSchema = z.object({

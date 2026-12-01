@@ -2,6 +2,7 @@ import { NextFunction, Request, Response, Router } from "express";
 import redis, { redisReady } from "../../infrastructure/redis/redis";
 import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
+import { checkModuleAccess } from "../subscription/module-access.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { uuidParam } from "../../validators/common";
 import { directBookingOwnerController, directBookingPublicController } from "./direct-booking.controller";
@@ -63,7 +64,7 @@ directBookingPublicRouter.post("/create", validate({ body: directBookingCreateSc
 directBookingPublicRouter.post("/verify-payment", validate({ body: directBookingVerifyPaymentSchema }), directBookingPublicController.verifyPayment);
 
 export const directBookingOwnerRouter = Router();
-directBookingOwnerRouter.use(authenticate);
+directBookingOwnerRouter.use(authenticate, checkModuleAccess("booking_management"));
 directBookingOwnerRouter.get("/admin/stats", authorizeRoles("VENDOR", "ADMIN", "SUPER_ADMIN"), requirePermissionOrRoles("bookings.view", "ADMIN", "SUPER_ADMIN", "VENDOR"), directBookingOwnerController.stats);
 directBookingOwnerRouter.get("/:salonId", authorizeRoles("VENDOR", "ADMIN", "SUPER_ADMIN"), requirePermissionOrRoles("bookings.view", "ADMIN", "SUPER_ADMIN", "VENDOR"), validate({ params: uuidParam("salonId") }), directBookingOwnerController.get);
 directBookingOwnerRouter.put("/:salonId", authorizeRoles("VENDOR", "ADMIN", "SUPER_ADMIN"), requirePermissionOrRoles("bookings.create", "ADMIN", "SUPER_ADMIN", "VENDOR"), validate({ params: uuidParam("salonId"), body: directBookingLinkSchema }), directBookingOwnerController.upsert);

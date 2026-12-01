@@ -24,7 +24,7 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
 export const login = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const data = loginSchema.parse(req.body);
-        const result = await loginUser(data.email, data.password);
+        const result = await loginUser(data.identifier ?? data.email!, data.password);
         try {
             await createLoginSession(result.user.userId, result.trackingSessionId, req);
         } catch (trackingError) {

@@ -5,6 +5,7 @@ import { requirePermission } from "../../common/middleware/permission.middleware
 import { validate } from "../../common/middleware/validate.middleware";
 import * as controller from "./razorpay.controller";
 import { razorpayConfigSchema } from "./razorpay.validation";
+import { checkModuleAccess } from "../subscription/module-access.middleware";
 
 const router = Router();
 router.use(authenticate);
@@ -16,6 +17,7 @@ router.post("/razorpay/test", requirePermission("payment-gateway.manage"), contr
 export const vendorRazorpayRouter = Router();
 vendorRazorpayRouter.use(authenticate);
 vendorRazorpayRouter.use(authorizeRoles(APP_CONSTANTS.ROLES.VENDOR));
+vendorRazorpayRouter.use(checkModuleAccess("payment_wallet"));
 vendorRazorpayRouter.get("/me/payment-gateway/razorpay", requirePermission("payment-gateway.view"), controller.getVendorConfig);
 vendorRazorpayRouter.put("/me/payment-gateway/razorpay", requirePermission("payment-gateway.manage"), validate({ body: razorpayConfigSchema }), controller.updateVendorConfig);
 vendorRazorpayRouter.post("/me/payment-gateway/razorpay/test", requirePermission("payment-gateway.manage"), controller.testVendorConfig);

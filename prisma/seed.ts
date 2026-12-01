@@ -198,6 +198,15 @@ async function main() {
         { action: "bookings.create", description: "Create Bookings" },
         { action: "bookings.edit", description: "Edit Bookings" },
         { action: "bookings.delete", description: "Delete Bookings" },
+        { action: "billing.view", description: "View Billing" },
+        { action: "billing.invoice.create", description: "Create invoices" },
+        { action: "billing.invoice.edit", description: "Edit draft invoices" },
+        { action: "billing.invoice.delete", description: "Delete invoices" },
+        { action: "billing.invoice.download", description: "Download invoices" },
+        { action: "billing.invoice.print", description: "Print invoices" },
+        { action: "billing.payment.collect", description: "Collect invoice payments" },
+        { action: "billing.payment.refund", description: "Refund invoice payments" },
+        { action: "billing.reports.view", description: "View billing reports" },
         { action: "booking-finance.view", description: "View booking financial transactions and settlements" },
         { action: "payment-wallet.overview.view", description: "View payment and wallet overview" },
         { action: "payment-wallet.payments.view", description: "View booking payments" },
@@ -400,6 +409,11 @@ async function main() {
         { label: 'Categories', path: '/categories', icon: 'Tags', order: 7, permissions: ["categories.view"] },
         { label: 'Customers', path: '/customers', icon: 'UserGroup', order: 8, permissions: ["customers.view"] },
         { label: 'Bookings', path: '/bookings', icon: 'Calendar', order: 9, permissions: ["bookings.view"] },
+        { label: 'Billing', path: '/billing', icon: 'Receipt', order: 10, permissions: [
+            "billing.view", "billing.invoice.create", "billing.invoice.edit", "billing.invoice.delete",
+            "billing.invoice.download", "billing.invoice.print", "billing.payment.collect",
+            "billing.payment.refund", "billing.reports.view",
+        ] },
         { label: 'Leads', path: '/leads', icon: 'UserPlus', order: 10, permissions: ["leads.view"] },
         { label: 'Access Control', path: '/access-control', icon: 'Shield', order: 11, permissions: ["access-control.view"] },
         { label: 'Settings', path: '/settings', icon: 'Settings', order: 12, permissions: ["settings.view"] },
@@ -427,6 +441,40 @@ async function main() {
                     where: { menuId_permissionId: { menuId: newMenu.id, permissionId: permission.id } },
                     update: {},
                     create: { menuId: newMenu.id, permissionId: permission.id },
+                });
+            }
+        }
+    }
+
+    const billingMenu = await prisma.menu.findFirst({
+        where: { path: '/billing', parentId: null },
+        select: { id: true },
+    });
+    if (billingMenu) {
+        const plans = await prisma.subscriptionPlan.findMany({ select: { id: true } });
+        const billingPermissions = await prisma.permission.findMany({
+            where: { action: { startsWith: 'billing.' } },
+            select: { id: true },
+        });
+        for (const plan of plans) {
+            for (const permission of billingPermissions) {
+                await prisma.subscriptionPlanPermission.upsert({
+                    where: {
+                        planId_permissionId_userType: {
+                            planId: plan.id,
+                            permissionId: permission.id,
+                            userType: 'VENDOR',
+                        },
+                    },
+                    update: {},
+                    create: { planId: plan.id, permissionId: permission.id, userType: 'VENDOR' },
+                });
+            }
+            for (const userType of ['VENDOR', 'STAFF'] as const) {
+                await prisma.subscriptionPlanMenu.upsert({
+                    where: { planId_menuId_userType: { planId: plan.id, menuId: billingMenu.id, userType } },
+                    update: {},
+                    create: { planId: plan.id, menuId: billingMenu.id, userType, enabled: true },
                 });
             }
         }

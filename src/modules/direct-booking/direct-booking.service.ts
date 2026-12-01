@@ -1,10 +1,10 @@
 import crypto from "crypto";
-import { BookingMedium, BookingStatus, PaymentMethod, PaymentStatus, Prisma } from "@prisma/client";
+import { BillingPaymentMode, BookingMedium, BookingStatus, PaymentMethod, PaymentStatus, Prisma } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { acquireLock, releaseLock } from "../../infrastructure/redis/cache";
 import { createClient as createRazorpayClient } from "../payment-gateway/razorpay.service";
 import { gstService } from "../gst/gst.service";
-import { hasFeature } from "../subscription/subscription.service";
+import { hasFeature, subscriptionMenuIds } from "../subscription/subscription.service";
 import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 import { publicConfiguration } from "../payment-gateway/razorpay.service";
 import { decrypt } from "../whatsapp/utils/encryption";
@@ -54,24 +54,33 @@ async function resolvePublicLink(slug: string) {
   if (link.branchId && (!link.branch || link.branch.parentId !== link.salonId || !link.branch.isActive)) {
     fail(404, "BOOKING_BRANCH_INACTIVE", "The linked branch is inactive or unavailable.");
   }
-  if (!await hasFeature(link.salon.ownerId, "booking_management")) {
-    fail(403, "DIRECT_BOOKING_NOT_ENTITLED", "Direct booking is not available on the current subscription.");
+  const [bookingFeatureEnabled, enabledMenuIds] = await Promise.all([
+    hasFeature(link.salon.ownerId, "booking_management"),
+    subscriptionMenuIds(link.salon.ownerId, "VENDOR"),
+  ]);
+  if (!bookingFeatureEnabled) {
+    throw { status: 403, code: "MODULE_DISABLED", message: "This module is not enabled for your salon.", module: "booking_management" };
+  }
+  if (Array.isArray(enabledMenuIds)) {
+    const bookingMenu = await prisma.menu.findFirst({
+      where: { path: "/bookings", parentId: null },
+      select: { id: true },
+    });
+    if (bookingMenu && !enabledMenuIds.includes(bookingMenu.id)) {
+      throw { status: 403, code: "MODULE_DISABLED", message: "This module is not enabled for your salon.", module: "booking_management" };
+    }
   }
   return link;
 }
 
 async function resolvePublicLocation(link: any, branchId?: string) {
   const branchEnabled = await isBranchModuleEnabledForSalon(link.salonId);
-  if (link.branchId) {
+  if (link.branchId && branchEnabled) {
     if (branchId && branchId !== link.branchId) fail(400, "INVALID_BOOKING_BRANCH", "This booking link is restricted to another branch.");
     return { branchId: link.branchId, salonIds: [link.branchId] };
   }
   if (!branchEnabled) {
     const branches = await prisma.salon.findMany({ where: { parentId: link.salonId, isActive: true }, select: { id: true } });
-    if (branchId) {
-      if (!branches.some((branch) => branch.id === branchId)) fail(400, "INVALID_BOOKING_BRANCH", "The selected branch does not belong to this salon.");
-      return { branchId, salonIds: [branchId] };
-    }
     return { branchId: null, salonIds: [link.salonId, ...branches.map((branch) => branch.id)] };
   }
   if (branchId) {
@@ -142,11 +151,13 @@ async function notifyDirectBooking(link: any, booking: any, customerMobile: stri
 export const directBookingService = {
   async getOwnerLink(actor: Actor, salonId: string) {
     await assertVendorSalon(actor, salonId);
-    const links = await prisma.salonBookingLink.findMany({
+    const branchModuleEnabled = await isBranchModuleEnabledForSalon(salonId);
+    const savedLinks = await prisma.salonBookingLink.findMany({
       where: { salonId },
       include: { branch: { select: { id: true, name: true } } },
       orderBy: { createdAt: "desc" },
     });
+    const links = branchModuleEnabled ? savedLinks : savedLinks.filter((item) => item.branchId === null);
     return {
       links,
       link: links.find((item) => item.branchId === null) ?? links[0] ?? null,
@@ -160,15 +171,17 @@ export const directBookingService = {
 
   async upsertOwnerLink(actor: Actor, salonId: string, payload: any) {
     const salon = await assertVendorSalon(actor, salonId);
-    if (payload.branchId) {
-      const branch = await prisma.salon.findUnique({ where: { id: payload.branchId }, select: { id: true, parentId: true, isActive: true } });
+    const branchModuleEnabled = await isBranchModuleEnabledForSalon(salonId);
+    const branchId = branchModuleEnabled ? payload.branchId ?? null : null;
+    if (branchId) {
+      const branch = await prisma.salon.findUnique({ where: { id: branchId }, select: { id: true, parentId: true, isActive: true } });
       if (!branch || branch.parentId !== salonId || !branch.isActive) fail(400, "INVALID_BOOKING_BRANCH", "The selected branch does not belong to this salon.");
     }
-    const existing = await prisma.salonBookingLink.findFirst({ where: { salonId, branchId: payload.branchId ?? null } });
+    const existing = await prisma.salonBookingLink.findFirst({ where: { salonId, branchId } });
     const data = {
       isActive: payload.isActive ?? true,
       whatsappMessage: payload.whatsappMessage === undefined ? existing?.whatsappMessage ?? null : payload.whatsappMessage,
-      branchId: payload.branchId ?? null,
+      branchId,
     };
     const link = existing
       ? await prisma.salonBookingLink.update({ where: { id: existing.id }, data })
@@ -235,8 +248,8 @@ export const directBookingService = {
 
   async getPublicBooking(slug: string) {
     const link = await resolvePublicLink(slug);
-    const selected = link.branch ?? link.salon;
     const branchModuleEnabled = await isBranchModuleEnabledForSalon(link.salonId);
+    const selected = branchModuleEnabled ? link.branch ?? link.salon : link.salon;
     const branches = branchModuleEnabled ? link.salon.branches : [];
     const razorpay = await publicConfiguration("VENDOR", link.salon.ownerId);
     const availablePaymentOptions: Array<"pay_later" | "pay_online"> = ["pay_later"];
@@ -251,7 +264,7 @@ export const directBookingService = {
       },
       branches: branches.map((branch: any) => ({ id: branch.id, name: branch.name, address: branch.address, timings: branch.timings })),
       availablePaymentOptions,
-      bookingLink: { slug: link.slug, isActive: link.isActive, branchId: link.branchId },
+      bookingLink: { slug: link.slug, isActive: link.isActive, branchId: branchModuleEnabled ? link.branchId : null },
     };
   },
 
@@ -378,7 +391,7 @@ export const directBookingService = {
     const duration = services.reduce((sum, service) => sum + service.baseDuration, 0);
     const endTime = new Date(bookingDateTime.getTime() + duration * 60000);
 
-    const lockKey = `lock:direct-booking:${staff.id}:${bookingDateTime.toISOString()}`;
+    const lockKey = `lock:booking:staff:${staff.id}:date:${bookingDateTime.toISOString().slice(0, 10)}`;
     const locked = await acquireLock(lockKey, 15000);
     if (!locked) fail(409, "BOOKING_SLOT_LOCKED", "This slot is currently being booked. Please try again.");
     const mobile = normalizeMobile(payload.customer.mobile);
@@ -468,7 +481,7 @@ export const directBookingService = {
 
         if (payload.paymentMethod === "pay_later") {
           await tx.payment.create({
-            data: { bookingId: booking.id, amount: gstCalculation.finalAmount, method: PaymentMethod.CASH, status: PaymentStatus.PENDING },
+            data: { bookingId: booking.id, amount: gstCalculation.finalAmount, method: PaymentMethod.CASH, paymentMode: BillingPaymentMode.MANUAL, status: PaymentStatus.PENDING },
           });
           return { booking, payment: { method: "pay_later", status: "PENDING" }, checkout: null };
         }
@@ -481,7 +494,7 @@ export const directBookingService = {
           notes: { bookingId: booking.id, salonId: link.salonId, bookingSource: source },
         });
         await tx.payment.create({
-          data: { bookingId: booking.id, amount: gstCalculation.finalAmount, method: PaymentMethod.RAZORPAY, status: PaymentStatus.PENDING, transactionId: order.id },
+          data: { bookingId: booking.id, amount: gstCalculation.finalAmount, method: PaymentMethod.RAZORPAY, paymentMode: BillingPaymentMode.ONLINE, status: PaymentStatus.PENDING, transactionId: order.id },
         });
         return {
           booking,

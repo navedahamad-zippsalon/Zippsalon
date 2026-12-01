@@ -163,6 +163,13 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
       vendorActor,
     );
     bookingIds.push(vendorBooking.id);
+    const anyStaffBooking = await bookingService.createBooking(
+      salonA.id,
+      payload({ staffId: "ANY_AVAILABLE", bookingDate: new Date(Date.now() + 2 * 86_400_000).toISOString() }),
+      vendorActor,
+    );
+    bookingIds.push(anyStaffBooking.id);
+    assert.equal(anyStaffBooking.staffId, staffA.id);
     await prisma.payment.create({
       data: { bookingId: vendorBooking.id, amount: 25, method: "CASH", status: "PENDING" },
     });
@@ -207,6 +214,19 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     const appBookingDetail = await bookingService.getBookingById(appBooking.id);
     assert.equal(appBookingDetail.medium, "APP");
     assert.equal(appBookingDetail.bookingSource, "APP");
+    const staffAssignment = await prisma.salonStaff.findUnique({ where: { id: staffA.id }, select: { isActive: true } });
+    await prisma.salonStaff.update({ where: { id: staffA.id }, data: { isActive: false } });
+    try {
+      const unassignedBooking = await bookingService.createBooking(
+        salonA.id,
+        payload({ staffId: undefined, bookingDate: new Date(Date.now() + 3 * 86_400_000).toISOString() }),
+        vendorActor,
+      );
+      bookingIds.push(unassignedBooking.id);
+      assert.equal(unassignedBooking.staffId, null);
+    } finally {
+      await prisma.salonStaff.update({ where: { id: staffA.id }, data: { isActive: staffAssignment.isActive } });
+    }
     const updatedAppBooking = await bookingService.updateBooking(appBooking.id, { notes: "edited", medium: "ONLINE" });
     assert.equal(updatedAppBooking.medium, "APP");
     assert.equal(updatedAppBooking.bookingSource, "APP");

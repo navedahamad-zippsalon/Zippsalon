@@ -3,6 +3,7 @@ import { authenticate, authorizeRoles } from "../../common/middleware/auth.middl
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 import * as c from "./whatsapp.controller";
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
+import { checkModuleAccess } from "../subscription/module-access.middleware";
 
 /**
  * @swagger
@@ -53,6 +54,7 @@ const router = Router();
 router.get("/webhook", c.webhookVerify);
 router.post("/webhook", c.webhook);
 router.use(authenticate);
+router.use(checkModuleAccess("whatsapp"));
 router.use(requirePermissionOrRoles("whatsapp.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR));
 router.get("/status", c.configurationStatus); router.get("/readiness", c.vendorReadiness);
 router.get("/connections", c.listConnections); router.post("/connections", requirePermissionOrRoles("whatsapp.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), c.saveConnection); router.get("/connections/:id", c.getConnection); router.put("/connections/:id", requirePermissionOrRoles("whatsapp.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), c.saveConnection); router.delete("/connections/:id", requirePermissionOrRoles("whatsapp.delete", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), c.deleteConnection); router.post("/connections/:id/test", requirePermissionOrRoles("whatsapp.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), c.testConnection);

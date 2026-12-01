@@ -80,15 +80,21 @@ router.post("/register", validate({ body: registerSchema }), register);
  *         application/json:
  *           schema:
  *             type: object
+ *             required: [password]
  *             properties:
+ *               identifier:
+ *                 type: string
+ *                 description: Email address or mobile number, with or without its country code.
+ *                 example: "9876543210"
  *               email:
  *                 type: string
+ *                 description: Legacy email field. Use identifier for email or mobile login.
  *               password:
  *                 type: string
  *     responses:
  *       200:
  *         description: Successful login
- *       400:
+ *       401:
  *         description: Invalid credentials
  */
 router.post("/login", validate({ body: loginSchema }), login);

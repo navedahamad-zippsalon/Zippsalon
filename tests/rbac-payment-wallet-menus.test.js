@@ -16,6 +16,17 @@ const actions = [
   "booking-finance.approve",
   "booking-finance.settle",
 ];
+const billingActions = [
+  "billing.view",
+  "billing.invoice.create",
+  "billing.invoice.edit",
+  "billing.invoice.delete",
+  "billing.invoice.download",
+  "billing.invoice.print",
+  "billing.payment.collect",
+  "billing.payment.refund",
+  "billing.reports.view",
+];
 
 const makeMenu = (id, label, permissionActions, parentIdValue = null) => ({
   id,
@@ -87,6 +98,75 @@ test("Payment & Wallet menus require both role and subscription permission", () 
     menuIds,
   );
   assert.deepEqual(featureDisabled, []);
+});
+
+test("Billing sidebar menu exposes all permitted invoice, payment, and report features", () => {
+  const menu = [{
+    ...makeMenu("billing-parent", "Billing", billingActions),
+    path: "/billing",
+    children: [],
+  }];
+  const enabled = filterMenuTree(
+    menu,
+    ["VENDOR"],
+    billingActions,
+    false,
+    billingActions,
+    ["billing-parent"],
+  );
+  assert.equal(enabled.length, 1);
+  assert.equal(enabled[0].path, "/billing");
+  assert.deepEqual(enabled[0].menuPermissions.map(({ permission }) => permission.action), billingActions);
+
+  const staffViewOnly = filterMenuTree(
+    menu,
+    ["STAFF"],
+    ["billing.view"],
+    false,
+    billingActions,
+    ["billing-parent"],
+  );
+  assert.equal(staffViewOnly.length, 1);
+  assert.deepEqual(staffViewOnly[0].menuPermissions.map(({ permission }) => permission.action), ["billing.view"]);
+
+  const subscriptionDisabled = filterMenuTree(
+    menu,
+    ["VENDOR"],
+    billingActions,
+    false,
+    [],
+    ["billing-parent"],
+  );
+  assert.deepEqual(subscriptionDisabled, []);
+
+  const roleDisabled = filterMenuTree(
+    menu,
+    ["VENDOR"],
+    [],
+    false,
+    billingActions,
+    ["billing-parent"],
+  );
+  assert.deepEqual(roleDisabled, []);
+});
+
+test("a disabled parent module stays hidden when a child menu is still entitled", () => {
+  const tree = [{
+    ...makeMenu("billing-parent", "Billing", ["billing.view"]),
+    path: "/billing",
+    children: [
+      makeMenu("billing-invoices", "Invoices", ["billing.view"], "billing-parent"),
+    ],
+  }];
+  const visible = filterMenuTree(
+    tree,
+    ["VENDOR"],
+    ["billing.view"],
+    false,
+    ["billing.view"],
+    ["billing-invoices"],
+  );
+  assert.deepEqual(visible, []);
 });
 
 test("Payment & Wallet hides children without role permissions and removes empty parents", () => {

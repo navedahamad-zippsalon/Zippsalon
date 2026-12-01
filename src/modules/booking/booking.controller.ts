@@ -1,9 +1,26 @@
 import { Response } from 'express';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { bookingService } from './booking.service';
-import { bookingFilterOptionsQuerySchema } from '../../validators/bookings';
+import logger from '../../infrastructure/logger/logger';
+import {
+  bookingFilterOptionsQuerySchema,
+  bookingInventoryConsumptionAdjustmentSchema,
+  bookingInventoryConsumptionCreateSchema,
+  bookingInventoryConsumptionUpdateSchema,
+  bookingInventoryProductQuerySchema,
+} from '../../validators/bookings';
 import { serviceLookupQuerySchema, serviceLookupTypeSchema } from '../../validators/services';
 import { isVendorUser } from '../../common/utils/role.util';
+import {
+  adjustBookingInventoryConsumption,
+  deleteBookingInventoryConsumptionItem,
+  estimateBookingInventory,
+  getBookingInventoryConsumption,
+  listBookingInventoryProducts,
+  previewBookingInventoryConsumption,
+  replaceDraftBookingInventoryConsumption,
+  updateBookingInventoryConsumptionItem,
+} from '../inventory/service-consumption.service';
 
 export const bookingController = {
   async getBookingLookups(req: AuthRequest, res: Response) {
@@ -95,14 +112,114 @@ export const bookingController = {
       res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
     }
   },
-
-  async createBooking(req: AuthRequest, res: Response) {
+  async inventoryConsumptionPreview(req: AuthRequest, res: Response) {
     try {
-      const salonId = req.params.salonId as string;
-      const result = await bookingService.createBooking(salonId, req.body, req.user);
-      res.status(201).json({ success: true, data: result });
+      const data = await previewBookingInventoryConsumption(req.params.id as string, req.user!);
+      res.json({ success: true, data });
     } catch (error: any) {
       res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+  async inventoryEstimate(req: AuthRequest, res: Response) {
+    try {
+      const data = await estimateBookingInventory(req.params.id as string, req.user!);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      console.error("booking_inventory_estimate_request_failed", {
+        bookingId: req.params.id,
+        error: error instanceof Error ? error.message : error,
+      });
+      res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+  async inventoryConsumption(req: AuthRequest, res: Response) {
+    try {
+      const data = await getBookingInventoryConsumption(req.params.id as string, req.user!);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+  async inventoryConsumptionProducts(req: AuthRequest, res: Response) {
+    try {
+      const { categoryId } = bookingInventoryProductQuerySchema.parse(req.query);
+      const data = await listBookingInventoryProducts(req.params.id as string, req.user!, categoryId);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error.status || (error.name === 'ZodError' ? 400 : 500)).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+  async saveInventoryConsumption(req: AuthRequest, res: Response) {
+    try {
+      const { items } = bookingInventoryConsumptionCreateSchema.parse(req.body);
+      const data = await replaceDraftBookingInventoryConsumption(req.params.id as string, req.user!, items);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error.status || (error.name === 'ZodError' ? 400 : 500)).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+  async updateInventoryConsumptionItem(req: AuthRequest, res: Response) {
+    try {
+      const { quantity, adjustmentReason } = bookingInventoryConsumptionUpdateSchema.parse(req.body);
+      const data = await updateBookingInventoryConsumptionItem(
+        req.params.id as string,
+        req.params.consumptionId as string,
+        req.user!,
+        quantity,
+        adjustmentReason,
+      );
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error.status || (error.name === 'ZodError' ? 400 : 500)).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+  async deleteInventoryConsumptionItem(req: AuthRequest, res: Response) {
+    try {
+      const data = await deleteBookingInventoryConsumptionItem(
+        req.params.id as string,
+        req.params.consumptionId as string,
+        req.user!,
+      );
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+  async adjustInventoryConsumption(req: AuthRequest, res: Response) {
+    try {
+      const { items } = bookingInventoryConsumptionAdjustmentSchema.parse(req.body);
+      const data = await adjustBookingInventoryConsumption(req.params.id as string, req.user!, items);
+      res.json({ success: true, data });
+    } catch (error: any) {
+      res.status(error.status || (error.name === 'ZodError' ? 400 : 500)).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+
+  async createBooking(req: AuthRequest, res: Response) {
+    const requestId = req.header('X-Request-ID') ?? String(res.getHeader('X-Request-ID') ?? '');
+    try {
+      const salonId = req.params.salonId as string;
+      const result = await bookingService.createBooking(salonId, req.body, req.user, undefined, requestId || undefined);
+      res.status(201).json({ success: true, data: result });
+    } catch (error: any) {
+      const status = error?.status
+        ?? (error?.code === 'P2002' || error?.code === 'P2034' ? 409
+          : error?.code === 'P2025' ? 404
+            : error?.code === 'P2003' ? 400 : 500);
+      logger.error('booking_creation_failed', {
+        requestId: requestId || undefined,
+        salonId: req.params.salonId,
+        userId: req.user?.userId,
+        location: 'booking.service.createBooking',
+        errorName: error?.name,
+        errorCode: error?.code,
+      });
+      res.status(status).json({
+        success: false,
+        code: status >= 500 ? 'BOOKING_CREATE_FAILED' : error?.code,
+        message: status >= 500 ? 'Unable to save booking right now.' : error?.message ?? 'Invalid booking information.',
+        ...(requestId ? { requestId } : {}),
+      });
     }
   },
 
@@ -110,6 +227,21 @@ export const bookingController = {
     try {
       const id = req.params.id as string;
       const result = await bookingService.updateBooking(id, req.body, req.user);
+      res.json({ success: true, data: result });
+    } catch (error: any) {
+      res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
+    }
+  },
+
+  async updateBookingServiceStatus(req: AuthRequest, res: Response) {
+    try {
+      const { id, bookingServiceId } = req.params;
+      const result = await bookingService.updateBookingServiceStatus(
+        id as string,
+        bookingServiceId as string,
+        req.body.status,
+        req.user,
+      );
       res.json({ success: true, data: result });
     } catch (error: any) {
       res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });

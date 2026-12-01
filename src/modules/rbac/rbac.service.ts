@@ -138,10 +138,11 @@ export const filterMenuTree = (
         .map((menu) => ({
             menu,
             parentAllowed: canSee(menu) && (isAdmin || !menu.children.some(isTrackingMenu)),
+            parentEntitled: !hasExplicitMenuGate || subscriptionMenuIds!.includes(menu.id),
             children: menu.children.filter(canSee).map(visibleMenu),
         }))
-        .filter(({ menu, parentAllowed, children }) =>
-            isPaymentWalletParent(menu) ? children.length > 0 : parentAllowed || children.length > 0)
+        .filter(({ menu, parentAllowed, parentEntitled, children }) =>
+            parentEntitled && (isPaymentWalletParent(menu) ? children.length > 0 : parentAllowed || children.length > 0))
         .map(({ menu, children }) => ({ ...visibleMenu(menu), children }));
 };
 
@@ -272,7 +273,7 @@ export const getUserPermissions = async (userId: string, salonId?: string, userT
         .join(",");
     // Resolve RBAC from role/staff-role assignments only.  Subscription feature
     // gates are evaluated separately by requireFeature/permission middleware.
-    const cacheKey = `rbac:perms:v11:${userId}:${roleFingerprint}:${staffRoleFingerprint}:${directPermissionFingerprint}${salonId ? `:${salonId}` : ""}`;
+    const cacheKey = `rbac:perms:v12:${userId}:${roleFingerprint}:${staffRoleFingerprint}:${directPermissionFingerprint}${salonId ? `:${salonId}` : ""}`;
     return cacheGetOrSet(cacheKey, async () => {
         // Determine the permissions based on UserRole or StaffRole
         if (isSuperAdmin) {

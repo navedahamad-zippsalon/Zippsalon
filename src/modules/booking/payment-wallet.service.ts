@@ -129,6 +129,9 @@ const paymentInclude = {
 
 function paymentDto(payment: Prisma.PaymentGetPayload<{ include: typeof paymentInclude }>) {
   const booking = payment.booking;
+  if (!booking) {
+    throw { status: 422, code: "BOOKING_PAYMENT_REQUIRED", message: "This payment is not linked to a booking." };
+  }
   return {
     id: payment.id,
     transactionReference: paymentDisplayReference(payment.id, payment.createdAt, payment.transactionId),

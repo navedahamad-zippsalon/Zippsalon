@@ -51,6 +51,11 @@ router.get("/config/:salonId", validate({ params: uuidParam("salonId") }), gstCo
  *               cgstRate:
  *                 type: number
  *                 description: Central GST rate (0-100)
+ *               gstin:
+ *                 type: string
+ *                 nullable: true
+ *                 maxLength: 15
+ *                 description: Salon GST identification number
  *               sgstRate:
  *                 type: number
  *                 description: State GST rate (0-100)

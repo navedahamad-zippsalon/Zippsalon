@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BookingStatus, PaymentMethod } from "@prisma/client";
+import { BookingStatus, InventoryConsumptionUnit, PaymentMethod } from "@prisma/client";
 
 export const createBookingSchema = z.object({
     vendorId: z.string().uuid().optional(),
@@ -26,7 +26,10 @@ export const createBookingSchema = z.object({
         gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", "Male", "Female", "Other"]).optional(),
         address: z.string().trim().max(500).optional(),
     }).optional(),
-    staffId: z.string().min(1, "Staff ID is required"),
+    staffId: z.preprocess(
+        (value) => value === "ANY_AVAILABLE" || value === "" || value === null ? undefined : value,
+        z.string().uuid().optional(),
+    ),
     bookingDate: z.string().min(1, "Booking date is required"),
     notes: z.string().optional(),
     couponCode: z.string().trim().min(1).optional(),
@@ -51,6 +54,25 @@ export const createBookingSchema = z.object({
     return Boolean(data.customerId || customer?.mobile || customer?.phone);
 }, { message: "A customerId or customer mobile number is required" });
 
+export const customerBookingCreateSchema = z.object({
+    salonId: z.string().uuid(),
+    branchId: z.string().uuid().nullable().optional(),
+    staffId: z.preprocess(
+        (value) => typeof value === "string" && ["ANY_AVAILABLE", "ANY"].includes(value.trim().toUpperCase()) ? undefined : value,
+        z.string().uuid().optional(),
+    ),
+    bookingDate: z.string().min(1).max(64),
+    notes: z.string().max(2000).optional(),
+    couponCode: z.string().trim().min(1).max(100).optional(),
+    items: z.array(z.object({
+        serviceId: z.string().uuid().optional(),
+        comboId: z.string().uuid().optional(),
+        quantity: z.number().int().positive().max(100).optional(),
+    }).strict().refine((item) => Boolean(item.serviceId) !== Boolean(item.comboId), {
+        message: "Choose exactly one service or package for each item",
+    })).min(1).max(50),
+}).passthrough();
+
 export const updateBookingSchema = z.object({
     status: z.nativeEnum(BookingStatus).optional(),
     bookingDate: z.string().optional(),
@@ -70,11 +92,54 @@ export const updateBookingSchema = z.object({
     branchId: z.string().uuid().nullable().optional(),
 }).passthrough();
 
+export const updateBookingStatusSchema = z.object({
+    status: z.nativeEnum(BookingStatus),
+});
+
+export const updateBookingServiceStatusSchema = z.object({
+    status: z.enum(["PENDING", "COMPLETED", "CANCELLED"]),
+});
+export const bookingServiceStatusParamsSchema = z.object({
+    id: z.string().uuid(),
+    bookingServiceId: z.string().uuid(),
+});
+
 export const addPaymentSchema = z.object({
     amount: z.number().positive("Payment amount must be greater than zero").or(z.string()),
     method: z.nativeEnum(PaymentMethod),
     transactionId: z.string().optional(),
 }).passthrough();
+
+export const bookingInventoryConsumptionAdjustmentSchema = z.object({
+    items: z.array(z.object({
+        id: z.string().uuid(),
+        quantity: z.number().finite().min(0).max(99_999_999.999999)
+            .or(z.string().regex(/^\d+(\.\d{1,6})?$/)),
+        adjustmentReason: z.string().trim().max(500).optional(),
+    })).min(1).max(1000),
+});
+export const bookingInventoryConsumptionCreateSchema = z.object({
+    items: z.array(z.object({
+        stockId: z.string().uuid(),
+        serviceId: z.string().uuid(),
+        quantity: z.number().finite().positive().max(99_999_999.999999)
+            .or(z.string().regex(/^\d+(\.\d{1,6})?$/)),
+        unit: z.nativeEnum(InventoryConsumptionUnit),
+        adjustmentReason: z.string().trim().max(500).optional(),
+    })).max(1000),
+});
+export const bookingInventoryConsumptionUpdateSchema = z.object({
+    quantity: z.number().finite().positive().max(99_999_999.999999)
+        .or(z.string().regex(/^\d+(\.\d{1,6})?$/)),
+    adjustmentReason: z.string().trim().max(500).optional(),
+});
+export const bookingInventoryProductQuerySchema = z.object({
+    categoryId: z.string().uuid().optional(),
+});
+export const bookingInventoryConsumptionItemParamsSchema = z.object({
+    id: z.string().uuid(),
+    consumptionId: z.string().uuid(),
+});
 
 const bookingFilterParams = {
     page: z.coerce.number().int().min(1).default(1),

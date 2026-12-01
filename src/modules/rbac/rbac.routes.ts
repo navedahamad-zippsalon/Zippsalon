@@ -33,7 +33,7 @@ router.use(authenticate);
  * /api/v1/rbac/menus:
  *   get:
  *     summary: Get sidebar menus for the authenticated user
- *     description: Returns the existing menu tree filtered by effective role permissions, menu audience, and, for vendors and staff, active subscription entitlements such as payment_wallet. Payment & Wallet is returned only when at least one permitted child is visible. Admin-only and Vendor-only menu entries are restricted to their respective audiences. Menu permission metadata is returned in menuPermissions.
+ *     description: Returns the existing menu tree filtered by effective role permissions, menu audience, and, for vendors and staff, active subscription entitlements such as Billing and payment_wallet. Billing exposes invoice, payment, and report permissions when enabled. Payment & Wallet is returned only when at least one permitted child is visible. Admin-only and Vendor-only menu entries are restricted to their respective audiences. Menu permission metadata is returned in menuPermissions.
  *     tags: [RBAC]
  *     security:
  *       - bearerAuth: []

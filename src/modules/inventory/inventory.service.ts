@@ -1,8 +1,10 @@
-import { Prisma, ListingStatus, ProductStatus } from '@prisma/client';
+import { InventoryConsumptionUnit, InventoryTransactionType, Prisma, ListingStatus, ProductStatus } from '@prisma/client';
 import { prisma } from '../../infrastructure/database/prisma';
-import { createProductSchema, updateProductSchema, categorySchema, brandSchema, stockSchema } from './inventory.validation';
+import { createProductSchema, updateProductSchema, categorySchema, brandSchema, stockSchema, stockPurchaseSchema } from './inventory.validation';
 import { InventoryQuery, InventoryUser, isAdmin } from './inventory.types';
 import { isBranchModuleEnabledForSalon, resolveBranchSelection } from '../salon/branch-access.service';
+import { convertPurchaseQuantityToStockUnits, validateProductUnitConfiguration } from './inventory-units';
+import { evaluateInventoryLowStock } from './inventory-notification.service';
 
 const pageParams = (query: InventoryQuery) => {
   const page = query.page === undefined ? 1 : Number(query.page);
@@ -10,12 +12,12 @@ const pageParams = (query: InventoryQuery) => {
   if (!Number.isInteger(page) || page < 1) throw { status: 400, message: 'Page must be a positive integer.' };
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw { status: 400, message: 'Limit must be an integer between 1 and 100.' };
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  const stringFields = ['search', 'sku', 'barcode', 'vendorId', 'salonId', 'branchId', 'categoryId', 'brandId', 'productId', 'status', 'listingStatus', 'productType', 'stockStatus', 'sortBy', 'sortOrder', 'startDate', 'endDate'];
+  const stringFields = ['search', 'sku', 'barcode', 'vendorId', 'salonId', 'branchId', 'categoryId', 'brandId', 'productId', 'bookingId', 'serviceId', 'type', 'status', 'listingStatus', 'productType', 'stockStatus', 'sortBy', 'sortOrder', 'startDate', 'endDate'];
   for (const [field, value] of Object.entries(query)) {
     if (!stringFields.includes(field) || value === undefined) continue;
     if (typeof value !== 'string') throw { status: 400, message: `${field} must be a single string value.` };
     if (field === 'search' && value.length > 200) throw { status: 400, message: 'Search must be 200 characters or fewer.' };
-    if (!['vendorId', 'salonId', 'branchId', 'categoryId', 'brandId', 'productId'].includes(field) || !value) continue;
+    if (!['vendorId', 'salonId', 'branchId', 'categoryId', 'brandId', 'productId', 'bookingId', 'serviceId'].includes(field) || !value) continue;
     const identifiers = field === 'salonId' ? value.split(',') : [value];
     if (identifiers.some((identifier) => !uuid.test(identifier))) throw { status: 400, message: `${field} must contain valid IDs.` };
   }
@@ -49,6 +51,29 @@ const stockStatus = (value?: string) => {
   const status = aliases[normalized];
   if (!status) throw { status: 400, message: 'stockStatus must be IN_STOCK, LOW_STOCK, or OUT_OF_STOCK.' };
   return status;
+};
+const presentStock = <T extends {
+  quantity: Prisma.Decimal;
+  reservedQuantity: Prisma.Decimal;
+  reorderLevel: Prisma.Decimal;
+  transactions?: Array<{ quantity: Prisma.Decimal }>;
+}>(item: T) => {
+  const quantity = Number(item.quantity);
+  const reservedQuantity = Number(item.reservedQuantity);
+  const reorderLevel = Number(item.reorderLevel);
+  return {
+    ...item,
+    quantity,
+    reservedQuantity,
+    reorderLevel,
+    availableQuantity: quantity - reservedQuantity,
+    stockStatus: quantity - reservedQuantity <= 0
+      ? 'OUT_OF_STOCK'
+      : quantity - reservedQuantity <= reorderLevel ? 'LOW_STOCK' : 'IN_STOCK',
+    ...(item.transactions ? {
+      transactions: item.transactions.map((transaction) => ({ ...transaction, quantity: Number(transaction.quantity) })),
+    } : {}),
+  };
 };
 const orderDirection = (query: InventoryQuery) => {
   const direction = (query.sortOrder || 'desc').toLowerCase();
@@ -352,6 +377,29 @@ async function assertInventorySalonAccess(userId: string, salonId: string, branc
   }
 }
 
+async function normalizeOptionalBranchQuery(query: InventoryQuery) {
+  let salonId = query.salonId;
+  if (!salonId && query.branchId) {
+    const branch = await prisma.salon.findUnique({
+      where: { id: query.branchId },
+      select: { parentId: true },
+    });
+    if (!branch?.parentId) throw { status: 400, message: 'Selected branch is invalid.' };
+    salonId = branch.parentId;
+  }
+  if (!salonId) return;
+  const salon = await prisma.salon.findUnique({
+    where: { id: salonId },
+    select: { id: true, parentId: true },
+  });
+  if (!salon) return;
+  const rootSalonId = salon.parentId ?? salon.id;
+  if (!(await isBranchModuleEnabledForSalon(rootSalonId))) {
+    query.salonId = rootSalonId;
+    query.branchId = undefined;
+  }
+}
+
 async function assertCategoryParentAccess(userId: string, parentId: string, admin: boolean) {
   const parent = await prisma.productCategory.findUnique({
     where: { id: parentId },
@@ -373,6 +421,7 @@ async function assertVendorListing(vendorId: string, id: string) {
 export const inventoryService = {
   async createVendorProduct(vendorId: string, input: unknown) {
     const data = createProductSchema.parse(input);
+    for (const variant of data.variants) validateProductUnitConfiguration(variant);
     const location = await normalizeVendorLocation(vendorId, data.salonId, data.branchId);
     data.salonId = location.salonId;
     data.branchId = location.branchId;
@@ -392,7 +441,7 @@ export const inventoryService = {
           include: { variants: true },
         });
         const listing = await tx.vendorProduct.create({
-          data: { vendorId, productId: product.id, salonId: data.salonId, branchId: data.branchId, vendorPrice: data.vendorPrice, sellingPrice: data.listingSellingPrice, discount: data.discount, listingStatus: data.listingStatus as ListingStatus, isListed: data.listingStatus === 'ACTIVE' },
+          data: { vendorId, productId: product.id, salonId: data.salonId, branchId: data.branchId, supplier: data.supplier, expiryDate: data.expiryDate, vendorPrice: data.vendorPrice, sellingPrice: data.listingSellingPrice, discount: data.discount, listingStatus: data.listingStatus as ListingStatus, isListed: data.listingStatus === 'ACTIVE' },
         });
         const stockRows = product.variants.map((variant, index) => ({
           vendorProductId: listing.id,
@@ -401,15 +450,31 @@ export const inventoryService = {
           branchId: data.branchId || null,
           quantity: data.variants[index]?.stock || 0,
           reorderLevel: data.variants[index]?.reorderLevel || 0,
+          defaultConsumptionQuantity: variant.defaultConsumptionQuantity,
+          defaultConsumptionUnit: variant.defaultConsumptionUnit,
+          automaticConsumptionEnabled: Boolean(variant.defaultConsumptionQuantity && variant.defaultConsumptionUnit),
         }));
         if (stockRows.length) {
           await tx.inventoryStock.createMany({ data: stockRows });
-          const stockWithQuantity = stockRows.filter((stock) => stock.quantity > 0);
+          const createdStocks = await tx.inventoryStock.findMany({ where: { vendorProductId: listing.id }, select: { id: true } });
+          for (const stock of createdStocks) await evaluateInventoryLowStock(tx, stock.id);
+          const stockWithQuantity = stockRows.filter((stock) => Number(stock.quantity) > 0);
           if (stockWithQuantity.length) {
             const stocks = await tx.inventoryStock.findMany({ where: { vendorProductId: listing.id }, select: { id: true, variantId: true } });
             const stockIdByVariant = new Map(stocks.map((stock) => [stock.variantId, stock.id]));
             await tx.inventoryTransaction.createMany({
-              data: stockWithQuantity.map((stock) => ({ stockId: stockIdByVariant.get(stock.variantId)!, type: 'IN', quantity: stock.quantity, note: 'Opening stock' })),
+              data: stockWithQuantity.map((stock) => {
+                const variant = product.variants.find(({ id }) => id === stock.variantId)!;
+                return {
+                  stockId: stockIdByVariant.get(stock.variantId)!,
+                  type: variant.stockUnit ? 'OPENING_STOCK' : 'IN',
+                  quantity: stock.quantity,
+                  unit: variant.stockUnit ?? null,
+                  previousQuantity: 0,
+                  updatedQuantity: stock.quantity,
+                  note: 'Opening stock',
+                };
+              }),
             });
           }
         }
@@ -471,12 +536,57 @@ export const inventoryService = {
       return await prisma.$transaction(async (tx) => {
         const productData: any = { ...data };
         delete productData.variants; delete productData.images; delete productData.slug;
+        delete productData.supplier; delete productData.expiryDate;
         if (Object.keys(productData).length) await tx.product.update({ where: { id: listing.productId }, data: productData });
         if (data.variants) {
           for (const variantInput of data.variants) {
             const variant = variantInput;
-            const existing = variant.id ? await tx.productVariant.findFirst({ where: { productId: listing.productId, id: variant.id } }) : null;
+            let existing = variant.id ? await tx.productVariant.findFirst({ where: { productId: listing.productId, id: variant.id } }) : null;
             if (variant.id && !existing) throw { status: 400, message: 'Selected variant does not belong to this product.' };
+            if (existing) {
+              await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ProductVariant" WHERE "id" = ${existing.id} FOR UPDATE`);
+              existing = await tx.productVariant.findFirst({ where: { productId: listing.productId, id: existing.id } });
+              if (!existing) throw { status: 400, message: 'Selected variant does not belong to this product.' };
+            }
+            const currentVariant = existing;
+            validateProductUnitConfiguration({ ...existing, ...variant });
+            const unitConfigurationChanged = currentVariant && ['unitCategory', 'baseUnit', 'purchaseUnit', 'stockUnit', 'packageSize', 'customUnitName'].some((field) => {
+              const nextValue = variant[field as keyof typeof variant];
+              if (nextValue === undefined) return false;
+              const currentValue = currentVariant[field as keyof typeof currentVariant];
+              if (field === 'packageSize' && nextValue != null && currentValue != null) {
+                return !new Prisma.Decimal(nextValue as Prisma.Decimal.Value).equals(currentValue as Prisma.Decimal);
+              }
+              return nextValue !== currentValue;
+            });
+            if (unitConfigurationChanged) {
+              const stocks = await tx.inventoryStock.findMany({
+                where: { vendorProductId: id, variantId: currentVariant.id },
+                select: { id: true, quantity: true },
+              });
+              if (stocks.some(({ quantity }) => quantity.gt(0))) {
+                throw {
+                  status: 409,
+                  code: 'UNIT_CHANGE_WITH_EXISTING_STOCK',
+                  message: 'Empty or reconcile this variant stock before changing its unit configuration.',
+                };
+              }
+              const stockIds = stocks.map(({ id: stockId }) => stockId);
+              if (stockIds.length) {
+                const [hasTransactions, hasMappings, hasConsumption] = await Promise.all([
+                  tx.inventoryTransaction.findFirst({ where: { stockId: { in: stockIds } }, select: { id: true } }),
+                  tx.serviceInventory.findFirst({ where: { stockId: { in: stockIds } }, select: { id: true } }),
+                  tx.bookingInventoryConsumptionItem.findFirst({ where: { stockId: { in: stockIds } }, select: { id: true } }),
+                ]);
+                if (hasTransactions || hasMappings || hasConsumption) {
+                  throw {
+                    status: 409,
+                    code: 'INVENTORY_UNIT_CONFIGURATION_IN_USE',
+                    message: 'Remove existing inventory mappings and history before changing this variant unit configuration.',
+                  };
+                }
+              }
+            }
             const { id: _id, stock: _stock, reorderLevel: _reorderLevel, ...variantData } = variant;
             const savedVariant = existing
               ? await tx.productVariant.update({ where: { id: existing.id }, data: variantData })
@@ -485,15 +595,25 @@ export const inventoryService = {
               const stocks = await tx.inventoryStock.findMany({ where: { vendorProductId: id, variantId: savedVariant.id } });
               if (stocks.length) {
                 for (const stock of stocks) {
-                  const quantity = variant.stock ?? stock.quantity;
-                  if (stock.reservedQuantity > quantity) throw { status: 400, message: 'Stock quantity cannot be lower than reserved quantity.' };
-                  await tx.inventoryStock.update({
+                  const quantity = variant.stock === undefined ? stock.quantity : new Prisma.Decimal(variant.stock);
+                  if (stock.reservedQuantity.gt(quantity)) throw { status: 400, message: 'Stock quantity cannot be lower than reserved quantity.' };
+                  const updatedStock = await tx.inventoryStock.update({
                     where: { id: stock.id },
                     data: { quantity, ...(variant.reorderLevel !== undefined && { reorderLevel: variant.reorderLevel }) },
                   });
-                  if (quantity !== stock.quantity) await tx.inventoryTransaction.create({
-                    data: { stockId: stock.id, type: 'ADJUSTMENT', quantity: quantity - stock.quantity, note: 'Stock adjusted while updating product variant' },
+                  if (!quantity.equals(stock.quantity)) await tx.inventoryTransaction.create({
+                    data: {
+                      stockId: stock.id,
+                      type: 'MANUAL_ADJUSTMENT',
+                      quantity: quantity.minus(stock.quantity),
+                      unit: savedVariant.stockUnit,
+                      previousQuantity: stock.quantity,
+                      updatedQuantity: updatedStock.quantity,
+                      createdById: vendorId,
+                      note: 'Stock adjusted while updating product variant',
+                    },
                   });
+                  await evaluateInventoryLowStock(tx, stock.id);
                 }
               } else {
                 const quantity = variant.stock ?? 0;
@@ -505,10 +625,23 @@ export const inventoryService = {
                     branchId: listing.branchId,
                     quantity,
                     reorderLevel: variant.reorderLevel ?? 0,
+                    defaultConsumptionQuantity: savedVariant.defaultConsumptionQuantity,
+                    defaultConsumptionUnit: savedVariant.defaultConsumptionUnit,
+                    automaticConsumptionEnabled: Boolean(savedVariant.defaultConsumptionQuantity && savedVariant.defaultConsumptionUnit),
                   },
                 });
+                await evaluateInventoryLowStock(tx, stock.id);
                 if (quantity > 0) await tx.inventoryTransaction.create({
-                  data: { stockId: stock.id, type: 'IN', quantity, note: 'Opening stock' },
+                  data: {
+                    stockId: stock.id,
+                    type: savedVariant.stockUnit ? 'OPENING_STOCK' : 'IN',
+                    quantity,
+                    unit: savedVariant.stockUnit,
+                    previousQuantity: 0,
+                    updatedQuantity: quantity,
+                    createdById: vendorId,
+                    note: 'Opening stock',
+                  },
                 });
               }
             }
@@ -518,6 +651,7 @@ export const inventoryService = {
         const raw = input as any;
         const listingData: any = {};
         for (const field of ['vendorPrice', 'sellingPrice', 'discount']) if (raw[field] !== undefined) listingData[field] = Number(raw[field]);
+        for (const field of ['supplier', 'expiryDate']) if (raw[field] !== undefined) listingData[field] = raw[field];
         if (listing.listingStatus === ListingStatus.REJECTED) { listingData.listingStatus = ListingStatus.PENDING; listingData.isListed = false; }
         if (Object.keys(listingData).length) await tx.vendorProduct.update({ where: { id }, data: listingData });
         return tx.vendorProduct.findUnique({ where: { id }, include: { product: { include: productInclude }, stocks: true } });
@@ -751,11 +885,12 @@ export const inventoryService = {
       prisma.inventoryStock.findMany({ where, include: { variant: { include: { product: { include: { category: true } } } }, vendorProduct: { include: { vendor: { select: { id: true, firstName: true, lastName: true } }, salon: true, branch: true } }, transactions: { orderBy: { createdAt: 'desc' }, take: 20 } }, skip, take: limit, orderBy: [orderByStock(query), { id: 'desc' }] }),
       prisma.inventoryStock.count({ where }),
     ]);
-    return { items: items.map((item) => ({ ...item, availableQuantity: item.quantity - item.reservedQuantity, stockStatus: item.quantity - item.reservedQuantity <= 0 ? 'OUT_OF_STOCK' : item.quantity - item.reservedQuantity <= item.reorderLevel ? 'LOW_STOCK' : 'IN_STOCK' })), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPreviousPage: page > 1 && total > 0 } };
+    return { items: items.map(presentStock), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPreviousPage: page > 1 && total > 0 } };
   },
   async listSalonStock(userId: string, query: InventoryQuery, admin: boolean) {
     const { page, limit, skip } = pageParams(query);
     validateProductFilters(query);
+    await normalizeOptionalBranchQuery(query);
     const updatedAt = dateRange(query);
     const matchingStockIds = await stockIdsForStatus(query.stockStatus);
     const scope = admin ? undefined : await inventorySalonScope(userId);
@@ -798,22 +933,32 @@ export const inventoryService = {
       prisma.inventoryStock.findMany({ where, include: { variant: { include: { product: { include: { category: true } } } }, vendorProduct: { include: { vendor: { select: { id: true, firstName: true, lastName: true } }, salon: true, branch: true } }, transactions: { orderBy: { createdAt: 'desc' }, take: 20 } }, skip, take: limit, orderBy: [orderByStock(query), { id: 'desc' }] }),
       prisma.inventoryStock.count({ where }),
     ]);
-    return { items: items.map((item) => ({ ...item, availableQuantity: item.quantity - item.reservedQuantity, stockStatus: item.quantity - item.reservedQuantity <= 0 ? 'OUT_OF_STOCK' : item.quantity - item.reservedQuantity <= item.reorderLevel ? 'LOW_STOCK' : 'IN_STOCK' })), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPreviousPage: page > 1 && total > 0 } };
+    return { items: items.map(presentStock), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPreviousPage: page > 1 && total > 0 } };
   },
   async createSalonStock(userId: string, input: any, admin: boolean) {
-    const { vendorProductId, variantId, quantity = 0, reorderLevel = 0 } = input;
+    const { vendorProductId, variantId } = input;
     let salonId = input.salonId as string;
     let branchId = (input.branchId ?? null) as string | null;
-    if (!vendorProductId || !variantId || !salonId || !Number.isInteger(quantity) || quantity < 0 || !Number.isInteger(reorderLevel) || reorderLevel < 0) {
-      throw { status: 400, message: 'vendorProductId, variantId, salonId, quantity, and reorderLevel are required and must be valid' };
+    if (!vendorProductId || !variantId || !salonId) {
+      throw { status: 400, message: 'vendorProductId, variantId, and salonId are required.' };
     }
+    if (input.purchaseQuantity !== undefined && input.quantity !== undefined) {
+      throw { status: 400, code: 'AMBIGUOUS_STOCK_QUANTITY', message: 'Provide either quantity in stock units or purchaseQuantity, not both.' };
+    }
+    const stockInput = stockSchema.parse({
+      quantity: input.quantity ?? 0,
+      reorderLevel: input.reorderLevel ?? 0,
+    });
+    const reorderLevel = new Prisma.Decimal(stockInput.reorderLevel ?? 0);
     ensureUuid(vendorProductId, 'vendor product ID');
     ensureUuid(variantId, 'variant ID');
     ensureUuid(salonId, 'salon ID');
-    if (branchId) ensureUuid(branchId, 'branch ID');
-    await assertInventorySalonAccess(userId, salonId, branchId, admin);
-    await assertSalonBranch(salonId, branchId);
-    if (!admin && !await isBranchModuleEnabledForSalon(salonId)) {
+    const branchModuleEnabled = await isBranchModuleEnabledForSalon(salonId);
+    await assertInventorySalonAccess(userId, salonId, branchModuleEnabled ? branchId : null, admin);
+    if (branchModuleEnabled) {
+      if (branchId) ensureUuid(branchId, 'branch ID');
+      await assertSalonBranch(salonId, branchId);
+    } else {
       const salon = await prisma.salon.findUnique({ where: { id: salonId }, select: { id: true, parentId: true } });
       if (!salon) throw { status: 404, message: 'Salon not found' };
       salonId = salon.parentId ?? salon.id;
@@ -821,22 +966,161 @@ export const inventoryService = {
     }
     const listing = await prisma.vendorProduct.findFirst({ where: { id: vendorProductId, salonId, ...(branchId !== null && { branchId }) } });
     if (!listing) throw { status: 404, message: 'Product listing not found for this salon and branch' };
-    const variant = await prisma.productVariant.findFirst({ where: { id: variantId, productId: listing.productId } });
-    if (!variant) throw { status: 400, message: 'Variant does not belong to the selected product' };
+    const purchase = input.purchaseQuantity === undefined ? undefined : stockPurchaseSchema.parse({
+      quantity: input.purchaseQuantity,
+      unit: input.purchaseUnit,
+      remarks: input.remarks,
+    });
     return prisma.$transaction(async (tx) => {
-      const current = await tx.inventoryStock.findFirst({ where: { vendorProductId, variantId, salonId, branchId } });
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ProductVariant" WHERE "id" = ${variantId} FOR UPDATE`);
+      const variant = await tx.productVariant.findFirst({ where: { id: variantId, productId: listing.productId } });
+      if (!variant) throw { status: 400, message: 'Variant does not belong to the selected product' };
+      let purchaseUnit: InventoryConsumptionUnit | undefined;
+      let quantity: Prisma.Decimal;
+      if (purchase) {
+        purchaseUnit = purchase.unit ?? variant.purchaseUnit ?? undefined;
+        if (variant.stockUnit) {
+          if (!purchaseUnit) {
+            throw { status: 400, code: 'PURCHASE_UNIT_REQUIRED', message: 'Choose a purchase unit for this product.' };
+          }
+          quantity = convertPurchaseQuantityToStockUnits(
+            purchase.quantity,
+            purchaseUnit,
+            variant.stockUnit,
+            variant.packageSize,
+          );
+        } else {
+          if (purchase.unit && variant.purchaseUnit && purchase.unit !== variant.purchaseUnit) {
+            throw { status: 400, code: 'INCOMPATIBLE_INVENTORY_UNIT', message: 'This legacy stock item only accepts its configured purchase unit.' };
+          }
+          quantity = new Prisma.Decimal(purchase.quantity);
+        }
+      } else {
+        quantity = new Prisma.Decimal(stockInput.quantity ?? 0);
+      }
+      let current = await tx.inventoryStock.findFirst({ where: { vendorProductId, variantId, salonId, branchId } });
+      if (current) {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "InventoryStock" WHERE "id" = ${current.id} FOR UPDATE`);
+        current = await tx.inventoryStock.findUniqueOrThrow({ where: { id: current.id } });
+      }
+      const previousQuantity = current?.quantity ?? new Prisma.Decimal(0);
+      if (previousQuantity.plus(quantity).gt('99999999.999999')) {
+        throw { status: 400, code: 'INVENTORY_QUANTITY_OUT_OF_RANGE', message: 'Stock quantity exceeds the supported range.' };
+      }
       const stock = current
         ? await tx.inventoryStock.update({ where: { id: current.id }, data: { quantity: { increment: quantity }, reorderLevel } })
-        : await tx.inventoryStock.create({ data: { vendorProductId, variantId, salonId, branchId, quantity, reorderLevel } });
-      if (quantity > 0) await tx.inventoryTransaction.create({ data: { stockId: stock.id, type: 'IN', quantity, note: 'Stock added' } });
+        : await tx.inventoryStock.create({
+          data: {
+            vendorProductId,
+            variantId,
+            salonId,
+            branchId,
+            quantity,
+            reorderLevel,
+            defaultConsumptionQuantity: variant.defaultConsumptionQuantity,
+            defaultConsumptionUnit: variant.defaultConsumptionUnit,
+            automaticConsumptionEnabled: Boolean(variant.defaultConsumptionQuantity && variant.defaultConsumptionUnit),
+          },
+        });
+      if (quantity.gt(0)) await tx.inventoryTransaction.create({
+        data: {
+          stockId: stock.id,
+          productId: variant.productId,
+          type: purchase ? 'PURCHASE' : current ? 'IN' : 'OPENING_STOCK',
+          quantity,
+          unit: variant.stockUnit ?? purchaseUnit ?? null,
+          previousQuantity,
+          updatedQuantity: stock.quantity,
+          createdById: userId,
+          note: purchase
+            ? purchase.remarks ?? `Purchase: ${purchase.quantity} ${purchaseUnit ?? 'stock units'}`
+            : 'Stock added',
+        },
+      });
+      await evaluateInventoryLowStock(tx, stock.id);
       return stock;
     });
   },
-  async updateSalonStock(userId: string, id: string, input: any, admin: boolean) { ensureUuid(id, 'stock ID'); const data = stockSchema.parse(input); const current = await prisma.inventoryStock.findUnique({ where: { id } }); if (!current) throw { status: 404, message: 'Stock record not found' }; await assertInventorySalonAccess(userId, current.salonId, current.branchId, admin); const quantity = data.quantity ?? current.quantity; const reservedQuantity = data.reservedQuantity ?? current.reservedQuantity; if (reservedQuantity > quantity) throw { status: 400, message: 'Reserved quantity cannot exceed quantity' }; return prisma.$transaction(async (tx) => { const stock = await tx.inventoryStock.update({ where: { id }, data: { quantity, reservedQuantity, ...(data.reorderLevel !== undefined && { reorderLevel: data.reorderLevel }) } }); if (quantity !== current.quantity) await tx.inventoryTransaction.create({ data: { stockId: id, type: 'ADJUSTMENT', quantity: quantity - current.quantity, note: 'Stock adjusted' } }); if (reservedQuantity !== current.reservedQuantity) await tx.inventoryTransaction.create({ data: { stockId: id, type: reservedQuantity > current.reservedQuantity ? 'RESERVED' : 'RELEASED', quantity: Math.abs(reservedQuantity - current.reservedQuantity), note: 'Reserved stock updated' } }); return stock; }); },
-  async removeSalonStock(userId: string, id: string, admin: boolean) { ensureUuid(id, 'stock ID'); const current = await prisma.inventoryStock.findUnique({ where: { id } }); if (!current) throw { status: 404, message: 'Stock record not found' }; await assertInventorySalonAccess(userId, current.salonId, current.branchId, admin); return prisma.$transaction(async (tx) => { const stock = await tx.inventoryStock.update({ where: { id }, data: { quantity: 0, reservedQuantity: 0 } }); if (current.quantity > 0) await tx.inventoryTransaction.create({ data: { stockId: id, type: 'ADJUSTMENT', quantity: -current.quantity, note: 'Stock removed' } }); if (current.reservedQuantity > 0) await tx.inventoryTransaction.create({ data: { stockId: id, type: 'RELEASED', quantity: current.reservedQuantity, note: 'Reserved stock released when removing stock' } }); return stock; }); },
+  async updateSalonStock(userId: string, id: string, input: any, admin: boolean) {
+    ensureUuid(id, 'stock ID');
+    const data = stockSchema.parse(input);
+    const current = await prisma.inventoryStock.findUnique({ where: { id } });
+    if (!current) throw { status: 404, message: 'Stock record not found' };
+    await assertInventorySalonAccess(userId, current.salonId, current.branchId, admin);
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ProductVariant" WHERE "id" = ${current.variantId} FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "InventoryStock" WHERE "id" = ${id} FOR UPDATE`);
+      const locked = await tx.inventoryStock.findUniqueOrThrow({
+        where: { id },
+        include: { variant: { select: { stockUnit: true } } },
+      });
+      const quantity = data.quantity === undefined ? locked.quantity : new Prisma.Decimal(data.quantity);
+      const reservedQuantity = data.reservedQuantity === undefined ? locked.reservedQuantity : new Prisma.Decimal(data.reservedQuantity);
+      if (reservedQuantity.gt(quantity)) throw { status: 400, message: 'Reserved quantity cannot exceed quantity' };
+      const stock = await tx.inventoryStock.update({
+        where: { id },
+        data: { quantity, reservedQuantity, ...(data.reorderLevel !== undefined && { reorderLevel: data.reorderLevel }) },
+      });
+      if (!quantity.equals(locked.quantity)) await tx.inventoryTransaction.create({
+        data: {
+          stockId: id,
+          type: 'MANUAL_ADJUSTMENT',
+          quantity: quantity.minus(locked.quantity),
+          unit: locked.variant.stockUnit,
+          previousQuantity: locked.quantity,
+          updatedQuantity: stock.quantity,
+          createdById: userId,
+          note: 'Stock adjusted',
+        },
+      });
+      if (!reservedQuantity.equals(locked.reservedQuantity)) await tx.inventoryTransaction.create({
+        data: {
+          stockId: id,
+          type: reservedQuantity.gt(locked.reservedQuantity) ? 'RESERVED' : 'RELEASED',
+          quantity: reservedQuantity.minus(locked.reservedQuantity).abs(),
+          note: 'Reserved stock updated',
+        },
+      });
+      await evaluateInventoryLowStock(tx, id);
+      return stock;
+    });
+  },
+  async removeSalonStock(userId: string, id: string, admin: boolean) {
+    ensureUuid(id, 'stock ID');
+    const current = await prisma.inventoryStock.findUnique({ where: { id } });
+    if (!current) throw { status: 404, message: 'Stock record not found' };
+    await assertInventorySalonAccess(userId, current.salonId, current.branchId, admin);
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ProductVariant" WHERE "id" = ${current.variantId} FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "InventoryStock" WHERE "id" = ${id} FOR UPDATE`);
+      const locked = await tx.inventoryStock.findUniqueOrThrow({
+        where: { id },
+        include: { variant: { select: { stockUnit: true } } },
+      });
+      const stock = await tx.inventoryStock.update({ where: { id }, data: { quantity: 0, reservedQuantity: 0 } });
+      if (locked.quantity.gt(0)) await tx.inventoryTransaction.create({
+        data: {
+          stockId: id,
+          type: 'MANUAL_ADJUSTMENT',
+          quantity: locked.quantity.negated(),
+          unit: locked.variant.stockUnit,
+          previousQuantity: locked.quantity,
+          updatedQuantity: stock.quantity,
+          createdById: userId,
+          note: 'Stock removed',
+        },
+      });
+      if (locked.reservedQuantity.gt(0)) await tx.inventoryTransaction.create({
+        data: { stockId: id, type: 'RELEASED', quantity: locked.reservedQuantity, note: 'Reserved stock released when removing stock' },
+      });
+      await evaluateInventoryLowStock(tx, id);
+      return stock;
+    });
+  },
   async listSalonProducts(userId: string, query: InventoryQuery) {
     const scope = await inventorySalonScope(userId);
     const { page, limit } = pageParams(query);
+    await normalizeOptionalBranchQuery(query);
     if (query.salonId) await assertInventorySalonAccess(userId, query.salonId, query.branchId);
     if (query.branchId && !query.salonId) {
       const branch = await prisma.salon.findUnique({ where: { id: query.branchId }, select: { parentId: true } });
@@ -847,38 +1131,353 @@ export const inventoryService = {
     const salonIds = query.salonId ? [query.salonId] : undefined;
     return this.listAdminProducts({ ...query, ...(salonIds && { salonId: salonIds.join(',') }) }, scope.stockScope as InventorySalonScopeFilter);
   },
+  async getSalonProduct(userId: string, productId: string, query: InventoryQuery, admin: boolean) {
+    ensureUuid(productId, 'product ID');
+    const result = await this.listSalonStock(userId, {
+      ...query,
+      productId,
+      page: 1,
+      limit: 100,
+    }, admin);
+    if (!result.items.length) throw { status: 404, message: 'Product stock not found for this salon.' };
+    return { items: result.items, total: result.pagination.total };
+  },
+  async receiveStockPurchase(
+    userId: string,
+    id: string,
+    input: unknown,
+    admin: boolean,
+    vendorUser: boolean,
+  ) {
+    ensureUuid(id, 'stock ID');
+    const purchase = stockPurchaseSchema.parse(input);
+    const initial = await prisma.inventoryStock.findUnique({
+      where: { id },
+      include: { variant: true, vendorProduct: { select: { vendorId: true } } },
+    });
+    if (!initial || (vendorUser && initial.vendorProduct.vendorId !== userId)) {
+      throw { status: 404, message: 'Stock record not found' };
+    }
+    if (!vendorUser) await assertInventorySalonAccess(userId, initial.salonId, initial.branchId, admin);
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ProductVariant" WHERE "id" = ${initial.variantId} FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "InventoryStock" WHERE "id" = ${id} FOR UPDATE`);
+      const current = await tx.inventoryStock.findUniqueOrThrow({
+        where: { id },
+        include: { variant: true, vendorProduct: { select: { vendorId: true } } },
+      });
+      if (vendorUser && current.vendorProduct.vendorId !== userId) {
+        throw { status: 404, message: 'Stock record not found' };
+      }
+      const purchaseUnit = purchase.unit ?? current.variant.purchaseUnit;
+      let stockIncrease: Prisma.Decimal;
+      if (current.variant.stockUnit) {
+        if (!purchaseUnit) {
+          throw { status: 400, code: 'PURCHASE_UNIT_REQUIRED', message: 'Choose a purchase unit for this product.' };
+        }
+        stockIncrease = convertPurchaseQuantityToStockUnits(
+          purchase.quantity,
+          purchaseUnit,
+          current.variant.stockUnit,
+          current.variant.packageSize,
+        );
+      } else {
+        if (purchase.unit && current.variant.purchaseUnit && purchase.unit !== current.variant.purchaseUnit) {
+          throw { status: 400, code: 'INCOMPATIBLE_INVENTORY_UNIT', message: 'This legacy stock item only accepts its configured purchase unit.' };
+        }
+        stockIncrease = new Prisma.Decimal(purchase.quantity);
+      }
+      if (stockIncrease.lte(0)) {
+        throw { status: 400, code: 'INVALID_PURCHASE_QUANTITY', message: 'Purchase quantity must be greater than zero.' };
+      }
+      if (current.quantity.plus(stockIncrease).gt('99999999.999999')) {
+        throw { status: 400, code: 'INVENTORY_QUANTITY_OUT_OF_RANGE', message: 'Stock quantity exceeds the supported range.' };
+      }
+      const updated = await tx.inventoryStock.update({
+        where: { id },
+        data: { quantity: { increment: stockIncrease } },
+      });
+      await tx.inventoryTransaction.create({
+        data: {
+          stockId: id,
+          productId: current.variant.productId,
+          type: 'PURCHASE',
+          quantity: stockIncrease,
+          unit: current.variant.stockUnit,
+          previousQuantity: current.quantity,
+          updatedQuantity: updated.quantity,
+          createdById: userId,
+          note: purchase.remarks ?? `Purchase: ${purchase.quantity} ${purchaseUnit ?? 'stock units'}`,
+        },
+      });
+      await evaluateInventoryLowStock(tx, id);
+      return updated;
+    });
+  },
+
+  async listTransactions(
+    userId: string,
+    query: InventoryQuery,
+    admin: boolean,
+    vendor: boolean,
+  ) {
+    query = { ...query };
+    const { page, limit, skip } = pageParams(query);
+    if (vendor && query.vendorId && query.vendorId !== userId) {
+      throw { status: 403, message: 'You are not authorized to access this vendor inventory.' };
+    }
+    await normalizeOptionalBranchQuery(query);
+    if (!admin && !vendor && query.salonId) {
+      await assertInventorySalonAccess(userId, query.salonId, query.branchId);
+    }
+    const salonScope = !admin && !vendor ? await inventorySalonScope(userId) : undefined;
+    const stockFilters: any[] = [];
+    if (vendor) stockFilters.push({ vendorProduct: { vendorId: userId } });
+    else if (query.vendorId) stockFilters.push({ vendorProduct: { vendorId: query.vendorId } });
+    if (salonScope) stockFilters.push({ OR: salonScope.stockScope.length ? salonScope.stockScope : [{ id: { in: [] } }] });
+    if (query.salonId) stockFilters.push({ salonId: query.salonId });
+    if (query.branchId) stockFilters.push({ branchId: query.branchId });
+    if (query.productId) stockFilters.push({ variant: { productId: query.productId } });
+    const createdAt = dateRange(query);
+    const where: Prisma.InventoryTransactionWhereInput = {
+      ...(stockFilters.length && { stock: { AND: stockFilters } }),
+      ...(query.type && { type: query.type as InventoryTransactionType }),
+      ...(query.bookingId && { bookingId: query.bookingId }),
+      ...(query.invoiceId && { invoiceId: query.invoiceId }),
+      ...(query.customerId && { customerId: query.customerId }),
+      ...(query.staffId && { staffId: query.staffId }),
+      ...(query.serviceId && { serviceId: query.serviceId }),
+      ...(createdAt && { createdAt }),
+    };
+    const [items, total] = await Promise.all([
+      prisma.inventoryTransaction.findMany({
+        where,
+        include: {
+          stock: {
+            include: {
+              variant: { include: { product: true } },
+              salon: true,
+              branch: true,
+              vendorProduct: { select: { vendorId: true, vendor: { select: { id: true, firstName: true, lastName: true } } } },
+            },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip,
+        take: limit,
+      }),
+      prisma.inventoryTransaction.count({ where }),
+    ]);
+    return {
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        hasNextPage: page * limit < total,
+        hasPreviousPage: page > 1 && total > 0,
+      },
+    };
+  },
+
+  async inventoryConsumptionAnalytics(userId: string, input: InventoryQuery, admin = false, vendor = false) {
+    const query = { ...input };
+    if (vendor && query.vendorId && query.vendorId !== userId) {
+      throw { status: 403, message: 'You are not authorized to access this vendor inventory.' };
+    }
+    await normalizeOptionalBranchQuery(query);
+    if (!admin && !vendor && query.salonId) {
+      await assertInventorySalonAccess(userId, query.salonId, query.branchId);
+    }
+    if (!admin && query.branchId && !query.salonId) {
+      const branch = await prisma.salon.findUnique({ where: { id: query.branchId }, select: { parentId: true } });
+      if (!branch?.parentId) throw { status: 400, message: 'Selected branch is invalid.' };
+      if (vendor) await assertVendorLocation(userId, branch.parentId, query.branchId);
+      else await assertInventorySalonAccess(userId, branch.parentId, query.branchId);
+    }
+    const now = new Date();
+    const defaultStart = new Date(now);
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    defaultStart.setUTCHours(0, 0, 0, 0);
+    query.startDate ??= defaultStart.toISOString();
+    query.endDate ??= now.toISOString();
+    const salonScope = !admin && !vendor ? await inventorySalonScope(userId) : undefined;
+    const filters = inventorySqlFilters(query, { userId, admin, vendor, salonScope }, true);
+    filters.push(Prisma.sql`t."type" IN ('SERVICE_CONSUMPTION', 'DEFAULT_CONSUMPTION', 'EXTRA_CONSUMPTION')`);
+    if (query.serviceId) filters.push(Prisma.sql`t."serviceId" = ${query.serviceId}`);
+    const where = filters.length ? Prisma.join(filters, ' AND ') : Prisma.sql`1 = 1`;
+    const rows = await prisma.$queryRaw<Array<{
+      day: string;
+      week: string;
+      month: string;
+      unit: string;
+      productId: string;
+      productName: string;
+      serviceId: string | null;
+      serviceName: string | null;
+      staffId: string | null;
+      staffName: string | null;
+      customerId: string | null;
+      customerName: string | null;
+      branchId: string | null;
+      branchName: string | null;
+      quantity: number;
+      transactionCount: bigint;
+    }>>(Prisma.sql`
+      SELECT TO_CHAR(DATE_TRUNC('day', t."createdAt"), 'YYYY-MM-DD') AS "day",
+        TO_CHAR(DATE_TRUNC('week', t."createdAt"), 'YYYY-MM-DD') AS "week",
+        TO_CHAR(DATE_TRUNC('month', t."createdAt"), 'YYYY-MM') AS "month",
+        COALESCE(pv."stockUnit"::text, t."unit"::text, 'PIECE') AS "unit",
+        p."id" AS "productId",
+        p."name" AS "productName",
+        t."serviceId" AS "serviceId",
+        service."name" AS "serviceName",
+        t."staffId" AS "staffId",
+        NULLIF(TRIM(CONCAT(staffUser."firstName", ' ', staffUser."lastName")), '') AS "staffName",
+        t."customerId" AS "customerId",
+        NULLIF(TRIM(CONCAT(customer."firstName", ' ', customer."lastName")), '') AS "customerName",
+        s."branchId" AS "branchId",
+        branch."name" AS "branchName",
+        COALESCE(SUM(ABS(t."quantity")), 0)::float AS "quantity",
+        COUNT(t."id")::bigint AS "transactionCount"
+      FROM "InventoryTransaction" t
+      JOIN "InventoryStock" s ON s.id = t."stockId"
+      JOIN "VendorProduct" vp ON vp.id = s."vendorProductId"
+      JOIN "ProductVariant" pv ON pv.id = s."variantId"
+      JOIN "Product" p ON p.id = pv."productId"
+      LEFT JOIN "ProductCategory" pc ON pc.id = p."categoryId"
+      LEFT JOIN "Service" service ON service.id = t."serviceId"
+      LEFT JOIN "SalonStaff" staff ON staff.id = t."staffId"
+      LEFT JOIN "User" staffUser ON staffUser.id = staff."userId"
+      LEFT JOIN "User" customer ON customer.id = t."customerId"
+      LEFT JOIN "Salon" branch ON branch.id = s."branchId"
+      WHERE ${where}
+      GROUP BY "day", "week", "month", "unit", p."id", p."name", t."serviceId", service."name",
+        t."staffId", staffUser."firstName", staffUser."lastName", t."customerId", customer."firstName",
+        customer."lastName", s."branchId", branch."name"
+      ORDER BY "day" ASC, p."name" ASC
+    `);
+    const aggregate = <T extends { quantity: number; transactionCount: number }>(
+      keyOf: (row: typeof rows[number]) => string,
+      labelOf: (row: typeof rows[number]) => Omit<T, 'quantity' | 'transactionCount'>,
+    ): T[] => {
+      const grouped = new Map<string, T>();
+      for (const row of rows) {
+        const key = keyOf(row);
+        const current = grouped.get(key);
+        if (current) {
+          current.quantity += Number(row.quantity);
+          current.transactionCount += Number(row.transactionCount);
+        } else {
+          grouped.set(key, {
+            ...labelOf(row),
+            quantity: Number(row.quantity),
+            transactionCount: Number(row.transactionCount),
+          } as T);
+        }
+      }
+      return [...grouped.values()];
+    };
+    const daily = aggregate<{ day: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.day}:${row.unit}`,
+      (row) => ({ day: row.day, unit: row.unit }),
+    ).sort((a, b) => String(a.day).localeCompare(String(b.day)) || String(a.unit).localeCompare(String(b.unit)));
+    const weekly = aggregate<{ week: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.week}:${row.unit}`,
+      (row) => ({ week: row.week, unit: row.unit }),
+    ).sort((a, b) => String(a.week).localeCompare(String(b.week)) || String(a.unit).localeCompare(String(b.unit)));
+    const monthly = aggregate<{ month: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.month}:${row.unit}`,
+      (row) => ({ month: row.month, unit: row.unit }),
+    ).sort((a, b) => String(a.month).localeCompare(String(b.month)) || String(a.unit).localeCompare(String(b.unit)));
+    const products = aggregate<{ productId: string; productName: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.productId}:${row.unit}`,
+      (row) => ({ productId: row.productId, productName: row.productName, unit: row.unit }),
+    ).sort((a, b) => b.quantity - a.quantity);
+    const services = aggregate<{ serviceId: string | null; serviceName: string; productId: string; productName: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.serviceId || 'unknown'}:${row.productId}:${row.unit}`,
+      (row) => ({ serviceId: row.serviceId, serviceName: row.serviceName || 'Service', productId: row.productId, productName: row.productName, unit: row.unit }),
+    ).sort((a, b) => b.quantity - a.quantity);
+    const branches = aggregate<{ branchId: string | null; branchName: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.branchId || 'main'}:${row.unit}`,
+      (row) => ({ branchId: row.branchId, branchName: row.branchName || 'Main salon', unit: row.unit }),
+    ).sort((a, b) => b.quantity - a.quantity);
+    const staff = aggregate<{ staffId: string | null; staffName: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.staffId || 'unassigned'}:${row.unit}`,
+      (row) => ({ staffId: row.staffId, staffName: row.staffName || 'Unassigned', unit: row.unit }),
+    ).sort((a, b) => b.quantity - a.quantity);
+    const customers = aggregate<{ customerId: string | null; customerName: string; unit: string; quantity: number; transactionCount: number }>(
+      (row) => `${row.customerId || 'unknown'}:${row.unit}`,
+      (row) => ({ customerId: row.customerId, customerName: row.customerName || 'Unknown customer', unit: row.unit }),
+    ).sort((a, b) => b.quantity - a.quantity);
+    const today = now.toISOString().slice(0, 10);
+    const todayRows = rows.filter((row) => row.day === today);
+    return {
+      startDate: query.startDate,
+      endDate: query.endDate,
+      productsConsumedToday: new Set(todayRows.map((row) => row.productId)).size,
+      transactionsToday: todayRows.reduce((total, row) => total + Number(row.transactionCount), 0),
+      daily,
+      weekly,
+      monthly,
+      products,
+      services,
+      branches,
+      staff,
+      customers,
+    };
+  },
+
   async updateStock(vendorId: string, id: string, input: unknown) {
     ensureUuid(id, 'stock ID');
     const data = stockSchema.parse(input);
     const stock = await prisma.inventoryStock.findFirst({ where: { id, vendorProduct: { vendorId } } });
     if (!stock) throw { status: 404, message: 'Stock record not found' };
-    const quantity = data.quantity ?? stock.quantity;
-    const reservedQuantity = data.reservedQuantity ?? stock.reservedQuantity;
-    if (reservedQuantity > quantity) throw { status: 400, message: 'Reserved quantity cannot exceed quantity' };
     return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ProductVariant" WHERE "id" = ${stock.variantId} FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "InventoryStock" WHERE "id" = ${id} FOR UPDATE`);
+      const locked = await tx.inventoryStock.findFirst({
+        where: { id, vendorProduct: { vendorId } },
+        include: { variant: { select: { stockUnit: true } } },
+      });
+      if (!locked) throw { status: 404, message: 'Stock record not found' };
+      const quantity = data.quantity === undefined ? locked.quantity : new Prisma.Decimal(data.quantity);
+      const reservedQuantity = data.reservedQuantity === undefined ? locked.reservedQuantity : new Prisma.Decimal(data.reservedQuantity);
+      if (reservedQuantity.gt(quantity)) throw { status: 400, message: 'Reserved quantity cannot exceed quantity' };
       const updated = await tx.inventoryStock.update({
         where: { id },
         data: {
-          ...(data.quantity !== undefined && { quantity }),
-          ...(data.reservedQuantity !== undefined && { reservedQuantity }),
+          quantity,
+          reservedQuantity,
           ...(data.reorderLevel !== undefined && { reorderLevel: data.reorderLevel }),
         },
       });
-      if (quantity !== stock.quantity) {
-        await tx.inventoryTransaction.create({
-          data: { stockId: id, type: 'ADJUSTMENT', quantity: quantity - stock.quantity, note: 'Stock updated' },
-        });
-      }
-      if (reservedQuantity !== stock.reservedQuantity) {
+      if (!quantity.equals(locked.quantity)) {
         await tx.inventoryTransaction.create({
           data: {
             stockId: id,
-            type: reservedQuantity > stock.reservedQuantity ? 'RESERVED' : 'RELEASED',
-            quantity: Math.abs(reservedQuantity - stock.reservedQuantity),
+            type: 'MANUAL_ADJUSTMENT',
+            quantity: quantity.minus(locked.quantity),
+            unit: locked.variant.stockUnit,
+            previousQuantity: locked.quantity,
+            updatedQuantity: updated.quantity,
+            createdById: vendorId,
+            note: 'Stock updated',
+          },
+        });
+      }
+      if (!reservedQuantity.equals(locked.reservedQuantity)) {
+        await tx.inventoryTransaction.create({
+          data: {
+            stockId: id,
+            type: reservedQuantity.gt(locked.reservedQuantity) ? 'RESERVED' : 'RELEASED',
+            quantity: reservedQuantity.minus(locked.reservedQuantity).abs(),
             note: 'Reserved stock updated',
           },
         });
       }
+      await evaluateInventoryLowStock(tx, id);
       return updated;
     });
   },
@@ -992,10 +1591,10 @@ export const inventoryService = {
         prisma.productCategory.count({ where: { products: { some: { listings: { some: listingWhere } } } } }),
         prisma.vendorProduct.groupBy({ by: ['vendorId'], where: listingWhere }),
         prisma.vendorProduct.groupBy({ by: ['salonId'], where: listingWhere }),
-        prisma.$queryRaw<Array<{ stockRows: bigint; totalStock: bigint; availableStock: bigint; lowStock: bigint; outOfStock: bigint; stockValue: number }>>(Prisma.sql`
+        prisma.$queryRaw<Array<{ stockRows: bigint; totalStock: number; availableStock: number; lowStock: bigint; outOfStock: bigint; stockValue: number }>>(Prisma.sql`
           SELECT COUNT(*)::bigint AS "stockRows",
-            COALESCE(SUM(s."quantity"), 0)::bigint AS "totalStock",
-            COALESCE(SUM(s."quantity" - s."reservedQuantity"), 0)::bigint AS "availableStock",
+            COALESCE(SUM(s."quantity"), 0)::float AS "totalStock",
+            COALESCE(SUM(s."quantity" - s."reservedQuantity"), 0)::float AS "availableStock",
             COUNT(*) FILTER (WHERE s."quantity" - s."reservedQuantity" > 0 AND s."quantity" - s."reservedQuantity" <= s."reorderLevel")::bigint AS "lowStock",
             COUNT(*) FILTER (WHERE s."quantity" - s."reservedQuantity" <= 0)::bigint AS "outOfStock",
             COALESCE(SUM((s."quantity" - s."reservedQuantity") * pv."costPrice"), 0)::float AS "stockValue"
@@ -1009,9 +1608,9 @@ export const inventoryService = {
         prisma.$queryRaw<Array<{ transactionCount: bigint; stockMovement: number }>>(Prisma.sql`
           SELECT COUNT(*)::bigint AS "transactionCount",
             COALESCE(SUM(CASE
-              WHEN t."type" = 'OUT' THEN -ABS(t."quantity")
-              WHEN t."type" IN ('IN', 'RETURN') THEN ABS(t."quantity")
-              WHEN t."type" = 'ADJUSTMENT' THEN t."quantity"
+              WHEN t."type" IN ('OUT', 'SERVICE_CONSUMPTION', 'DEFAULT_CONSUMPTION', 'EXTRA_CONSUMPTION', 'WASTAGE') THEN -ABS(t."quantity")
+              WHEN t."type" IN ('IN', 'RETURN', 'REVERSAL', 'PURCHASE', 'OPENING_STOCK') THEN ABS(t."quantity")
+              WHEN t."type" IN ('ADJUSTMENT', 'MANUAL_ADJUSTMENT') THEN t."quantity"
               ELSE 0
             END), 0)::float AS "stockMovement"
           FROM "InventoryTransaction" t
@@ -1061,12 +1660,7 @@ export const inventoryService = {
         transactionCount: Number(movementTotals?.transactionCount ?? 0),
         items: reportItems.map((item) => ({
           ...item,
-          availableQuantity: item.quantity - item.reservedQuantity,
-          stockStatus: item.quantity - item.reservedQuantity <= 0
-            ? 'OUT_OF_STOCK'
-            : item.quantity - item.reservedQuantity <= item.reorderLevel
-              ? 'LOW_STOCK'
-              : 'IN_STOCK',
+          ...presentStock(item),
         })),
         pagination: {
           page,

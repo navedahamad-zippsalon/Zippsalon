@@ -10,10 +10,11 @@ import {
   expenseUpdateSchema,
 } from "../../validators/expenses";
 import { expensesController } from "./expenses.controller";
+import { checkModuleAccess } from "../subscription/module-access.middleware";
 
 const router = Router();
 
-router.use(authenticate);
+router.use(authenticate, checkModuleAccess("expenses_management"));
 router.get("/overview", requirePermission("expenses.view"), validate({ query: expenseListQuerySchema }), expensesController.overview);
 router.get("/export", requirePermission("expenses.list"), validate({ query: expenseListQuerySchema }), expensesController.export);
 router.get("/filters", requirePermission("expenses.view"), validate({ query: expenseListQuerySchema }), expensesController.filters);

@@ -5,15 +5,17 @@ import { validate } from '../../common/middleware/validate.middleware';
 import { createCustomerSchema, customerCreateInputSchema, customerLookupSchema, customerSearchQuerySchema } from '../../validators/customers';
 import { idParam, uuidParam } from '../../validators/common';
 import { requireAnyPermissionOrRoles, requirePermissionOrRoles } from '../../common/middleware/permission.middleware';
+import { checkModuleAccess } from '../subscription/module-access.middleware';
 
 const router = Router();
 
 router.use(authenticate, rejectCustomerAccount);
 
 const allow = (permission: string) => requirePermissionOrRoles(permission, 'ADMIN', 'SUPER_ADMIN');
+const customerModule = checkModuleAccess('customer_management');
 
-router.get('/', allow('customers.view'), customerController.getAllCustomers);
-router.get('/all', allow('customers.view'), customerController.getAllCustomers);
+router.get('/', customerModule, allow('customers.view'), customerController.getAllCustomers);
+router.get('/all', customerModule, allow('customers.view'), customerController.getAllCustomers);
 router.post(
   '/lookup',
   requireAnyPermissionOrRoles(['customers.view', 'customers.create', 'bookings.create'], 'ADMIN', 'SUPER_ADMIN'),
@@ -22,6 +24,7 @@ router.post(
 );
 router.post(
   '/',
+  customerModule,
   allow('customers.create'),
   validate({ body: customerCreateInputSchema }),
   customerController.createCustomerForSalon,
@@ -51,7 +54,7 @@ router.post(
  *       200:
  *         description: List of customers
  */
-router.get('/salon/:salonId', allow('customers.view'), customerController.getAllCustomers);
+router.get('/salon/:salonId', customerModule, allow('customers.view'), customerController.getAllCustomers);
 
 /**
  * @swagger
@@ -69,7 +72,7 @@ router.get('/salon/:salonId', allow('customers.view'), customerController.getAll
  *       200:
  *         description: List of matching users
  */
-router.get('/search', allow('customers.view'), validate({ query: customerSearchQuerySchema }), customerController.searchCustomers);
+router.get('/search', customerModule, allow('customers.view'), validate({ query: customerSearchQuerySchema }), customerController.searchCustomers);
 
 /**
  * @swagger
@@ -103,7 +106,7 @@ router.get('/search', allow('customers.view'), validate({ query: customerSearchQ
  *       201:
  *         description: Customer created/mapped
  */
-router.post('/salon/:salonId', allow('customers.create'), validate({ params: uuidParam("salonId"), body: createCustomerSchema }), customerController.createCustomer);
+router.post('/salon/:salonId', customerModule, allow('customers.create'), validate({ params: uuidParam("salonId"), body: createCustomerSchema }), customerController.createCustomer);
 
 /**
  * @swagger
@@ -126,7 +129,7 @@ router.post('/salon/:salonId', allow('customers.create'), validate({ params: uui
  *       200:
  *         description: Customer details
  */
-router.get('/:id/salon/:salonId', allow('customers.view'), validate({ params: idParam("id") }), customerController.getCustomerById);
+router.get('/:id/salon/:salonId', customerModule, allow('customers.view'), validate({ params: idParam("id") }), customerController.getCustomerById);
 
 /**
  * @swagger
@@ -149,6 +152,6 @@ router.get('/:id/salon/:salonId', allow('customers.view'), validate({ params: id
  *       200:
  *         description: Full customer profile details
  */
-router.get('/:id/salon/:salonId/details', allow('customers.view'), validate({ params: idParam("id") }), customerController.getCustomerFullDetails);
+router.get('/:id/salon/:salonId/details', customerModule, allow('customers.view'), validate({ params: idParam("id") }), customerController.getCustomerFullDetails);
 
 export default router;

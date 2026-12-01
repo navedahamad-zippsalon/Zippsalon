@@ -38,7 +38,7 @@ const gstService = {
    * Update GST configuration
    */
   async updateGSTConfig(salonId: string, payload: any) {
-    const { cgstRate, sgstRate, igstRate, isActive } = payload;
+    const { gstin, cgstRate, sgstRate, igstRate, isActive } = payload;
 
     if (cgstRate && cgstRate < 0 || cgstRate > 100) {
       throw { status: 400, message: "CGST rate must be between 0 and 100" };
@@ -62,6 +62,7 @@ const gstService = {
         isActive: isActive !== undefined ? isActive : true,
       },
       update: {
+        ...(gstin !== undefined && { gstin }),
         ...(cgstRate !== undefined && { cgstRate }),
         ...(sgstRate !== undefined && { sgstRate }),
         ...(igstRate !== undefined && { igstRate }),

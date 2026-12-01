@@ -22,6 +22,9 @@ type RefundRecord = Prisma.PaymentRefundGetPayload<{ include: typeof refundInclu
 function refundDto(refund: RefundRecord) {
   const payment = refund.payment;
   const booking = payment.booking;
+  if (!booking) {
+    throw { status: 422, code: "BOOKING_PAYMENT_REQUIRED", message: "This refund workflow only supports payments linked to a booking." };
+  }
   return {
     id: refund.id,
     refundReference: `REF-${refund.createdAt.getUTCFullYear()}-${refund.id.replace(/-/g, "").slice(0, 8).toUpperCase()}`,
@@ -311,7 +314,11 @@ export async function createRazorpayRefund(input: {
     include: { refunds: { where: { status: { not: RefundStatus.FAILED } }, select: { amount: true } } },
   });
   if (!payment) throw { status: 404, code: "PAYMENT_NOT_FOUND", message: "Payment was not found" };
-  if (payment.method !== PaymentMethod.RAZORPAY || !payment.transactionId || payment.status === PaymentStatus.PENDING || payment.status === PaymentStatus.FAILED) {
+  if (!payment.bookingId
+    || payment.method !== PaymentMethod.RAZORPAY
+    || !payment.transactionId
+    || payment.status === PaymentStatus.PENDING
+    || payment.status === PaymentStatus.FAILED) {
     throw { status: 422, code: "PAYMENT_NOT_REFUNDABLE", message: "Only completed Razorpay payments can be refunded through this endpoint" };
   }
 
@@ -383,10 +390,12 @@ export async function createRazorpayRefund(input: {
           where: { paymentId: payment.id, status: RefundStatus.PROCESSED },
           _sum: { amount: true },
         });
-        await tx.staffCommissionTransaction.updateMany({
-          where: { bookingId: payment.bookingId },
-          data: { payoutStatus: StaffCommissionPayoutStatus.REVERSED },
-        });
+        if (payment.bookingId) {
+          await tx.staffCommissionTransaction.updateMany({
+            where: { bookingId: payment.bookingId },
+            data: { payoutStatus: StaffCommissionPayoutStatus.REVERSED },
+          });
+        }
         if (Number(sums._sum.amount ?? 0) >= payment.amount - 0.000001) {
           await tx.payment.update({ where: { id: payment.id }, data: { status: PaymentStatus.REFUNDED } });
         }

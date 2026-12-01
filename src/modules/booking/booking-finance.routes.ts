@@ -7,6 +7,7 @@ import { uuidParam } from "../../validators/common";
 import * as controller from "./booking-finance.controller";
 import { commissionRuleSchema, financeDecisionSchema, financeListQuerySchema, financeReportQuerySchema, financeTrendQuerySchema, pendingSettlementQuerySchema, razorpayXConfigurationSchema, settlementListQuerySchema, settlementSettingsSchema, vendorFinanceLookupQuerySchema, vendorPayoutAccountSchema, walletListQuerySchema } from "./booking-finance.validation";
 import { vendorWalletListQuerySchema } from "./payment-wallet.validation";
+import { checkModuleAccess } from "../subscription/module-access.middleware";
 
 export const bookingFinanceAdminRouter = Router();
 bookingFinanceAdminRouter.use(authenticate, authorizeRoles("ADMIN", "SUPER_ADMIN"));
@@ -34,7 +35,7 @@ bookingFinanceAdminRouter.get("/razorpayx", requirePermission("booking-finance.v
 bookingFinanceAdminRouter.put("/razorpayx", requirePermission("booking-finance.configure"), validate({ body: razorpayXConfigurationSchema }), controller.updateRazorpayXConfiguration);
 
 export const bookingFinanceVendorRouter = Router();
-bookingFinanceVendorRouter.use(authenticate, authorizeRoles("VENDOR"));
+bookingFinanceVendorRouter.use(authenticate, authorizeRoles("VENDOR"), checkModuleAccess("payment_wallet"));
 bookingFinanceVendorRouter.get("/wallet", requirePermission("booking-finance.wallet.view"), controller.vendorWallet);
 bookingFinanceVendorRouter.get("/lookups/:type", requirePermission("booking-finance.wallet.view"), validate({ params: z.object({ type: z.enum(["salons", "branches"]) }), query: vendorFinanceLookupQuerySchema }), controller.vendorFinanceLookups);
 bookingFinanceVendorRouter.get("/transactions", requirePermission("booking-finance.wallet.view"), validate({ query: financeListQuerySchema }), controller.vendorTransactions);
@@ -67,7 +68,7 @@ bookingCommissionAdminRouter.post("/transactions/:id/approve", requirePermission
 bookingCommissionAdminRouter.post("/transactions/:id/reject", requirePermission("booking-finance.approve"), validate({ params: uuidParam("id"), body: financeDecisionSchema }), controller.rejectTransaction);
 
 export const bookingVendorWalletRouter = Router();
-bookingVendorWalletRouter.use(authenticate, authorizeRoles("VENDOR"));
+bookingVendorWalletRouter.use(authenticate, authorizeRoles("VENDOR"), checkModuleAccess("payment_wallet"));
 bookingVendorWalletRouter.get("/summary", requirePermission("booking-finance.wallet.view"), controller.vendorFinancialSummary);
 bookingVendorWalletRouter.get("/transactions", requirePermission("booking-finance.wallet.view"), validate({ query: financeListQuerySchema }), controller.vendorTransactions);
 bookingVendorWalletRouter.get("/transactions/:id", requirePermission("booking-finance.wallet.view"), validate({ params: uuidParam("id") }), controller.vendorFinancialTransaction);

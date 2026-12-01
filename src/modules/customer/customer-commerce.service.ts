@@ -1,5 +1,7 @@
 import { AdvertisementActionType, AdvertisementDurationUnit, AdvertisementMediaType, AdvertisementStatus, AdvertisementTargetAudience, AdvertisementTargetingMode, BookingStatus, CouponDiscountType, Prisma, ReviewStatus, WalletTransactionStatus, WalletTransactionType } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
+import { subscriptionMenuIds } from "../subscription/subscription.service";
+import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 
 const activeCouponWhere = (now = new Date()) => ({ isActive: true, startAt: { lte: now }, endAt: { gte: now } });
 const couponInclude = { vendorAssignments: { include: { vendor: { select: { id: true, firstName: true, lastName: true, email: true } } } }, salonAssignments: { include: { salon: { select: { id: true, name: true, ownerId: true } } } }, branchAssignments: { include: { branch: { select: { id: true, name: true, parentId: true, ownerId: true } } } }, serviceAssignments: { include: { service: { select: { id: true, name: true, salonId: true } } } }, redemptions: { select: { id: true, customerId: true, bookingId: true, amount: true, redeemedAt: true } } };
@@ -10,6 +12,29 @@ const couponAssignments = (coupon: any) => ({
   salons: coupon.salonAssignments?.map((item: any) => item.salon) ?? [],
   branches: coupon.branchAssignments?.map((item: any) => item.branch) ?? [],
   services: coupon.serviceAssignments?.map((item: any) => item.service) ?? [],
+});
+
+async function couponsEnabledForSalon(salonId: string) {
+  const salon = await prisma.salon.findUnique({
+    where: { id: salonId },
+    select: { id: true, ownerId: true, parentId: true, parent: { select: { ownerId: true } } },
+  });
+  if (!salon) return false;
+  const ownerId = salon.parent?.ownerId ?? salon.ownerId;
+  const enabledMenuIds = await subscriptionMenuIds(ownerId, "VENDOR");
+  if (!Array.isArray(enabledMenuIds)) return true;
+  const menu = await prisma.menu.findFirst({
+    where: { path: "/coupons" },
+    select: { id: true },
+  });
+  return !menu || enabledMenuIds.includes(menu.id);
+}
+
+const couponsModuleDisabled = () => ({
+  status: 403,
+  code: "MODULE_DISABLED",
+  message: "This module is not enabled for your salon.",
+  module: "coupons",
 });
 
 async function validateCouponScope(ownerId: string, ownerType: "ADMIN" | "VENDOR", input: any) {
@@ -41,9 +66,24 @@ async function validateCouponScope(ownerId: string, ownerType: "ADMIN" | "VENDOR
 
 export async function listCoupons(customerId: string, salonId?: string, serviceId?: string, branchId?: string, amount?: number, vendorId?: string) {
   const now = new Date();
-  if (salonId && !vendorId) vendorId = (await prisma.salon.findUnique({ where: { id: salonId }, select: { ownerId: true, parent: { select: { ownerId: true } } } }))?.parent?.ownerId ?? (await prisma.salon.findUnique({ where: { id: salonId }, select: { ownerId: true } }))?.ownerId;
+  let effectiveSalonId = salonId;
+  let effectiveBranchId = branchId;
+  if (salonId) {
+    const salon = await prisma.salon.findUnique({ where: { id: salonId }, select: { id: true, ownerId: true, parentId: true, parent: { select: { ownerId: true } } } });
+    if (!salon) return [];
+    const rootSalonId = salon.parentId ?? salon.id;
+    if (!(await couponsEnabledForSalon(rootSalonId))) return [];
+    if (!(await isBranchModuleEnabledForSalon(rootSalonId))) {
+      effectiveSalonId = rootSalonId;
+      effectiveBranchId = undefined;
+    }
+    vendorId = vendorId ?? salon.parent?.ownerId ?? salon.ownerId;
+  } else if (vendorId) {
+    const rootSalon = await prisma.salon.findFirst({ where: { ownerId: vendorId, parentId: null }, select: { id: true } });
+    if (rootSalon && !(await couponsEnabledForSalon(rootSalon.id))) return [];
+  }
   const coupons = await prisma.coupon.findMany({ where: { ...activeCouponWhere(now), ...(vendorId ? { OR: [{ ownerType: "ADMIN" }, { ownerId: vendorId, ownerType: "VENDOR" }, { vendorAssignments: { some: { vendorId } } }] } : {}) }, include: couponInclude, orderBy: { endAt: "asc" } });
-  return coupons.filter((coupon: any) => isCouponApplicable(coupon, { salonId, branchId, serviceIds: serviceId ? [serviceId] : [], amount, vendorId })).map((coupon: any) => ({ ...coupon, assignments: couponAssignments(coupon), usageCount: coupon.redemptions.length }));
+  return coupons.filter((coupon: any) => isCouponApplicable(coupon, { salonId: effectiveSalonId, branchId: effectiveBranchId, serviceIds: serviceId ? [serviceId] : [], amount, vendorId })).map((coupon: any) => ({ ...coupon, assignments: couponAssignments(coupon), usageCount: coupon.redemptions.length }));
 }
 
 export async function validateCoupon(customerId: string, input: { code: string; salonId: string; branchId?: string; serviceIds?: string[]; amount: number; bookingAmount?: number; vendorId?: string }) {
@@ -51,11 +91,25 @@ export async function validateCoupon(customerId: string, input: { code: string; 
   if (!Number.isFinite(amount) || amount < 0) throw { status: 400, message: "A valid booking amount is required" };
   const contextSalon = await prisma.salon.findUnique({ where: { id: input.salonId }, select: { id: true, ownerId: true, parentId: true } });
   if (!contextSalon) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Salon is not valid" };
+  const rootSalonId = contextSalon.parentId ?? contextSalon.id;
+  if (!(await couponsEnabledForSalon(rootSalonId))) throw couponsModuleDisabled();
+  const branchModuleEnabled = await isBranchModuleEnabledForSalon(rootSalonId);
+  const effectiveSalonId = branchModuleEnabled ? input.salonId : rootSalonId;
+  const effectiveBranchId = branchModuleEnabled ? input.branchId : undefined;
   const vendorId = input.vendorId ?? contextSalon.ownerId;
-  if (input.branchId) { const branch = await prisma.salon.findUnique({ where: { id: input.branchId }, select: { parentId: true } }); if (!branch || branch.parentId !== input.salonId) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Branch does not belong to this salon" }; }
-  if (input.serviceIds?.length) { const serviceCount = await prisma.service.count({ where: { id: { in: input.serviceIds }, salonId: input.salonId, isActive: true } }); if (serviceCount !== input.serviceIds.length) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Service does not belong to this salon" }; }
+  if (effectiveBranchId) { const branch = await prisma.salon.findUnique({ where: { id: effectiveBranchId }, select: { parentId: true } }); if (!branch || branch.parentId !== rootSalonId) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Branch does not belong to this salon" }; }
+  if (input.serviceIds?.length) {
+    const serviceCount = await prisma.service.count({
+      where: {
+        id: { in: input.serviceIds },
+        salonId: branchModuleEnabled ? input.salonId : { in: [rootSalonId, ...(await prisma.salon.findMany({ where: { parentId: rootSalonId }, select: { id: true } })).map((branch) => branch.id)] },
+        isActive: true,
+      },
+    });
+    if (serviceCount !== input.serviceIds.length) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Service does not belong to this salon" };
+  }
   const coupon = await prisma.coupon.findFirst({ where: { code: String(input.code).trim().toUpperCase(), ...activeCouponWhere() }, include: couponInclude });
-  if (!coupon || !isCouponApplicable(coupon, { ...input, amount, vendorId })) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is not applicable" };
+  if (!coupon || !isCouponApplicable(coupon, { ...input, salonId: effectiveSalonId, branchId: effectiveBranchId, amount, vendorId })) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is not applicable" };
   if (amount < coupon.minimumOrderAmount) throw { status: 400, code: "COUPON_MINIMUM_NOT_MET", message: "Booking amount is below the coupon minimum" };
   const [usage, customerUsage] = await Promise.all([prisma.couponRedemption.count({ where: { couponId: coupon.id } }), prisma.couponRedemption.count({ where: { couponId: coupon.id, customerId } })]);
   if (coupon.usageLimit !== null && usage >= coupon.usageLimit) throw { status: 400, code: "COUPON_USAGE_LIMIT", message: "Coupon usage limit reached" };

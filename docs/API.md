@@ -314,3 +314,141 @@ These are returned by `GET /api/v1/rbac/permissions/me` for authenticated staff 
 4. **Fetch Booking Details**: `GET /api/v1/bookings/:id`
 5. **Print GST Invoice**: `GET /api/v1/gst/print/:bookingId`
 
+## 7. Inventory Units, Service Products, and Consumption
+
+Inventory product variants may optionally define `unitCategory`, `baseUnit`, `purchaseUnit`, `stockUnit`, `packageSize`, `defaultConsumptionQuantity`, and `defaultConsumptionUnit`. These fields are optional for compatibility with existing products. When configured, stock is stored in `stockUnit`; package purchases are converted using `packageSize`. For example, a variant with `purchaseUnit: "BOTTLE"`, `stockUnit: "ML"`, and `packageSize: 1000` adds 5000 ml for a purchase of five bottles. A product default is used when a service mapping omits its quantity or unit; an explicit service mapping always takes priority.
+
+Supported units include MG/G/KG, ML/L, PCS/PIECE/UNIT/NOS, PACK/PACKET/BOX/BOTTLE/TUBE/SET, CUSTOM, and INCH/FOOT/METRE. Unit conversions are restricted to compatible dimensions. Package units require a configured package size when converting to a stock unit. `CUSTOM` units require a custom unit name and do not convert to other dimensions without an explicit product conversion.
+
+### Unit and purchase endpoints
+
+- `GET /api/v1/inventory/units` — list supported units and their categories.
+- `GET /api/v1/inventory/units/conversions?quantity=1&fromUnit=L&toUnit=ML` — convert compatible units; incompatible dimensions return HTTP 400.
+- `POST /api/v1/inventory/stock/:id/purchases` — add a purchase to an existing stock record. Body:
+
+```json
+{
+  "quantity": "5",
+  "unit": "BOTTLE",
+  "remarks": "Supplier invoice 1024"
+}
+```
+
+The purchase updates stock and creates a `PURCHASE` inventory transaction in the same database transaction. Stock adjustment and transaction history are available through the existing salon/vendor stock and inventory report endpoints.
+
+- `GET /api/v1/inventory/transactions` — paginated transaction ledger. Supports `salonId`, `branchId`, `vendorId`, `productId`, `bookingId`, `invoiceId`, `customerId`, `staffId`, `serviceId`, `type`, `startDate`, `endDate`, `page`, and `limit`. Results are restricted to the authenticated user's inventory scope.
+
+### Legacy service product mappings
+
+Service create/update requests no longer require product-consumption configuration. Automatic consumption is configured on the salon- or branch-specific inventory stock item. Existing mapping endpoints and records remain available for backward compatibility, but are deprecated and are not used for automatic deductions.
+
+Mappings use the existing inventory stock records, so products can be scoped to a salon branch:
+
+- `GET /api/v1/services/:id/products` — list mapped products.
+- `POST /api/v1/services/:id/products` — add one mapping.
+- `PUT /api/v1/services/:id/products` — replace the service's complete mapping list with `{ "items": [...] }`.
+- `PUT /api/v1/services/:id/products/:mappingId` — update a mapping.
+- `DELETE /api/v1/services/:id/products/:mappingId` — remove a mapping.
+
+Mapping example:
+
+```json
+{
+  "productId": "00000000-0000-4000-8000-000000000010",
+  "variantId": "00000000-0000-4000-8000-000000000011",
+  "branchId": null,
+  "quantityPerService": "20",
+  "unit": "ML"
+}
+```
+
+Bulk replacement accepts the same mapping fields for each element of `items`; omit `quantityPerService` and/or `unit` to use the product default. The API rejects duplicate products/stock records, inactive or out-of-scope stock, incompatible units, and non-positive quantities. Product/variant selection resolves to the current salon or authorized branch stock.
+
+- `POST /api/v1/services/:id/inventory/copy` — copy active inventory mappings from another service in the same salon/branch scope. Body: `{ "sourceServiceId": "<uuid>" }`.
+
+### Inventory consumption settings and booking consumption
+
+Set defaults independently on each inventory stock record, including each branch-specific stock item:
+
+- `GET /api/v1/inventory/:id/consumption-settings`
+- `POST /api/v1/inventory/:id/consumption-settings`
+- `PUT /api/v1/inventory/:id/consumption-settings`
+
+The settings include the default quantity and unit, automatic deduction switch, minimum stock threshold, and low-stock notification switch. The stock record's existing `reorderLevel` remains the threshold source.
+
+Creating or rescheduling a booking does not deduct stock. The authoritative event is service completion: configured stock defaults are deducted transactionally, and repeated completion/API retries do not duplicate deductions. Eligible cancellation or reversal paths create compensating ledger entries. Extra product usage can be recorded with `POST /api/v1/inventory/consumption/extra`; provide an `Idempotency-Key` header and `bookingId`, then list audit records via `GET /api/v1/inventory/consumption/extra`. Each entry records its quantity, unit, reason, staff member, and timestamp. Extra usage is added to the inventory defaults rather than replacing them.
+
+A draft of actual consumption can be read or saved using:
+
+- `GET /api/v1/inventory/consumption?bookingId=:bookingId`
+- `POST /api/v1/inventory/consumption` with `{ "bookingId": "...", "items": [{ "serviceId": "...", "stockId": "...", "quantity": "20", "unit": "ML" }] }`
+- `PATCH /api/v1/bookings/:id/inventory-consumption` accepts an `items` array of consumption item `id`, actual `quantity`, and optional `adjustmentReason`. `PATCH /api/v1/bookings/:id/inventory-consumption/:consumptionId` accepts the same `quantity` and optional reason for one item. Actual quantities are converted to the product stock unit; ledger entries preserve default quantity, actual quantity, signed difference, and reason.
+
+Inventory, service, and branch permissions and subscription feature access are enforced by the authenticated APIs.
+
+The scoped stock summary, transaction ledger, low-stock list, and WhatsApp alert preferences/history are available at `/api/v1/inventory/stock-summary`, `/api/v1/inventory/transactions`, `/api/v1/inventory/low-stock`, `/api/v1/inventory/notifications`, and `/api/v1/inventory/notifications/settings`. Low-stock WhatsApp notifications use the existing WhatsApp message worker. Deploy and run it as a separate process with `npm run worker:whatsapp`; it is not started inside the HTTP server.
+
+## 8. Inventory Reports and Billing Upsells
+
+### Scheduled daily WhatsApp inventory report
+
+The WhatsApp worker (`npm run worker:whatsapp`) checks enabled report settings and sends reports on independent morning/evening schedules in the configured IANA timezone (default `Asia/Kolkata`). The 9:00 AM morning report covers the previous local calendar day; the 9:00 PM evening report covers the current local day. Each schedule can be enabled and timed separately. Reports are built from inventory ledger transactions and include opening/closing stock, receipts, returns, reversals, consumption, wastage, stock-outs, low-stock alerts, and service/staff summaries. Settings and report history can be scoped to an individual branch.
+
+Configure reports with an already connected WhatsApp number and an approved `UTILITY` template whose body includes `{{1}}`:
+
+- `GET /api/v1/inventory/reports/daily/settings?salonId=:salonId&branchId=:branchId` (`branchId` is optional).
+- `PUT /api/v1/inventory/reports/daily/settings` with `{ "salonId": "...", "branchId": "...", "connectionId": "...", "templateId": "...", "recipient": "+919876543210", "timezone": "Asia/Kolkata", "morningEnabled": true, "morningReportTime": "09:00", "eveningEnabled": true, "eveningReportTime": "21:00", "enabled": true }`. The legacy `reportTime` property remains accepted and sets the evening time when `eveningReportTime` is omitted.
+- `GET /api/v1/inventory/reports/daily/preview?salonId=:salonId&branchId=:branchId&reportDate=YYYY-MM-DD` generates a preview.
+- `POST /api/v1/inventory/reports/daily/test` with `{ "salonId": "...", "branchId": "..." }` queues a test message.
+- `GET /api/v1/inventory/reports/daily/history?salonId=:salonId&branchId=:branchId&period=MORNING&limit=30` (`branchId` and `period` are optional).
+- `POST /api/v1/inventory/reports/daily/history/:id/retry` retries a failed report.
+
+The report ledger has a unique `(salonId, scopeKey, reportDate, period)` key to prevent duplicate sends per salon/branch, local report date, and period. Reports use the existing WhatsApp message worker and webhook delivery updates; history status reflects the least-advanced delivery state across all message parts (`QUEUED`, `PROCESSING`, `SENT`, `DELIVERED`, `READ`, or `FAILED`). Unknown provider outcomes are marked failed and are never automatically resent; an authorized user may explicitly retry failed message parts. WhatsApp subscription, connection, template, salon scope, and RBAC checks apply.
+
+### Billing customer lookup and history
+
+- `GET /api/v1/billing/search-customer?search=...` searches customer name and mobile together. Use `name` and/or `mobile` for separate filters; the legacy `?mobile=...` request remains supported. Optional `salonId`, `branchId`, `page`, and `limit` filters are salon/branch scoped.
+- `GET /api/v1/billing/customers/:customerId/history` returns paginated issued-invoice visits, line items, assigned staff, payment methods, totals, and date/branch filters.
+- `GET /api/v1/billing/customers/:customerId/visits` returns the paginated visit rows, and `GET /api/v1/billing/customers/:customerId/summary` returns completed visit count, lifetime paid amount, outstanding balance, and the most recent visit/staff.
+
+Booking invoices are linked to their customer; direct invoices are linked when a unique matching customer is already associated with the salon. Existing invoice snapshots remain unchanged.
+
+### POS catalogs and invoice revisions
+
+- `GET /api/v1/billing/services?search=&categoryId=&branchId=&page=&limit=` returns active salon services with existing image URLs and configured prices.
+- `GET /api/v1/billing/products?search=&categoryId=&branchId=&page=&limit=` reuses the inventory catalog and returns active product variants, image, SKU/barcode, branch stock, selling price, and configured GST rate.
+- `GET /api/v1/billing/staff?search=&branchId=&page=&limit=` returns active staff available for individual invoice-item assignment.
+- Independent invoice product lines can use `variantId` to use the configured branch price and inventory record. Stock is deducted only when the invoice is issued; legacy `productId` snapshot-only lines remain supported.
+- `PATCH /api/v1/billing/invoices/:id` accepts an `Idempotency-Key`, a required `reason`, and `changes` with `ADD_SERVICE`, `ADD_PRODUCT`, `UPDATE`, or `REMOVE` actions. Issued invoices retain the original total and immutable before/after snapshots with actor and timestamp. Product additions and quantity changes update branch inventory and the inventory transaction ledger in the same transaction. GST mode and stored tax rates are not changed by revisions.
+- `GET /api/v1/billing/invoices/:id/revisions` returns invoice revision history. Revisions that would reduce the invoice below amounts already paid are rejected pending the established refund or customer-credit workflow.
+
+The payment confirmation response retains the payment fields and includes the updated invoice state, including paid amount and outstanding balance.
+
+### Per-service completion
+
+`PATCH /api/v1/bookings/:id/services/:bookingServiceId/status` accepts `{ "status": "PENDING" | "COMPLETED" | "CANCELLED" }`. Existing booking services retain their current completion behavior. Upsold services start as pending, do not consume stock while the invoice is a draft, and only consume their mapped inventory after completion with an issued invoice. Stock changes remain transactional and idempotent; completed-service inventory adjustments and reversals are recorded in the ledger.
+
+### Service recommendations and upselling
+
+- `GET /api/v1/billing/upsell-services?bookingId=:bookingId` returns active services available at the booking salon/branch, ranked using configured recommendations, category, and prior customer purchases. Results include price, duration, and mapped consumption estimates.
+- `PUT /api/v1/billing/upsell-recommendations` replaces configured recommendation pairs:
+
+```json
+{
+  "salonId": "00000000-0000-4000-8000-000000000001",
+  "items": [
+    {
+      "sourceServiceId": "00000000-0000-4000-8000-000000000002",
+      "recommendedServiceId": "00000000-0000-4000-8000-000000000003",
+      "priority": 10
+    }
+  ]
+}
+```
+
+- `POST /api/v1/billing/invoices/:id/add-services` adds services to a draft booking invoice. Compatibility alias: `POST /api/v1/billing/:id/add-services` accepts the requested `services` array. Include an `Idempotency-Key` header and objects with `serviceId`, `quantity`, optional `unitPrice` (must match the configured price), optional `discountAmount`, and optional `staffId`. The backend validates salon/branch availability, staff, price, and discount access; records invoice items and pending booking service rows; recalculates tax, totals, paid amount, and balance without changing payment records.
+- `DELETE /api/v1/billing/invoices/:id/upsell-services/:itemId` removes an upsold service before invoice finalization. Supply a unique `Idempotency-Key` header. The line item and audit history are retained; the booking service is cancelled and invoice totals are recalculated.
+- `GET /api/v1/billing/upsell-history?invoiceId=:invoiceId` returns add/remove audit history.
+
+All billing operations remain salon/branch scoped and require applicable Billing, Service, Inventory, and Staff permissions and subscription access. Draft upsell changes use the existing service history; issued invoice changes use the immutable invoice revision snapshots described above.
+

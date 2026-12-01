@@ -4,9 +4,11 @@ import { authenticate } from '../../common/middleware/auth.middleware';
 import { requirePermissionOrRoles } from '../../common/middleware/permission.middleware';
 import { validate } from '../../common/middleware/validate.middleware';
 import { dashboardStatsQuerySchema } from '../../validators/dashboard';
+import { checkModuleAccess } from '../subscription/module-access.middleware';
 
 const router = Router();
 const allowDashboard = requirePermissionOrRoles('dashboard.view', 'ADMIN', 'SUPER_ADMIN');
+const dashboardModule = checkModuleAccess('dashboard');
 
 /**
  * @swagger
@@ -105,12 +107,12 @@ const allowDashboard = requirePermissionOrRoles('dashboard.view', 'ADMIN', 'SUPE
  *     responses:
  *       200: { description: CSV export }
  */
-router.get('/stats', authenticate, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getStats);
-router.get('/filters', authenticate, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getFilters);
+router.get('/stats', authenticate, dashboardModule, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getStats);
+router.get('/filters', authenticate, dashboardModule, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getFilters);
 // Consolidated aliases used by the current admin/vendor dashboard clients.  Keep
 // the original endpoints above intact for existing consumers.
-router.get('/', authenticate, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getDashboard);
-router.get('/filter-options', authenticate, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getFilters);
-router.get('/export', authenticate, requirePermissionOrRoles('dashboard.export', 'ADMIN', 'SUPER_ADMIN'), validate({ query: dashboardStatsQuerySchema }), dashboardController.export);
+router.get('/', authenticate, dashboardModule, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getDashboard);
+router.get('/filter-options', authenticate, dashboardModule, allowDashboard, validate({ query: dashboardStatsQuerySchema }), dashboardController.getFilters);
+router.get('/export', authenticate, dashboardModule, requirePermissionOrRoles('dashboard.export', 'ADMIN', 'SUPER_ADMIN'), validate({ query: dashboardStatsQuerySchema }), dashboardController.export);
 
 export default router;

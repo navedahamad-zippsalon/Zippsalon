@@ -82,7 +82,7 @@ const resolveServiceLocation = async (
         } catch (error) {
             if (branchId && userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)
                 && typeof error === "object" && error !== null && "code" in error
-                && error.code === "INVALID_SALON_BRANCH_RELATIONSHIP") {
+                && ["INVALID_SALON_BRANCH_RELATIONSHIP", "SALON_ACCESS_DENIED"].includes(String(error.code))) {
                 throw { status: 403, code: "BRANCH_ACCESS_DENIED", message: "You do not have access to this branch." };
             }
             throw error;
@@ -113,7 +113,7 @@ const resolveServiceLocation = async (
     }
 
     let locationId = requestedSalon.id;
-    if (branchId) {
+    if (branchId && (isAdmin(userRoles) || branchSelection?.enabled)) {
         const branch = isAdmin(userRoles)
             ? await prisma.salon.findFirst({ where: { id: branchId, parentId: rootSalon.id }, select: { id: true } })
             : { id: branchSelection?.validatedBranchId };
@@ -131,8 +131,8 @@ const resolveServiceLocation = async (
             && !await hasSalonPermission(branch.id, userId, userRoles)) {
             throw { status: 403, code: "BRANCH_ACCESS_DENIED", message: "You do not have access to this branch." };
         }
-        locationId = isAdmin(userRoles) || branchSelection?.enabled ? branch.id : rootSalon.id;
-    } else if (branchSelection && !branchSelection.enabled && requestedSalon.parentId) {
+        locationId = branch.id;
+    } else if (branchSelection && !branchSelection.enabled) {
         locationId = rootSalon.id;
     }
 
@@ -196,21 +196,24 @@ export const createServiceService = async (salonId: string, userId: string, user
     }));
     if (file) processedImages.unshift({ url: await saveUploadedImage(file) });
 
-    return prisma.service.create({
-        data: {
-            salonId: targetSalonId,
-            name: data.name,
-            description: data.description,
-            categoryId: data.categoryId,
-            basePrice: parseFloat(data.basePrice),
-            baseDuration: parseInt(data.baseDuration),
-            isActive: data.isActive ?? true,
-            createdById: userId,
-            images: {
-                create: processedImages.slice(0, 3) // Limit to 3
-            }
-        },
-        include: { images: true, category: true }
+    return prisma.$transaction(async (tx) => {
+        const service = await tx.service.create({
+            data: {
+                salonId: targetSalonId,
+                name: data.name,
+                description: data.description,
+                categoryId: data.categoryId,
+                basePrice: parseFloat(data.basePrice),
+                baseDuration: parseInt(data.baseDuration),
+                isActive: data.isActive ?? true,
+                createdById: userId,
+                images: {
+                    create: processedImages.slice(0, 3)
+                }
+            },
+            include: { images: true, category: true }
+        });
+        return service;
     });
 };
 
@@ -253,7 +256,7 @@ export const updateServiceService = async (serviceId: string, userId: string, us
             });
         }
 
-        return tx.service.update({
+        const updatedService = await tx.service.update({
             where: { id: serviceId },
             data: {
                 salonId: targetSalonId,
@@ -267,6 +270,7 @@ export const updateServiceService = async (serviceId: string, userId: string, us
             },
             include: { images: true, category: true }
         });
+        return updatedService;
     });
     if (processedImages.length > 0) {
         const replacementUrls = new Set(processedImages.slice(0, 3).map(({ url }) => url));

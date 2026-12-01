@@ -7,6 +7,7 @@ import * as commerce from "./customer-commerce.service";
 import { getCustomerProfileStatus } from "./customer-profile.service";
 import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 import { z } from "zod";
+import { isPureCustomerUser } from "../../common/utils/role.util";
 
 const userId = (req: Request) => (req as any).user.userId as string;
 const send = (res: Response, data: unknown) => res.json({ success: true, data });
@@ -41,23 +42,30 @@ const customerAddressSchema = z.object({
 });
 const allowedSalons = async (id: string) => prisma.salonCustomer.findMany({ where: { userId: id, salon: { isActive: true } }, select: { salonId: true, salon: { select: { id: true, name: true, parentId: true, ownerId: true, address: true } } } });
 const requestedSalon = async (id: string, salonId?: string) => {
-  const mappings = await allowedSalons(id);
-  const selected = salonId ? mappings.find((item) => item.salonId === salonId) : mappings[0];
-  if (!selected) throw { status: 403, message: "You are not associated with this salon." };
-  return selected.salon;
+  if (salonId) {
+    const salon = await prisma.salon.findFirst({ where: { id: salonId, isActive: true }, select: { id: true, name: true, parentId: true, ownerId: true, address: true } });
+    if (!salon) throw { status: 404, message: "Salon not found or inactive" };
+    return salon;
+  }
+  const mappedSalon = (await allowedSalons(id))[0]?.salon;
+  if (mappedSalon) return mappedSalon;
+  const salon = await prisma.salon.findFirst({ where: { isActive: true, parentId: null }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, parentId: true, ownerId: true, address: true } });
+  if (!salon) throw { status: 404, message: "No active salon found" };
+  return salon;
 };
 const branchContextForSalon = async (salonId: string, requestedBranchId?: string) => {
   const salon = await prisma.salon.findUnique({
     where: { id: salonId },
-    select: { id: true, ownerId: true, parentId: true },
+    select: { id: true, ownerId: true, parentId: true, isActive: true },
   });
-  if (!salon) throw { status: 404, message: "Salon not found" };
+  if (!salon || !salon.isActive) throw { status: 404, message: "Salon not found or inactive" };
   const rootSalon = salon.parentId
-    ? await prisma.salon.findUnique({ where: { id: salon.parentId }, select: { id: true, ownerId: true } })
+    ? await prisma.salon.findUnique({ where: { id: salon.parentId }, select: { id: true, ownerId: true, isActive: true } })
     : salon;
-  if (!rootSalon) throw { status: 404, message: "Salon not found" };
+  if (!rootSalon || !rootSalon.isActive) throw { status: 404, message: "Salon not found or inactive" };
 
-  const selectedBranchId = requestedBranchId ?? (salon.parentId ? salon.id : undefined);
+  const enabled = await isBranchModuleEnabledForSalon(rootSalon.id);
+  const selectedBranchId = enabled ? requestedBranchId ?? (salon.parentId ? salon.id : undefined) : undefined;
   if (selectedBranchId) {
     const branch = await prisma.salon.findFirst({
       where: { id: selectedBranchId, parentId: rootSalon.id, isActive: true },
@@ -66,7 +74,6 @@ const branchContextForSalon = async (salonId: string, requestedBranchId?: string
     if (!branch) throw { status: 400, message: "Selected branch does not belong to this salon" };
   }
 
-  const enabled = await isBranchModuleEnabledForSalon(rootSalon.id);
   const branchIds = enabled
     ? selectedBranchId ? [selectedBranchId] : []
     : (await prisma.salon.findMany({ where: { parentId: rootSalon.id, isActive: true }, select: { id: true } })).map(({ id }) => id);
@@ -171,17 +178,126 @@ export async function profileDashboard(req: Request, res: Response, next: NextFu
 
 export async function availability(req: Request, res: Response, next: NextFunction) {
   try {
-    const requestedSalonId = String(req.params.salonId); const date = String(req.query.date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, message: "date must use YYYY-MM-DD" });
+    const requestedSalonId = String(req.params.salonId);
+    const date = String(req.query.date);
+    const parsedDate = new Date(`${date}T00:00:00.000Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+      return res.status(400).json({ success: false, message: "date must use a valid YYYY-MM-DD date" });
+    }
     const context = await branchContextForSalon(requestedSalonId, req.query.branchId ? String(req.query.branchId) : undefined);
     const salonId = context.rootSalon.id;
     const serviceIds = String(req.query.serviceIds ?? "").split(",").filter(Boolean);
-    const duration = serviceIds.length ? (await prisma.service.aggregate({ where: { id: { in: serviceIds }, salonId: { in: context.salonIds }, isActive: true }, _sum: { baseDuration: true } }))._sum.baseDuration ?? 30 : 30;
-    const staffId = req.query.staffId && req.query.staffId !== "ANY_AVAILABLE" ? String(req.query.staffId) : undefined;
-    const bookings = await prisma.booking.findMany({ where: { salonId, ...(context.branchId ? { branchId: context.branchId } : {}), ...(staffId ? { staffId } : {}), bookingDate: { gte: new Date(`${date}T00:00:00.000Z`), lt: new Date(`${date}T23:59:59.999Z`) }, status: { notIn: ["CANCELLED", "NO_SHOW"] } }, include: { services: { include: { service: true, combo: true } } } });
-    const blocked = bookings.map((booking) => { const length = booking.services.reduce((total, item) => total + (item.service?.baseDuration ?? item.combo?.duration ?? 0), 0) || 30; return { start: booking.bookingDate.getTime(), end: booking.bookingDate.getTime() + length * 60000 }; });
+    const uniqueServiceIds = [...new Set(serviceIds)];
+    const services = uniqueServiceIds.length
+      ? await prisma.service.findMany({
+        where: { id: { in: uniqueServiceIds }, salonId: { in: context.salonIds }, isActive: true },
+        select: { id: true, baseDuration: true },
+      })
+      : [];
+    if (services.length !== uniqueServiceIds.length) {
+      return res.status(400).json({ success: false, message: "One or more selected services are unavailable" });
+    }
+    const durations = new Map(services.map((service) => [service.id, service.baseDuration]));
+    const duration = serviceIds.length
+      ? serviceIds.reduce((sum, id) => sum + (durations.get(id) ?? 0), 0)
+      : 30;
+    const requestedStaffId = req.query.staffId ? String(req.query.staffId) : "ANY_AVAILABLE";
+    const staffId = ["ANY_AVAILABLE", "ANY"].includes(requestedStaffId.toUpperCase()) ? undefined : requestedStaffId;
+    const staffRows = await prisma.salonStaff.findMany({
+      where: {
+        salonId: { in: context.salonIds },
+        isActive: true,
+        ...(staffId ? { id: staffId } : {}),
+      },
+      select: {
+        id: true,
+        staffProfile: {
+          select: {
+            employmentStatus: true,
+            serviceAssignments: { select: { serviceId: true } },
+            workingSchedule: {
+              select: {
+                workingDays: true,
+                weeklyOffDays: true,
+                shiftStartTime: true,
+                shiftEndTime: true,
+                breakStartTime: true,
+                breakEndTime: true,
+                appointmentAvailability: true,
+                isActive: true,
+                maximumDailyBookings: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    if (staffId && (!staffRows.length || (staffRows[0].staffProfile && staffRows[0].staffProfile.employmentStatus !== "ACTIVE"))) {
+      return res.status(400).json({ success: false, code: "INVALID_BOOKING_STAFF", message: "Selected staff member is inactive or does not belong to this salon" });
+    }
+    const staffCandidates = staffRows.filter((staff) => !staff.staffProfile || staff.staffProfile.employmentStatus === "ACTIVE");
+
+    const dayStart = new Date(`${date}T00:00:00.000Z`);
+    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60_000);
+    const bookings = staffCandidates.length
+      ? await prisma.booking.findMany({
+        where: {
+          staffId: { in: staffCandidates.map((staff) => staff.id) },
+          bookingDate: { gte: new Date(dayStart.getTime() - 24 * 60 * 60_000), lt: dayEnd },
+          status: { notIn: ["CANCELLED", "NO_SHOW"] },
+        },
+        select: {
+          staffId: true,
+          bookingDate: true,
+          services: { select: { quantity: true, service: { select: { baseDuration: true } }, combo: { select: { duration: true } } } },
+        },
+      })
+      : [];
+    const dayName = new Date(`${date}T12:00:00.000Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+    const venue = context.branchId
+      ? await prisma.salon.findUnique({ where: { id: context.branchId }, select: { timings: true } })
+      : await prisma.salon.findUnique({ where: { id: salonId }, select: { timings: true } });
+    const timings = (venue?.timings as Record<string, { isOpen?: boolean; open?: string; close?: string }> | null) ?? {};
+    const dayTiming = timings[dayName.toLowerCase()];
+    const workOpen = dayTiming?.open ?? "09:00";
+    const workClose = dayTiming?.close ?? "18:00";
+    const parseMinutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
     const slots: Array<{ start: string; end: string; available: boolean }> = [];
-    for (let minutes = 9 * 60; minutes <= 18 * 60 - duration; minutes += 30) { const start = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`; const endMinutes = minutes + duration; const end = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`; const startAt = new Date(`${date}T${start}:00.000Z`).getTime(); const endAt = new Date(`${date}T${end}:00.000Z`).getTime(); slots.push({ start, end, available: !blocked.some((booking) => startAt < booking.end && endAt > booking.start) }); }
+    if (dayTiming?.isOpen !== false && (!Object.keys(timings).length || dayTiming)) {
+      for (let minutes = parseMinutes(workOpen); minutes + duration <= parseMinutes(workClose); minutes += 30) {
+        const start = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+        const endMinutes = minutes + duration;
+        const end = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
+        const startAt = dayStart.getTime() + minutes * 60_000;
+        const endAt = dayStart.getTime() + endMinutes * 60_000;
+        const available = !staffCandidates.length || staffCandidates.some((candidate) => {
+          const schedule = candidate.staffProfile?.workingSchedule;
+          if (candidate.staffProfile && candidate.staffProfile.employmentStatus !== "ACTIVE") return false;
+          if (schedule && (!schedule.isActive || !schedule.appointmentAvailability)) return false;
+          const assignments = candidate.staffProfile?.serviceAssignments.map((item) => item.serviceId) ?? [];
+          if (assignments.length && !uniqueServiceIds.every((id) => assignments.includes(id))) return false;
+          if (schedule?.weeklyOffDays.some((day) => day.toUpperCase() === dayName.toUpperCase())
+            || (schedule?.workingDays.length && !schedule.workingDays.some((day) => day.toUpperCase() === dayName.toUpperCase()))) return false;
+          if ((schedule?.shiftStartTime && start < schedule.shiftStartTime)
+            || (schedule?.shiftEndTime && end > schedule.shiftEndTime)
+            || (schedule?.breakStartTime && schedule?.breakEndTime
+              && start < schedule.breakEndTime && end > schedule.breakStartTime)) return false;
+          const candidateBookings = bookings.filter((booking) => booking.staffId === candidate.id);
+          if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined
+            && candidateBookings.filter((booking) => booking.bookingDate >= dayStart && booking.bookingDate < dayEnd).length >= schedule.maximumDailyBookings) return false;
+          return !candidateBookings.some((booking) => {
+            const length = booking.services.reduce(
+              (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 30) * item.quantity,
+              0,
+            );
+            const bookingEnd = booking.bookingDate.getTime() + length * 60_000;
+            return startAt < bookingEnd && endAt > booking.bookingDate.getTime();
+          });
+        });
+        slots.push({ start, end, available });
+      }
+    }
     return res.json({ success: true, data: { salonId, branchId: context.branchId ?? null, serviceIds, staffId: staffId ?? "ANY_AVAILABLE", date, durationMinutes: duration, slots } });
   } catch (error) { next(error); }
 }
@@ -225,7 +341,7 @@ export async function updateMe(req: Request, res: Response, next: NextFunction) 
 }
 export async function permissions(req: Request, res: Response, next: NextFunction) { try { return send(res, await getUserPermissions(userId(req))); } catch (e) { next(e); } }
 export async function menu(req: Request, res: Response, next: NextFunction) { try { const p = await getUserPermissions(userId(req)); return send(res, await getMenus(["CUSTOMER"], p, false, true)); } catch (e) { next(e); } }
-export async function salons(req: Request, res: Response, next: NextFunction) { try { return send(res, (await allowedSalons(userId(req))).map((item) => item.salon)); } catch (e) { next(e); } }
+export async function salons(_req: Request, res: Response, next: NextFunction) { try { return send(res, await prisma.salon.findMany({ where: { isActive: true, parentId: null }, orderBy: { name: "asc" }, select: publicSalonSelect })); } catch (e) { next(e); } }
 export async function branches(req: Request, res: Response, next: NextFunction) {
   try {
     const salons = (await allowedSalons(userId(req))).map((item) => item.salon).filter((salon) => salon.parentId);
@@ -268,6 +384,88 @@ export async function products(req: Request, res: Response, next: NextFunction) 
   } catch (e) { next(e); }
 }
 export async function bookings(req: Request, res: Response, next: NextFunction) { try { const rows = await prisma.booking.findMany({ where: { customerId: userId(req), ...(req.query.salonId ? { salonId: String(req.query.salonId) } : {}) }, include: { salon: { include: { images: true } }, branch: true, staff: { include: { user: true } }, services: { include: { service: true, combo: true } }, payments: true }, orderBy: { bookingDate: "desc" } }); return send(res, rows.map(bookingView)); } catch (e) { next(e); } }
+export async function bookingDetails(req: Request, res: Response, next: NextFunction) {
+  try {
+    const user = (req as any).user as { userId: string; roles: string[] };
+    const customerId = isPureCustomerUser(user.roles) ? user.userId : undefined;
+    const booking = await bookingService.getBookingDetailById(String(req.params.id), user, customerId);
+    if (!booking) return res.status(404).json({ success: false, message: "Booking not found" });
+    const completedPayments = booking.payments.filter((payment) => payment.status === "COMPLETED")
+      .reduce((sum, payment) => sum + payment.amount, 0);
+    const paymentStatus = completedPayments >= booking.finalAmount
+      ? "COMPLETED"
+      : completedPayments > 0 ? "PARTIALLY_PAID" : "PENDING";
+    const durationMinutes = booking.services.reduce(
+      (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 0) * item.quantity,
+      0,
+    );
+    const assignedStaff = (staff: typeof booking.staff) => staff ? {
+      id: staff.id,
+      name: fullName(staff.user),
+      profileImage: staff.staffProfile?.profilePhotoUrl ?? null,
+    } : null;
+    return res.json({
+      success: true,
+      message: "Booking details retrieved successfully",
+      data: {
+        id: booking.id,
+        bookingNumber: booking.bookingNumber,
+        bookingDate: booking.bookingDate,
+        bookingTime: booking.bookingDate,
+        endTime: new Date(booking.bookingDate.getTime() + durationMinutes * 60_000),
+        durationMinutes,
+        status: booking.status,
+        source: booking.bookingSource ?? booking.medium,
+        paymentStatus,
+        totalAmount: booking.totalAmount,
+        discount: booking.discountAmount,
+        tax: booking.totalTaxAmount,
+        finalAmount: booking.finalAmount,
+        salon: {
+          id: booking.salon.id,
+          name: booking.salon.name,
+          logo: booking.salon.images[0]?.url ?? null,
+          address: booking.salon.address,
+          phone: booking.salon.contacts[0]?.phone ?? null,
+          countryCode: booking.salon.contacts[0]?.countryCode ?? null,
+          location: booking.salon.address ? {
+            latitude: booking.salon.address.latitude,
+            longitude: booking.salon.address.longitude,
+          } : null,
+        },
+        branch: booking.branch,
+        customer: {
+          id: booking.customer.id,
+          fullName: fullName(booking.customer),
+          phone: booking.customer.phone,
+          countryCode: booking.customer.countryCode,
+          email: booking.customer.email,
+        },
+        services: booking.services.map((item) => ({
+          id: item.serviceId ?? item.comboId,
+          name: item.name,
+          duration: item.service?.baseDuration ?? item.combo?.duration ?? null,
+          price: item.price,
+          quantity: item.quantity,
+          staff: assignedStaff(item.staff),
+        })),
+        staff: assignedStaff(booking.staff),
+        payments: booking.payments.map((payment) => ({
+          id: payment.id,
+          method: payment.method,
+          transactionId: payment.transactionId,
+          amount: payment.amount,
+          status: payment.status,
+          completedAt: payment.completedAt,
+        })),
+        coupon: booking.coupon,
+        notes: booking.notes,
+        createdAt: booking.createdAt,
+        updatedAt: booking.updatedAt,
+      },
+    });
+  } catch (error) { next(error); }
+}
 export async function createBooking(req: Request, res: Response, next: NextFunction) {
   try {
     const customerId = userId(req);
@@ -289,14 +487,21 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
     ]);
     const serviceById = new Map(services.map((service) => [service.id, service])); const comboById = new Map(combos.map((combo) => [combo.id, combo]));
     if (!requestedItems.length || requestedItems.some((item: any) => (item.serviceId && !serviceById.has(item.serviceId)) || (item.comboId && !comboById.has(item.comboId)) || (!item.serviceId && !item.comboId))) return res.status(400).json({ success: false, message: "Select active services or packages from this salon" });
-    const items = requestedItems.map((item: any) => { const catalogItem: any = item.serviceId ? serviceById.get(item.serviceId) : comboById.get(item.comboId); return { serviceId: item.serviceId, comboId: item.comboId, name: catalogItem.name, price: item.serviceId ? catalogItem.basePrice : catalogItem.price }; });
-    const bookingAmount = items.reduce((sum: number, item: any) => sum + Number(item.price), 0);
+    const items = requestedItems.map((item: any) => { const catalogItem: any = item.serviceId ? serviceById.get(item.serviceId) : comboById.get(item.comboId); return { serviceId: item.serviceId, comboId: item.comboId, name: catalogItem.name, price: item.serviceId ? catalogItem.basePrice : catalogItem.price, quantity: item.quantity ?? 1 }; });
+    const bookingAmount = items.reduce((sum: number, item: any) => sum + Number(item.price) * item.quantity, 0);
     const coupon = req.body.couponCode ? await commerce.validateCoupon(customerId, { code: String(req.body.couponCode), vendorId: salon.ownerId, salonId: salon.id, branchId, serviceIds, amount: bookingAmount }) : undefined;
-    const result = await bookingService.createBooking(salon.id, { ...req.body, discount: 0, branchId, items, customerId, coupon, staffId: req.body.staffId === "ANY_AVAILABLE" ? undefined : req.body.staffId }, undefined, BookingMedium.APP);
+    const requestId = req.header("X-Request-ID") ?? String(res.getHeader("X-Request-ID") ?? "");
+    const result = await bookingService.createBooking(
+      salon.id,
+      { ...req.body, discount: 0, branchId, items, customerId, coupon, staffId: req.body.staffId === "ANY_AVAILABLE" ? undefined : req.body.staffId },
+      undefined,
+      BookingMedium.APP,
+      requestId || undefined,
+    );
     return res.status(201).json({ success: true, data: result });
   } catch (e) { next(e); }
 }
-export async function cancelBooking(req: Request, res: Response, next: NextFunction) { try { const booking = await prisma.booking.findFirst({ where: { id: String(req.params.id), customerId: userId(req) } }); if (!booking) return res.status(404).json({ success: false, message: "Booking not found" }); const result = await prisma.booking.update({ where: { id: booking.id }, data: { status: "CANCELLED" } }); return send(res, result); } catch (e) { next(e); } }
+export async function cancelBooking(req: Request, res: Response, next: NextFunction) { try { const booking = await prisma.booking.findFirst({ where: { id: String(req.params.id), customerId: userId(req) }, select: { id: true } }); if (!booking) return res.status(404).json({ success: false, message: "Booking not found" }); const result = await bookingService.cancelBooking(booking.id); return send(res, result); } catch (e) { next(e); } }
 export async function customerCoupons(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.listCoupons(userId(req), req.query.salonId as string | undefined, req.query.serviceId as string | undefined, req.query.branchId as string | undefined, req.query.bookingAmount ? Number(req.query.bookingAmount) : undefined, req.query.vendorId as string | undefined)); } catch (e) { next(e); } }
 export async function validateCoupon(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.validateCoupon(userId(req), req.body)); } catch (e) { next(e); } }
 export async function customerReviews(req: Request, res: Response, next: NextFunction) { try { const result = req.query.staffId ? await commerce.reviewsForStaff(String(req.query.staffId)) : await commerce.reviewsForSalon(String(req.params.salonId)); return send(res, result); } catch (e) { next(e); } }

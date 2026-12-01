@@ -61,6 +61,9 @@ export async function resolveBranchSelection(
         throw { status: 403, code: "SALON_ACCESS_DENIED", message: "You do not have access to this salon." };
     }
 
+    const enabled = await isBranchModuleEnabled(vendorId);
+    if (!enabled) return { enabled: false };
+
     let branchId: string | undefined;
     if (requestedBranchId) {
         const branch = await prisma.salon.findFirst({
@@ -73,8 +76,7 @@ export async function resolveBranchSelection(
         branchId = branch.id;
     }
 
-    const enabled = await isBranchModuleEnabled(vendorId);
-    return { enabled, branchId: enabled ? branchId : undefined, validatedBranchId: branchId };
+    return { enabled, branchId, validatedBranchId: branchId };
 }
 
 export async function isBranchModuleEnabledForSalon(salonId: string): Promise<boolean> {

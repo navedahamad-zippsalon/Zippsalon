@@ -1,9 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { getEffectivePermissions } from "../../modules/rbac/rbac.service";
-import { isBranchModuleEnabledForActor } from "../../modules/salon/branch-access.service";
 import logger from "../../infrastructure/logger/logger";
-import type { AuthRequest } from "./auth.middleware";
-import { prisma } from "../../infrastructure/database/prisma";
+import { checkModuleAccess } from "../../modules/subscription/module-access.middleware";
 
 const requestedSalonId = (req: Request, user: { salonId?: string }) =>
     String(req.params.branchId ?? req.params.salonId ?? req.query.branchId ?? req.query.salonId
@@ -51,19 +49,7 @@ export const requirePermission = (requiredPermission: string) => {
     };
 };
 
-export const requireBranchModule = async (req: Request, res: Response, next: NextFunction) => {
-    const user = (req as AuthRequest).user;
-    if (!user) {
-        return res.status(401).json({ success: false, message: req.t?.("errors.unauthorized") ?? "Unauthorized", messageKey: "errors.unauthorized" });
-    }
-
-    try {
-        if (await isBranchModuleEnabledForActor(user, user.salonId)) return next();
-        return permissionDenied(req, res, "branch.view");
-    } catch (error) {
-        return next(error);
-    }
-};
+export const requireBranchModule = checkModuleAccess("branch_management", "branch.view");
 
 export const requirePermissionOrRoles = (
     requiredPermission: string,
@@ -79,17 +65,6 @@ export const requirePermissionOrRoles = (
             const roles = Array.isArray(user.roles) ? user.roles : [];
             const roleAllowed = roles.some((role: string) => allowedRoles.includes(role));
             if (roleAllowed && roles.some((role: string) => ["ADMIN", "SUPER_ADMIN"].includes(role))) return next();
-            if (roleAllowed && roles.includes("VENDOR")) {
-                const denied = await prisma.userPermission.findFirst({
-                    where: {
-                        userId: user.userId,
-                        isAllowed: false,
-                        permission: { action: requiredPermission },
-                    },
-                    select: { id: true },
-                });
-                if (!denied) return next();
-            }
             const permissions = await getEffectivePermissions(user.userId, requestedSalonId(req, user));
             if (permissions.includes(requiredPermission)) {
                 return next();
