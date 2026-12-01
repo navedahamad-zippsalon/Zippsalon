@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { nearbySalonQuerySchema } = require("../dist/validators/customer-discovery");
+const { nearbySalonQuerySchema, topRatedSalonQuerySchema } = require("../dist/validators/customer-discovery");
 const { haversineDistanceKm, discoverNearbySalons } = require("../dist/modules/customer/customer-discovery.service");
 const { prisma } = require("../dist/infrastructure/database/prisma");
 
@@ -10,8 +10,28 @@ test("nearby salon queries coerce coordinates and reject invalid GPS values", ()
   assert.equal(query.latitude, 28.6139);
   assert.equal(query.radius, 5);
   assert.equal(query.limit, 20);
+  assert.equal(nearbySalonQuerySchema.parse({
+    latitude: 28.6139,
+    longitude: 77.209,
+    category: "Hair",
+  }).category, "Hair");
+  assert.equal(nearbySalonQuerySchema.safeParse({
+    latitude: 28.6139,
+    longitude: 77.209,
+    categoryId: "not-a-uuid",
+  }).success, false);
   assert.equal(nearbySalonQuerySchema.safeParse({ latitude: "-90.01", longitude: "0" }).success, false);
   assert.equal(nearbySalonQuerySchema.safeParse({ latitude: "0", longitude: "180.01" }).success, false);
+});
+
+test("top-rated salon queries validate pagination and optional search/category filters", () => {
+  assert.deepEqual(topRatedSalonQuerySchema.parse({ category: "Hair", page: "2", limit: "50" }), {
+    page: 2,
+    limit: 50,
+    category: "Hair",
+  });
+  assert.equal(topRatedSalonQuerySchema.safeParse({ page: 0 }).success, false);
+  assert.equal(topRatedSalonQuerySchema.safeParse({ limit: 101 }).success, false);
 });
 
 test("Haversine distance returns the expected equatorial distance", () => {

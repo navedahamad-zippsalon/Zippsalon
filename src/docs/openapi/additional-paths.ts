@@ -777,6 +777,8 @@ additionalOpenapiPaths["/api/v1/customer/salons/nearby"] = {
       { name: "cursor", in: "query", schema: { type: "string" }, description: "Opaque continuation token returned by the previous response." },
       { name: "search", in: "query", schema: { type: "string", maxLength: 120 }, description: "Match salon name, city, or street address." },
       { name: "city", in: "query", schema: { type: "string", maxLength: 120 }, description: "Filter to a city name." },
+      { name: "categoryId", in: "query", schema: { type: "string", format: "uuid" }, description: "Filter to salons offering active services in this service category." },
+      { name: "category", in: "query", schema: { type: "string", maxLength: 120 }, description: "Case-insensitive service category name. If categoryId is also supplied, both must identify the same category." },
       { name: "serviceIds", in: "query", schema: { type: "string", example: "uuid1,uuid2" }, description: "Comma-separated service UUIDs; all requested services must be offered." },
       { name: "minRating", in: "query", schema: { type: "number", minimum: 0, maximum: 5 } },
       { name: "isOpen", in: "query", schema: { type: "boolean" } },

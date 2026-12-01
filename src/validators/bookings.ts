@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { BookingStatus, InventoryConsumptionUnit, PaymentMethod } from "@prisma/client";
 
+const bookingDateTimeSchema = z.string().datetime({ offset: true });
+
 export const createBookingSchema = z.object({
     vendorId: z.string().uuid().optional(),
     salonId: z.string().uuid().optional(),
@@ -30,7 +32,7 @@ export const createBookingSchema = z.object({
         (value) => value === "ANY_AVAILABLE" || value === "" || value === null ? undefined : value,
         z.string().uuid().optional(),
     ),
-    bookingDate: z.string().min(1, "Booking date is required"),
+    bookingDate: bookingDateTimeSchema,
     notes: z.string().optional(),
     couponCode: z.string().trim().min(1).optional(),
     discount: z.number().min(0).max(100).optional(),
@@ -61,7 +63,7 @@ export const customerBookingCreateSchema = z.object({
         (value) => typeof value === "string" && ["ANY_AVAILABLE", "ANY"].includes(value.trim().toUpperCase()) ? undefined : value,
         z.string().uuid().optional(),
     ),
-    bookingDate: z.string().min(1).max(64),
+    bookingDate: bookingDateTimeSchema,
     notes: z.string().max(2000).optional(),
     couponCode: z.string().trim().min(1).max(100).optional(),
     items: z.array(z.object({
@@ -73,9 +75,13 @@ export const customerBookingCreateSchema = z.object({
     })).min(1).max(50),
 }).passthrough();
 
+export const customerBookingCancellationSchema = z.object({
+    reason: z.string().trim().min(1).max(500).optional(),
+}).strict();
+
 export const updateBookingSchema = z.object({
     status: z.nativeEnum(BookingStatus).optional(),
-    bookingDate: z.string().optional(),
+    bookingDate: bookingDateTimeSchema.optional(),
     staffId: z.string().uuid().optional(),
     notes: z.string().optional(),
     totalAmount: z.number().nonnegative().or(z.string().regex(/^\d+(\.\d+)?$/)).optional(),

@@ -4,10 +4,10 @@ import { requirePermission, requirePermissionOrRoles } from "../../common/middle
 import * as c from "./customer-api.controller";
 import { requireCompletedProfileExceptOnboarding } from "./customer-profile.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
-import { nearbySalonQuerySchema } from "../../validators/customer-discovery";
+import { nearbySalonQuerySchema, topRatedSalonQuerySchema } from "../../validators/customer-discovery";
 import { nearbySalons } from "./customer-discovery.controller";
 import { uuidParam } from "../../validators/common";
-import { customerBookingCreateSchema } from "../../validators/bookings";
+import { customerBookingCancellationSchema, customerBookingCreateSchema } from "../../validators/bookings";
 import { isPureCustomerUser } from "../../common/utils/role.util";
 
 const router = Router();
@@ -31,8 +31,20 @@ const bookingDetailPermission = (req: import("express").Request, res: import("ex
  *     parameters:
  *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
  *     responses:
- *       200: { description: Booking, salon, customer, services, staff, and payment details }
+ *       200:
+ *         description: Booking, salon, customer, services, staff, payments, and only the authenticated customer's published review (or null).
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 id: "BOOKING_ID"
+ *                 status: "DONE"
+ *                 review: { id: "REVIEW_ID", rating: 5, comment: "Excellent service!", createdAt: "2026-12-01T10:00:00.000Z" }
+ *       401: { description: Authentication required }
+ *       400: { description: Invalid booking ID }
  *       404: { description: Booking not found or not accessible }
+ *       500: { description: Unable to load booking details }
  */
 router.get("/bookings/:id", authenticate, bookingDetailPermission, validate({ params: uuidParam() }), c.bookingDetails);
 router.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExceptOnboarding);
@@ -53,6 +65,8 @@ router.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExce
  *       - { in: query, name: cursor, schema: { type: string, description: Opaque cursor returned by the previous response } }
  *       - { in: query, name: search, schema: { type: string, maxLength: 120 } }
  *       - { in: query, name: city, schema: { type: string, maxLength: 120 } }
+ *       - { in: query, name: categoryId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: category, schema: { type: string, maxLength: 120 } }
  *       - { in: query, name: serviceIds, schema: { type: string, example: "uuid1,uuid2" } }
  *       - { in: query, name: minRating, schema: { type: number, minimum: 0, maximum: 5 } }
  *       - { in: query, name: isOpen, schema: { type: boolean } }
@@ -110,9 +124,64 @@ router.get("/salons/nearby", validate({ query: nearbySalonQuerySchema }), nearby
  *       - { in: query, name: search, schema: { type: string } }
  *       - { in: query, name: page, schema: { type: integer, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, default: 20 } }
- *     responses: { 200: { description: Customer home payload } }
+ *     responses:
+ *       200:
+ *         description: Existing customer home payload with actual salon ratings and up to three active paid-plan top-rated salons.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 topRatedSalons:
+ *                   - id: "SALON_ID"
+ *                     name: "Premium Beauty Salon"
+ *                     rating: 4.9
+ *                     reviewCount: 125
+ *                     subscriptionType: "Premium"
+ *                     distance: 2.5
+ *                 nearbySalons:
+ *                   - id: "NEARBY_SALON_ID"
+ *                     name: "Nearby Salon"
+ *                     rating: 4.5
+ *                     reviewCount: 42
+ *       401: { description: Authentication required }
+ *       500: { description: Unable to load the customer home feed }
  */
 router.get("/home", c.home);
+/**
+ * @swagger
+ * /api/v1/customer/salons/top-rated:
+ *   get:
+ *     summary: List top-rated salons with active paid subscriptions
+ *     description: Returns active root salons with at least one published review and an active, unexpired, non-free owner subscription. Results are ordered by average rating then review count.
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+ *       - { in: query, name: search, schema: { type: string, maxLength: 120 } }
+ *       - { in: query, name: categoryId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: category, schema: { type: string, maxLength: 120 } }
+ *     responses:
+ *       200:
+ *         description: Paginated top-rated salons with actual published review ratings.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 salons:
+ *                   - id: "SALON_ID"
+ *                     name: "Luxury Hair Studio"
+ *                     rating: 4.9
+ *                     reviewCount: 150
+ *                     distance: null
+ *                 pagination: { page: 1, limit: 10, total: 25, totalPages: 3, hasNextPage: true, hasPreviousPage: false }
+ *       400: { description: Invalid pagination or service category filter }
+ *       401: { description: Authentication required }
+ *       500: { description: Unable to load top-rated salons }
+ */
+router.get("/salons/top-rated", validate({ query: topRatedSalonQuerySchema }), c.topRatedSalons);
 /** @swagger
  * /api/v1/customer/salons/{salonId}:
  *   get:
@@ -190,9 +259,54 @@ router.get("/salons", c.salons);
 router.get("/branches", c.branches);
 router.get("/services", requirePermission("customer.services.view"), c.services);
 router.get("/products", requirePermission("customer.products.view"), c.products);
-/** @swagger /api/v1/customer/bookings: { get: { summary: List customer bookings, tags: [Customer], security: [{ bearerAuth: [] }], responses: { 200: { description: "Bookings include medium; APP is Mobile App and ONLINE is Web." } } } } */
+/**
+ * @swagger
+ * /api/v1/customer/bookings:
+ *   get:
+ *     summary: List the authenticated customer's bookings and personal reviews
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200:
+ *         description: Booking list with the current customer's published review for each booking, or null when not reviewed.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 - id: "BOOKING_ID"
+ *                   status: "DONE"
+ *                   review: { id: "REVIEW_ID", rating: 5, comment: "Excellent service!", createdAt: "2026-12-01T10:00:00.000Z" }
+ *       401: { description: Authentication required }
+ *       500: { description: Unable to load customer bookings }
+ */
 router.get("/bookings", requirePermission("customer.bookings.view"), c.bookings);
-/** @swagger /api/v1/customer/bookings: { post: { summary: Create a booking from the customer app, description: "medium is assigned server-side as APP; client-supplied values are ignored.", tags: [Customer], security: [{ bearerAuth: [] }], responses: { 201: { description: "Booking created with medium APP." } } } } */
+/** @swagger /api/v1/customer/bookings: { post: { summary: Create a booking from the customer app, description: "medium is assigned server-side as APP; client-supplied values are ignored. Booking date and time must be in the future.", tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { "application/json": { schema: { type: object, required: [salonId, bookingDate, items], properties: { salonId: { type: string, format: uuid }, bookingDate: { type: string, format: date-time, example: "2026-12-02T15:00:00.000Z" }, items: { type: array, items: { type: object } } } } } } }, responses: { 201: { description: "Booking created with medium APP." }, 400: { description: "Invalid or past booking date/time." }, 401: { description: "Authentication required." }, 500: { description: "Unable to create the booking." } } } } */
 router.post("/bookings", requirePermission("customer.bookings.create"), validate({ body: customerBookingCreateSchema }), c.createBooking);
-router.post("/bookings/:id/cancel", requirePermission("customer.bookings.cancel"), c.cancelBooking);
+/**
+ * @swagger
+ * /api/v1/customer/bookings/{id}/cancel:
+ *   post:
+ *     summary: Cancel the authenticated customer's booking
+ *     description: Cancellation reason is optional and is saved without replacing existing booking notes.
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           example: { reason: "Change of plans" }
+ *           schema:
+ *             type: object
+ *             properties: { reason: { type: string, minLength: 1, maxLength: 500 } }
+ *     responses:
+ *       200: { description: Booking cancelled with saved cancellation reason }
+ *       400: { description: Invalid cancellation reason }
+ *       401: { description: Authentication required }
+ *       404: { description: Booking not found or not owned by the customer }
+ *       500: { description: Unable to cancel booking }
+ */
+router.post("/bookings/:id/cancel", requirePermission("customer.bookings.cancel"), validate({ params: uuidParam(), body: customerBookingCancellationSchema }), c.cancelBooking);
 export default router;

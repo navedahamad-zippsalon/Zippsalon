@@ -15,6 +15,23 @@ import { syncBookingInventoryConsumption } from '../inventory/service-consumptio
 type BookingActor = { userId: string; roles: string[] };
 type BookingPriceItem = { price: number | string; quantity?: number };
 
+export function validateFutureBookingDate(value: string | Date, now = Date.now()) {
+  if (typeof value === "string" && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) {
+    throw { status: 400, code: "INVALID_BOOKING_DATE", message: "Booking date and time must include a timezone." };
+  }
+  const bookingDate = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(bookingDate.getTime())) {
+    throw { status: 400, code: "INVALID_BOOKING_DATE", message: "Invalid booking date and time." };
+  }
+  if (bookingDate.getTime() < now) {
+    throw { status: 400, code: "BOOKING_DATE_IN_PAST", message: "Booking date and time cannot be in the past." };
+  }
+  return bookingDate;
+}
+
+const cancellationReasonFromNotes = (notes: string | null | undefined) =>
+  notes?.split("\n").find((line) => line.startsWith("Cancellation reason: "))?.slice("Cancellation reason: ".length) ?? null;
+
 const calculateBookingSubtotal = (items: BookingPriceItem[]) =>
   items.reduce((sum, item) => sum + Number(item.price) * Number(item.quantity ?? 1), 0);
 
@@ -836,6 +853,13 @@ export const bookingService = {
           select: { id: true, method: true, transactionId: true, amount: true, status: true, completedAt: true, createdAt: true },
           orderBy: { createdAt: "asc" },
         },
+        ...(customerId ? {
+          reviews: {
+            where: { customerId, status: "PUBLISHED" },
+            select: { id: true, rating: true, comment: true, createdAt: true },
+            take: 1,
+          },
+        } : {}),
         coupon: { select: { id: true, code: true, title: true } },
       },
     });
@@ -887,9 +911,8 @@ export const bookingService = {
       : null;
     const effectiveSalonId = location?.salonId ?? salonId;
     const effectiveBranchId = location?.branchId ?? branchId ?? null;
-    if (!bookingDate || Number.isNaN(new Date(bookingDate).getTime())) {
-      throw { status: 400, message: "A valid booking date is required" };
-    }
+    if (!bookingDate) throw { status: 400, message: "A valid booking date is required" };
+    const bookingDateValue = validateFutureBookingDate(bookingDate);
     if (!Array.isArray(items) || items.length === 0) {
       throw { status: 400, message: "At least one service is required" };
     }
@@ -986,7 +1009,6 @@ export const bookingService = {
         : comboById.get(item.comboId)?.duration ?? 30;
       return sum + duration * Number(item.quantity ?? 1);
     }, 0));
-    const bookingDateValue = new Date(bookingDate);
     const dayName = new Date(Date.UTC(bookingDateValue.getUTCFullYear(), bookingDateValue.getUTCMonth(), bookingDateValue.getUTCDate(), 12))
       .toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toLowerCase();
     const timing = (venue?.timings as Record<string, { isOpen?: boolean; open?: string; close?: string }> | null)?.[dayName];
@@ -1179,10 +1201,9 @@ export const bookingService = {
   },
 
   async updateBooking(id: string, payload: any, actor?: BookingActor) {
-    if (payload.bookingDate !== undefined
-      && (typeof payload.bookingDate !== 'string' || Number.isNaN(new Date(payload.bookingDate).getTime()))) {
-      throw { status: 400, code: 'INVALID_BOOKING_DATE', message: 'Enter a valid booking date and time.' };
-    }
+    const rescheduledDate = payload.bookingDate !== undefined
+      ? validateFutureBookingDate(payload.bookingDate)
+      : undefined;
     const booking = await prisma.booking.findUnique({
       where: { id },
       include: {
@@ -1238,6 +1259,7 @@ export const bookingService = {
     for (const field of ['status', 'bookingDate', 'staffId', 'notes'] as const) {
       if (payload[field] !== undefined) updateData[field] = payload[field];
     }
+    if (rescheduledDate) updateData.bookingDate = rescheduledDate;
     if (totalAmount !== undefined) updateData.totalAmount = totalAmount;
     if (discount !== undefined) updateData.discount = discount;
     if (location) {
@@ -1458,16 +1480,32 @@ export const bookingService = {
     });
   },
 
-  async cancelBooking(id: string, actor?: BookingActor) {
+  async cancelBooking(id: string, actorOrReason?: BookingActor | string, suppliedReason?: string) {
+    const actor = typeof actorOrReason === "string" ? undefined : actorOrReason;
+    const reason = typeof actorOrReason === "string" ? actorOrReason : suppliedReason;
+    if (reason !== undefined && (reason.trim().length === 0 || reason.trim().length > 500)) {
+      throw { status: 400, code: "INVALID_CANCELLATION_REASON", message: "Cancellation reason must contain 1 to 500 characters." };
+    }
     if (actor) await assertBookingAccess(id, actor, 'cancel');
     return prisma.$transaction(async (tx) => {
+      const current = await tx.booking.findUnique({ where: { id }, select: { notes: true } });
+      if (!current) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+      const reasonNote = reason?.trim()
+        ? `Cancellation reason: ${reason.trim()}`
+        : undefined;
+      const notes = reasonNote
+        ? [current.notes?.trim(), reasonNote].filter(Boolean).join("\n")
+        : current.notes;
       const booking = await tx.booking.update({
         where: { id },
-        data: { status: BookingStatus.CANCELLED },
+        data: { status: BookingStatus.CANCELLED, ...(reasonNote ? { notes } : {}) },
       });
       await cancelBookingFinance(id, tx);
       await syncBookingInventoryConsumption(tx, id, false, actor?.userId, { discardDraft: true });
-      return booking;
+      return {
+        ...booking,
+        cancellationReason: cancellationReasonFromNotes(booking.notes),
+      };
     });
   },
 };

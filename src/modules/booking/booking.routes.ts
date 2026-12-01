@@ -270,6 +270,7 @@ router.delete('/:id/inventory-consumption/:consumptionId', allow('inventory.edit
  *               bookingDate:
  *                 type: string
  *                 format: date-time
+ *                 description: Must be a valid future date and time; past appointments are rejected.
  *               couponCode:
  *                 type: string
  *                 description: Optional coupon code; discount and final amount are calculated server-side
@@ -282,6 +283,9 @@ router.delete('/:id/inventory-consumption/:consumptionId', allow('inventory.edit
  *     responses:
  *       201:
  *         description: Booking created
+ *       400: { description: Invalid or past booking date/time }
+ *       401: { description: Authentication required }
+ *       500: { description: Unable to save booking right now }
  */
 router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), validate({ params: uuidParam("salonId"), body: createBookingSchema }), bookingController.createBooking);
 
@@ -302,9 +306,15 @@ router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), v
  *         application/json:
  *           schema:
  *             type: object
+ *             properties:
+ *               bookingDate: { type: string, format: date-time, description: If supplied, the rescheduled appointment must be in the future. }
  *     responses:
  *       200:
  *         description: Booking updated
+ *       400: { description: Invalid or past rescheduled booking date/time }
+ *       401: { description: Authentication required }
+ *       404: { description: Booking not found }
+ *       500: { description: Unable to update booking }
  *   put:
  *     summary: Update booking details
  *     tags: [Bookings]
@@ -315,7 +325,7 @@ router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), v
  *       content:
  *         application/json:
  *           schema: { type: object }
- *     responses: { 200: { description: Booking updated }, 409: { description: Inventory stock is insufficient when completing the booking } }
+ *     responses: { 200: { description: Booking updated }, 400: { description: Invalid or past rescheduled booking date/time }, 401: { description: Authentication required }, 404: { description: Booking not found }, 409: { description: Inventory stock is insufficient when completing the booking }, 500: { description: Unable to update booking } }
  * /api/v1/bookings/{id}/status:
  *   patch:
  *     summary: Change booking status and process inventory only when completed

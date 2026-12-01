@@ -4,6 +4,7 @@ import { prisma } from "../../infrastructure/database/prisma";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import type { NearbySalonQuery } from "../../validators/customer-discovery";
 import { isBranchModuleEnabled } from "../salon/branch-access.service";
+import { resolveServiceCategoryFilter } from "./customer-salon-category.service";
 
 type DiscoveryCursor = {
   version: 1;
@@ -64,6 +65,8 @@ const requestFingerprint = (query: NearbySalonQuery, startIndex: number) => cryp
     startIndex,
     search: query.search?.toLocaleLowerCase() ?? null,
     city: query.city?.toLocaleLowerCase() ?? null,
+    categoryId: query.categoryId ?? null,
+    category: query.category?.toLocaleLowerCase() ?? null,
     serviceIds: [...query.serviceIds].sort(),
     minRating: query.minRating ?? null,
     isOpen: query.isOpen ?? null,
@@ -195,6 +198,7 @@ async function queryRadiusBand(
   limit: number,
   cursor?: DiscoveryCursor,
   offset = 0,
+  categoryId?: string,
 ) {
   const maxRadiusMeters = customerDiscoveryConfig.maximumRadiusKm * 1000;
   const upperRadiusMeters = upperRadiusKm * 1000;
@@ -232,6 +236,15 @@ async function queryRadiusBand(
             )
           )
       ) = ${query.serviceIds.length}`
+    : Prisma.empty;
+  const categoryFilter = categoryId
+    ? Prisma.sql`AND EXISTS (
+        SELECT 1
+        FROM "Service" category_service
+        WHERE category_service."isActive" = TRUE
+          AND category_service."categoryId" = ${categoryId}
+          AND category_service."salonId" IN (s."id", COALESCE(s."parentId", s."id"))
+      )`
     : Prisma.empty;
   const ratingFilter = query.minRating === undefined
     ? Prisma.empty
@@ -315,6 +328,7 @@ async function queryRadiusBand(
         SELECT AVG(review."rating")::double precision AS rating, COUNT(*)::integer AS review_count
         FROM "Review" review
         WHERE review."status" = 'PUBLISHED'
+          AND review."rating" BETWEEN 1 AND 5
           AND review."salonId" = COALESCE(s."parentId", s."id")
           AND (s."parentId" IS NULL OR review."branchId" = s."id" OR review."branchId" IS NULL)
       ) review_summary ON TRUE
@@ -340,6 +354,7 @@ async function queryRadiusBand(
         ${cityFilter}
         ${searchFilter}
         ${serviceFilter}
+        ${categoryFilter}
     ),
     eligible AS MATERIALIZED (
       SELECT * FROM raw_candidates
@@ -370,6 +385,7 @@ async function queryRadiusBand(
 }
 
 export async function discoverNearbySalons(query: NearbySalonQuery) {
+  const categoryId = await resolveServiceCategoryFilter(query.categoryId, query.category);
   const startIndex = initialRadiusIndex(query.radius);
   const fingerprint = requestFingerprint(query, startIndex);
   const cursor = query.cursor ? decodeCursor(query.cursor, fingerprint) : undefined;
@@ -390,6 +406,7 @@ export async function discoverNearbySalons(query: NearbySalonQuery) {
       query.limit,
       currentCursor,
       offset,
+      categoryId,
     );
     resultRows = queryRows.filter((row) => row.location_id !== null);
     if (resultRows.length

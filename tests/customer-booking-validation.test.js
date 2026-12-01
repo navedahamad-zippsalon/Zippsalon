@@ -6,12 +6,13 @@ const {
   customerLookupSchema,
 } = require("../dist/validators/customers");
 const { createBookingSchema } = require("../dist/validators/bookings");
-const { customerBookingCreateSchema } = require("../dist/validators/bookings");
+const { customerBookingCreateSchema, customerBookingCancellationSchema } = require("../dist/validators/bookings");
 const { loginSchema } = require("../dist/modules/auth/auth.validation");
 const { resolveSalonCustomer } = require("../dist/modules/customer/customer.service");
 const { customerService } = require("../dist/modules/customer/customer.service");
 const { customerController } = require("../dist/modules/customer/customer.controller");
 const { bookingService } = require("../dist/modules/booking/booking.service");
+const { validateFutureBookingDate } = require("../dist/modules/booking/booking.service");
 const { bookingController } = require("../dist/modules/booking/booking.controller");
 
 const salonId = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
@@ -39,11 +40,33 @@ test("customer booking validation normalizes ANY_AVAILABLE and preserves quantit
   });
   assert.equal(parsed.staffId, undefined);
   assert.equal(parsed.items[0].quantity, 2);
+  assert.equal(customerBookingCreateSchema.safeParse({
+    salonId,
+    bookingDate: "2026-11-26T11:00:00",
+    items: [{ serviceId: staffId }],
+  }).success, false);
   assert.throws(() => customerBookingCreateSchema.parse({
     salonId,
     bookingDate: "2026-11-26T11:00:00.000Z",
     items: [{ serviceId: staffId, comboId: salonId }],
   }));
+});
+
+test("booking date guard rejects invalid and past instants while allowing future creation and rescheduling times", async () => {
+  const now = Date.UTC(2026, 11, 1, 10, 0, 0);
+  assert.throws(() => validateFutureBookingDate("not-a-date", now), { code: "INVALID_BOOKING_DATE" });
+  assert.throws(() => validateFutureBookingDate("2026-12-01T10:00:00", now), { code: "INVALID_BOOKING_DATE" });
+  assert.throws(() => validateFutureBookingDate("2026-11-30T10:00:00.000Z", now), { code: "BOOKING_DATE_IN_PAST" });
+  assert.throws(() => validateFutureBookingDate("2026-12-01T09:59:59.999Z", now), { code: "BOOKING_DATE_IN_PAST" });
+  assert.equal(validateFutureBookingDate("2026-12-01T10:00:00.001Z", now).toISOString(), "2026-12-01T10:00:00.001Z");
+  await assert.rejects(
+    bookingService.updateBooking(staffId, { bookingDate: "2026-11-30T10:00:00.000Z" }),
+    { code: "BOOKING_DATE_IN_PAST" },
+  );
+  assert.deepEqual(customerBookingCancellationSchema.parse({ reason: "Change of plans" }), { reason: "Change of plans" });
+  assert.deepEqual(customerBookingCancellationSchema.parse({}), {});
+  assert.equal(customerBookingCancellationSchema.safeParse({ reason: " " }).success, false);
+  assert.equal(customerBookingCancellationSchema.safeParse({ reason: "x".repeat(501) }).success, false);
 });
 
 test("customer creation accepts mobile-only guests and rejects requests without identity", () => {
