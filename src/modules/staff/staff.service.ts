@@ -675,6 +675,7 @@ export const getAllStaffService = async (adminId: string, adminRoles: string[] =
                     profilePhotoUrl: true,
                     designation: true,
                     employmentStatus: true,
+                    joiningDate: true,
                 },
             },
         },
@@ -745,6 +746,7 @@ export const getAllStaffService = async (adminId: string, adminRoles: string[] =
                 employeeId: item.staffProfile?.employeeId ?? null,
                 designation: item.staffProfile?.designation ?? item.staffRole?.name ?? item.role ?? null,
                 employmentStatus: item.staffProfile?.employmentStatus ?? null,
+                joiningDate: item.staffProfile?.joiningDate ?? null,
                 status: item.isActive && item.user.isActive !== false ? "ACTIVE" : "INACTIVE",
                 salon: isBranch ? item.salon.parent : { id: item.salon.id, name: item.salon.name },
                 branch: isBranch ? { id: item.salon.id, name: item.salon.name } : null,
@@ -2712,14 +2714,34 @@ export const getStaffAttendanceRecordsService = async (staffId: string, actorId:
     await getManagedStaffProfile(staffId, actorId, roles);
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 100));
+    const startDate = query.startDate ? utcDay(query.startDate) : undefined;
+    const endDate = query.endDate ? new Date(utcDay(query.endDate).getTime() + 86400000) : undefined;
+    const where = {
+        staffId,
+        ...(query.attendanceStatus || query.status ? { status: query.attendanceStatus ?? query.status } : {}),
+        ...(startDate || endDate ? {
+            date: {
+                ...(startDate ? { gte: startDate } : {}),
+                ...(endDate ? { lt: endDate } : {}),
+            },
+        } : {}),
+    };
     const [items, total] = await Promise.all([
         prisma.attendance.findMany({
-            where: { staffId },
-            orderBy: { date: "desc" },
+            where,
+            orderBy: [{ date: query.sortOrder === "asc" ? "asc" : "desc" }, { id: "desc" }],
             skip: (page - 1) * limit,
             take: limit,
+            include: {
+                staff: {
+                    include: {
+                        user: { select: { firstName: true, lastName: true } },
+                        salon: { select: { name: true } },
+                    },
+                },
+            },
         }),
-        prisma.attendance.count({ where: { staffId } }),
+        prisma.attendance.count({ where }),
     ]);
     return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 };

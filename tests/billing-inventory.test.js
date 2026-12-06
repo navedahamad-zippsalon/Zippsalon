@@ -3,9 +3,14 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const jwt = require("jsonwebtoken");
 process.env.JWT_SECRET ||= "your-jwt-secret";
-const { PaymentMethod, BillingInvoiceStatus, BillingPaymentStatus, Prisma } = require("@prisma/client");
+const { PaymentMethod, BookingStatus, BillingInvoiceStatus, BillingPaymentStatus, Prisma } = require("@prisma/client");
 const { randomUUID } = require("node:crypto");
-const { calculateInvoiceTotals, resolveBillingPaymentStatus } = require("../dist/modules/billing/billing.service");
+const {
+  calculateCustomerAverageBillValue,
+  calculateRefundTaxBreakdown,
+  calculateInvoiceTotals,
+  resolveBillingPaymentStatus,
+} = require("../dist/modules/billing/billing.service");
 const {
   estimateBookingInventory,
   getBookingInventoryConsumption,
@@ -31,10 +36,20 @@ const {
   createInvoicePaymentSchema,
   billingCatalogQuerySchema,
   invoiceRevisionSchema,
+  invoiceCreditNoteSchema,
+  invoiceRefundSchema,
   addUpsellServicesSchema,
   customerSearchQuerySchema,
   customerHistoryQuerySchema,
+  customerBookingsQuerySchema,
+  billingBookingsQuerySchema,
+  couponValidationSchema,
+  pendingBookingsQuerySchema,
+  invoiceWhatsAppShareSchema,
+  invoiceShareTokenParamsSchema,
 } = require("../dist/modules/billing/billing.validation");
+const { updateGSTConfigSchema } = require("../dist/validators/gst");
+const { gstService } = require("../dist/modules/gst/gst.service");
 const {
   bookingInventoryConsumptionAdjustmentSchema,
   bookingInventoryConsumptionCreateSchema,
@@ -50,7 +65,18 @@ const {
 } = require("../dist/modules/inventory/inventory-report.service");
 const { createServiceSchema, updateServiceSchema, serviceInventoryMappingsSchema } = require("../dist/validators/services");
 const { prisma } = require("../dist/infrastructure/database/prisma");
-const { generateInvoice, getInvoice, recordInvoicePayment, listInvoicePayments, searchCompletedBookings } = require("../dist/modules/billing/billing.service");
+const {
+  generateInvoice,
+  getInvoice,
+  recordInvoicePayment,
+  listInvoicePayments,
+  searchCompletedBookings,
+  listBillingBookings,
+  searchBillingBookings,
+  getCompletedBookingForBilling,
+  getCustomerBookings,
+  addUpsellServices,
+} = require("../dist/modules/billing/billing.service");
 
 test("inventory package sizes convert supported volume and weight units", () => {
   assert.equal(packageSizeInConsumptionUnits("ML", { volume: 0.5, volumeUnit: "L", weight: null, weightUnit: null }), 500);
@@ -202,9 +228,15 @@ test("inventory consumption settings and extra entries validate branch-scoped qu
 test("billing payment status reflects unpaid, partial, paid, refund, and cancelled states", () => {
   assert.equal(resolveBillingPaymentStatus(0, 100, false), BillingPaymentStatus.UNPAID);
   assert.equal(resolveBillingPaymentStatus(40, 100, false), BillingPaymentStatus.PARTIALLY_PAID);
+  assert.equal(resolveBillingPaymentStatus(80, 100, true), BillingPaymentStatus.PARTIALLY_REFUNDED);
   assert.equal(resolveBillingPaymentStatus(100, 100, false), BillingPaymentStatus.PAID);
   assert.equal(resolveBillingPaymentStatus(0, 100, true), BillingPaymentStatus.REFUNDED);
   assert.equal(resolveBillingPaymentStatus(100, 100, true, true), BillingPaymentStatus.CANCELLED);
+});
+
+test("customer average bill value divides net collected spending by eligible invoice count", () => {
+  assert.equal(calculateCustomerAverageBillValue(2_450_000, 12).toString(), "2041.67");
+  assert.equal(calculateCustomerAverageBillValue(250_000, 0).toString(), "0");
 });
 
 test("billing calculates its own discounted CGST and SGST snapshot in cents", () => {
@@ -247,6 +279,113 @@ test("billing supports IGST and rejects discounts exceeding the invoice subtotal
     igstRate: 0,
     taxType: "IGST",
   }), { code: "INVALID_INVOICE_DISCOUNT" });
+});
+
+test("GST-inclusive pricing extracts tax without changing the configured gross price", () => {
+  const inclusive = calculateInvoiceTotals({
+    subtotalCents: 11800,
+    discountCents: 0,
+    couponDiscountCents: 0,
+    cgstRate: 9,
+    sgstRate: 9,
+    igstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "INCLUSIVE",
+  });
+  assert.equal(Number(inclusive.taxableAmount), 100);
+  assert.equal(Number(inclusive.cgst), 9);
+  assert.equal(Number(inclusive.sgst), 9);
+  assert.equal(Number(inclusive.grandTotal), 118);
+
+  const discountedInclusive = calculateInvoiceTotals({
+    subtotalCents: 11800,
+    discountCents: 1180,
+    couponDiscountCents: 0,
+    cgstRate: 9,
+    sgstRate: 9,
+    igstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "INCLUSIVE",
+  });
+  assert.equal(Number(discountedInclusive.taxableAmount), 90);
+  assert.equal(Number(discountedInclusive.totalGst), 16.2);
+  assert.equal(Number(discountedInclusive.grandTotal), 106.2);
+});
+
+test("invoice refunds preserve the original GST treatment and reject excess tax credits", () => {
+  const gstRefund = calculateRefundTaxBreakdown({
+    taxMode: "GST",
+    grandTotal: new Prisma.Decimal("2360.00"),
+    taxableAmount: new Prisma.Decimal("2000.00"),
+    cgst: new Prisma.Decimal("180.00"),
+    sgst: new Prisma.Decimal("180.00"),
+    igst: new Prisma.Decimal("0.00"),
+  }, 118000);
+  assert.equal(gstRefund.taxableAmount.toString(), "1000");
+  assert.equal(gstRefund.cgstAdjustment.toString(), "90");
+  assert.equal(gstRefund.sgstAdjustment.toString(), "90");
+  assert.equal(gstRefund.totalTaxAdjustment.toString(), "180");
+
+  const nonGstRefund = calculateRefundTaxBreakdown({
+    taxMode: "NON_GST",
+    grandTotal: new Prisma.Decimal("2000.00"),
+    taxableAmount: new Prisma.Decimal("2000.00"),
+    cgst: new Prisma.Decimal("0.00"),
+    sgst: new Prisma.Decimal("0.00"),
+    igst: new Prisma.Decimal("0.00"),
+  }, 100000);
+  assert.equal(nonGstRefund.taxableAmount.toString(), "1000");
+  assert.equal(nonGstRefund.totalTaxAdjustment.toString(), "0");
+  assert.throws(() => calculateRefundTaxBreakdown({
+    taxMode: "NON_GST",
+    grandTotal: new Prisma.Decimal("100.00"),
+    taxableAmount: new Prisma.Decimal("100.00"),
+    cgst: new Prisma.Decimal("0.00"),
+    sgst: new Prisma.Decimal("0.00"),
+    igst: new Prisma.Decimal("0.00"),
+  }, 10001), { code: "INVALID_REFUND_AMOUNT" });
+});
+
+test("booking GST calculations use the configured inclusive pricing mode", () => {
+  const totals = gstService.applyGSTToBooking(118, 0, 9, 9, 18, "CGST_SGST", true, "INCLUSIVE");
+  assert.equal(totals.taxableAmount, 100);
+  assert.equal(totals.cgstAmount, 9);
+  assert.equal(totals.sgstAmount, 9);
+  assert.equal(totals.finalAmount, 118);
+
+  const interstate = gstService.applyGSTToBooking(
+    100,
+    0,
+    9,
+    9,
+    18,
+    "CGST_SGST",
+    true,
+    "EXCLUSIVE",
+    "27ABCDE1234F1Z5",
+    "29",
+  );
+  assert.equal(interstate.cgstAmount, 0);
+  assert.equal(interstate.sgstAmount, 0);
+  assert.equal(interstate.igstAmount, 18);
+
+  const inactive = gstService.applyGSTToBooking(118, 0, 9, 9, 18, "CGST_SGST", false, "INCLUSIVE");
+  assert.equal(inactive.totalTaxAmount, 0);
+  assert.equal(inactive.finalAmount, 118);
+});
+
+test("GST configuration validates inclusive/exclusive pricing and place-of-supply state codes", () => {
+  const config = updateGSTConfigSchema.parse({
+    gstin: "27ABCDE1234F1Z5",
+    placeOfSupplyStateCode: "29",
+    pricingMode: "INCLUSIVE",
+    cgstRate: 0,
+    isActive: true,
+  });
+  assert.equal(config.pricingMode, "INCLUSIVE");
+  assert.equal(config.cgstRate, 0);
+  assert.equal(updateGSTConfigSchema.safeParse({ placeOfSupplyStateCode: "2A" }).success, false);
+  assert.equal(updateGSTConfigSchema.safeParse({ pricingMode: "MIXED" }).success, false);
 });
 
 test("upsell requests require valid services and quantities and booking services have explicit lifecycle states", () => {
@@ -332,11 +471,75 @@ test("billing accepts independent invoices without a booking and keeps legacy bo
   assert.equal(independent.items[1].itemType, "PRODUCT");
   assert.equal(independent.notes, "Demo test invoice");
   assert.equal(independent.applyGst, false);
+  const gstEnabledAlias = createInvoiceSchema.parse({
+    source: "INDEPENDENT",
+    customer: { name: "Rahul Sharma", mobile: "9876543210" },
+    items: [{ name: "Hair Cutting", quantity: 1, unitPrice: 300 }],
+    gstEnabled: false,
+  });
+  assert.equal(gstEnabledAlias.applyGst, false);
+  assert.equal(createInvoiceSchema.safeParse({
+    source: "INDEPENDENT",
+    customer: { name: "Rahul Sharma", mobile: "9876543210" },
+    items: [{ name: "Hair Cutting", quantity: 1, unitPrice: 300 }],
+    gstEnabled: true,
+    applyGst: false,
+  }).success, false);
+  const catalogServiceLine = createInvoiceSchema.parse({
+    source: "INDEPENDENT",
+    customer: { name: "Rahul Sharma", mobile: "9876543210" },
+    items: [{
+      serviceId: "2f0ef357-c332-42ac-912e-9f4b812f3784",
+      quantity: 2,
+      discountPercent: 10,
+    }],
+  });
+  assert.equal(catalogServiceLine.items[0].discountPercent, 10);
+  assert.equal(catalogServiceLine.items[0].serviceId, "2f0ef357-c332-42ac-912e-9f4b812f3784");
+  assert.equal(createInvoiceSchema.safeParse({
+    source: "INDEPENDENT",
+    customer: { name: "Rahul Sharma", mobile: "9876543210" },
+    items: [{ name: "Hair Cutting", quantity: 1, unitPrice: 300, discountAmount: 10, discountPercent: 5 }],
+  }).success, false);
+  assert.equal(createInvoiceSchema.parse({
+    source: "INDEPENDENT",
+    customer: { name: "Rahul Sharma", mobile: "9876543210" },
+    items: [{ name: "Hair Cutting", quantity: 1, unitPrice: 300 }],
+    finalize: true,
+  }).finalize, true);
+  assert.equal(createInvoiceSchema.parse({
+    source: "INDEPENDENT",
+    customer: { name: "Rahul Sharma", mobile: "9876543210" },
+    items: [{ name: "Hair Cutting", quantity: 1, unitPrice: 300 }],
+    couponCode: "WELCOME10",
+  }).couponCode, "WELCOME10");
 
   const legacyBooking = createInvoiceSchema.parse({
     bookingId: "2f0ef357-c332-42ac-912e-9f4b812f3784",
   });
   assert.equal(legacyBooking.source, "BOOKING");
+  const finalizedUnpaidBooking = createInvoiceSchema.parse({
+    bookingId: "2f0ef357-c332-42ac-912e-9f4b812f3784",
+    finalize: true,
+  });
+  assert.equal(finalizedUnpaidBooking.finalize, true);
+  assert.equal(finalizedUnpaidBooking.payment, undefined);
+  const bookingWithAdditionalService = createInvoiceSchema.parse({
+    bookingId: "2f0ef357-c332-42ac-912e-9f4b812f3784",
+    additionalServices: [{ serviceId: randomUUID(), quantity: 2 }],
+  });
+  assert.equal(bookingWithAdditionalService.additionalServices[0].quantity, 2);
+  assert.throws(() => createInvoiceSchema.parse({
+    bookingId: "2f0ef357-c332-42ac-912e-9f4b812f3784",
+    additionalServices: [
+      { serviceId: "2f0ef357-c332-42ac-912e-9f4b812f3784", quantity: 1 },
+      { serviceId: "2f0ef357-c332-42ac-912e-9f4b812f3784", quantity: 1 },
+    ],
+  }));
+  assert.equal(createInvoiceSchema.parse({
+    bookingId: "2f0ef357-c332-42ac-912e-9f4b812f3784",
+    payment: { amount: 25, method: PaymentMethod.GOOGLE_PAY },
+  }).payment.paymentMode, "MANUAL");
 });
 
 test("billing customer search accepts name and mobile searches with pagination defaults", () => {
@@ -348,6 +551,44 @@ test("billing customer search accepts name and mobile searches with pagination d
   assert.equal(customerSearchQuerySchema.parse({ mobile: "9876543210" }).mobile, "9876543210");
   assert.equal(customerSearchQuerySchema.parse({ name: "Aarav", mobile: "9876543210" }).name, "Aarav");
   assert.throws(() => customerSearchQuerySchema.parse({}));
+});
+
+test("billing booking and coupon lookups validate their scoped query contracts", () => {
+  const bookingQuery = billingBookingsQuerySchema.parse({
+    customerId: randomUUID(),
+    bookingId: "ZP-BOOK-2026-001",
+    phone: "9876543210",
+    name: "Rahul Sharma",
+    bookingDate: "2026-11-25",
+    status: BookingStatus.DONE,
+    branchId: randomUUID(),
+  });
+  assert.equal(bookingQuery.page, 1);
+  assert.equal(bookingQuery.limit, 20);
+  assert.equal(billingBookingsQuerySchema.parse({
+    customerName: "Rahul Sharma",
+    bookingStatus: BookingStatus.CONFIRMED,
+    paymentStatus: "UNPAID",
+    invoiceStatus: BillingInvoiceStatus.DRAFT,
+  }).paymentStatus, "UNPAID");
+  assert.throws(() => billingBookingsQuerySchema.parse({ status: "NOT_A_STATUS" }));
+  assert.throws(() => require("../dist/modules/billing/billing.validation").bookingBillingSearchQuerySchema.parse({}));
+  assert.equal(require("../dist/modules/billing/billing.validation").bookingBillingSearchQuerySchema.parse({
+    bookingNumber: "BK-10025",
+  }).bookingNumber, "BK-10025");
+
+  const coupon = couponValidationSchema.parse({
+    code: "WELCOME10",
+    customerId: randomUUID(),
+    items: [{ serviceId: randomUUID(), quantity: 2 }, { variantId: randomUUID() }],
+  });
+  assert.equal(coupon.items[0].quantity, 2);
+  assert.equal(coupon.items[1].quantity, 1);
+  assert.throws(() => couponValidationSchema.parse({
+    code: "WELCOME10",
+    customerId: randomUUID(),
+    items: [{ serviceId: randomUUID(), variantId: randomUUID() }],
+  }));
 });
 
 test("booking billing search accepts name/mobile query aliases, appointment date, and pagination", () => {
@@ -380,6 +621,44 @@ test("billing customer history filters validate date order and pagination", () =
   }));
 });
 
+test("customer booking filters support salon, branch, dates, status, and pagination", () => {
+  const parsed = customerBookingsQuerySchema.parse({
+    startDate: "2026-01-01",
+    endDate: "2026-12-31",
+    status: BookingStatus.DONE,
+    page: "2",
+    limit: "10",
+  });
+  assert.equal(parsed.status, BookingStatus.DONE);
+  assert.equal(parsed.page, 2);
+  assert.equal(parsed.limit, 10);
+  assert.throws(() => customerBookingsQuerySchema.parse({
+    startDate: "2026-12-31",
+    endDate: "2026-01-01",
+  }));
+});
+
+test("pending billing feed query supports unfiltered, paginated branch/date requests", () => {
+  assert.deepEqual(pendingBookingsQuerySchema.parse({}), { page: 1, limit: 20 });
+  const query = pendingBookingsQuerySchema.parse({
+    branchId: "2f0ef357-c332-42ac-912e-9f4b812f3784",
+    startDate: "2026-01-01",
+    endDate: "2026-01-31",
+    page: "2",
+    limit: "10",
+  });
+  assert.equal(query.page, 2);
+  assert.equal(query.limit, 10);
+  assert.throws(() => pendingBookingsQuerySchema.parse({ startDate: "2026-02-01", endDate: "2026-01-01" }));
+});
+
+test("invoice WhatsApp sharing validates idempotency and signed share tokens", () => {
+  const token = `${randomUUID()}.${Date.now() + 60_000}.${"a".repeat(64)}`;
+  assert.equal(invoiceShareTokenParamsSchema.parse({ token }).token, token);
+  assert.equal(invoiceShareTokenParamsSchema.safeParse({ token: "invalid" }).success, false);
+  assert.equal(invoiceWhatsAppShareSchema.parse({ idempotencyKey: "invoice-share-123" }).idempotencyKey, "invoice-share-123");
+});
+
 test("manual invoice payment validation accepts optional payment metadata and rejects online confirmation", () => {
   const manual = createInvoicePaymentSchema.parse({
     amount: "12.50",
@@ -389,6 +668,9 @@ test("manual invoice payment validation accepts optional payment metadata and re
   });
   assert.equal(manual.paymentMode, "MANUAL");
   assert.equal(manual.amount, "12.50");
+  for (const method of [PaymentMethod.GOOGLE_PAY, PaymentMethod.PHONEPE, PaymentMethod.PAYTM, PaymentMethod.AMAZON_PAY]) {
+    assert.equal(createInvoicePaymentSchema.parse({ amount: 100, method }).method, method);
+  }
   assert.throws(() => createInvoicePaymentSchema.parse({
     amount: 0,
     method: PaymentMethod.CASH,
@@ -418,6 +700,50 @@ test("billing POS catalog and revision requests validate pagination, audit reaso
     ],
   });
   assert.equal(revision.changes.length, 4);
+  const gstRevision = invoiceRevisionSchema.parse({
+    reason: "GST configuration corrected for this bill",
+    gstEnabled: false,
+  });
+  assert.deepEqual(gstRevision.changes, []);
+  assert.equal(gstRevision.applyGst, false);
+  assert.equal(invoiceRevisionSchema.safeParse({
+    reason: "Conflicting GST toggle",
+    gstEnabled: false,
+    applyGst: true,
+  }).success, false);
+  const creditNote = invoiceCreditNoteSchema.parse({
+    reason: "Partial service refund",
+    items: [{ invoiceItemId: randomUUID(), quantity: 1 }],
+    idempotencyKey: "credit-note-test-01",
+  });
+  assert.equal(creditNote.items[0].quantity, 1);
+  assert.equal(invoiceCreditNoteSchema.safeParse({
+    reason: "Missing amount and items",
+    idempotencyKey: "credit-note-test-02",
+  }).success, false);
+  assert.equal(invoiceCreditNoteSchema.safeParse({
+    amount: 10.001,
+    reason: "Invalid precision",
+    idempotencyKey: "credit-note-test-03",
+  }).success, false);
+  assert.equal(invoiceRefundSchema.safeParse({
+    paymentId: randomUUID(),
+    amount: "10.001",
+    reason: "Invalid refund precision",
+    idempotencyKey: "refund-test-0001",
+  }).success, false);
+  assert.equal(invoiceRevisionSchema.parse({
+    reason: "Apply eligible coupon",
+    couponCode: "WELCOME10",
+  }).couponCode, "WELCOME10");
+  assert.equal(invoiceRevisionSchema.parse({
+    reason: "Remove expired coupon",
+    couponCode: null,
+  }).couponCode, null);
+  assert.throws(() => invoiceRevisionSchema.parse({
+    reason: "Empty revision",
+    changes: [],
+  }));
   assert.throws(() => invoiceRevisionSchema.parse({
     reason: "no",
     changes: [{ action: "ADD_PRODUCT", variantId: randomUUID(), quantity: 0 }],
@@ -583,8 +909,8 @@ test("actual consumption can include an active salon product not mapped to the s
 
 test("completed bookings remain selectable for booking-based invoices", async (t) => {
   const booking = await prisma.booking.findFirst({
-    where: { status: "DONE", billingInvoice: null },
-    select: { id: true, bookingNumber: true },
+    where: { status: "DONE", billingInvoice: null, bookingDate: { lte: new Date() } },
+    select: { id: true, bookingNumber: true, customerId: true, salonId: true, branchId: true },
     orderBy: { bookingDate: "desc" },
   });
   if (!booking?.bookingNumber) {
@@ -597,22 +923,168 @@ test("completed bookings remain selectable for booking-based invoices", async (t
   try {
     const beforeInvoice = await searchCompletedBookings({ bookingNumber: booking.bookingNumber }, actor);
     assert.ok(beforeInvoice.some(({ bookingId }) => bookingId === booking.id));
+    const selectedBooking = await getCompletedBookingForBilling(booking.id, actor);
+    assert.ok(selectedBooking.services.every((service) => service.bookingServiceId && service.price !== undefined));
+    assert.ok(Object.hasOwn(selectedBooking, "advancePayment"));
+    assert.ok(Object.hasOwn(selectedBooking, "paymentStatus"));
+    assert.equal(selectedBooking.canGenerateInvoice, true);
+    const recentBookings = await listBillingBookings({ bookingNumber: booking.bookingNumber, page: 1, limit: 10 }, actor);
+    assert.ok(recentBookings.items.some(({ bookingId }) => bookingId === booking.id));
+    const paymentFilteredBookings = await listBillingBookings({
+      bookingNumber: booking.bookingNumber,
+      paymentStatus: recentBookings.items[0].payment.paymentStatus,
+      page: 1,
+      limit: 10,
+    }, actor);
+    assert.ok(paymentFilteredBookings.items.some(({ bookingId }) => bookingId === booking.id));
+    const searchedBookings = await searchBillingBookings({ bookingNumber: booking.bookingNumber, page: 1, limit: 10 }, actor);
+    assert.equal(searchedBookings.customers[0].latestBooking.bookingId, booking.id);
+    const customerBookings = await getCustomerBookings(booking.customerId, actor, {
+      salonId: booking.salonId,
+      ...(booking.branchId ? { branchId: booking.branchId } : {}),
+      page: 1,
+      limit: 10,
+    });
+    assert.ok(customerBookings.bookings.some(({ bookingId }) => bookingId === booking.id));
+    assert.ok(customerBookings.bookings.find(({ bookingId }) => bookingId === booking.id).services.length > 0);
+    const bookedRows = await prisma.bookingService.findMany({
+      where: { bookingId: booking.id },
+      select: { serviceId: true, comboId: true },
+    });
+    const comboRows = await prisma.comboItem.findMany({
+      where: { comboId: { in: bookedRows.map(({ comboId }) => comboId).filter(Boolean) } },
+      select: { serviceId: true },
+    });
+    const bookedServiceIds = [
+      ...bookedRows.map(({ serviceId }) => serviceId).filter(Boolean),
+      ...comboRows.map(({ serviceId }) => serviceId),
+    ];
+    const extraService = await prisma.service.findFirst({
+      where: {
+        salonId: { in: [booking.salonId, ...(booking.branchId ? [booking.branchId] : [])] },
+        isActive: true,
+        ...(bookedServiceIds.length ? { id: { notIn: bookedServiceIds } } : {}),
+      },
+      select: { id: true },
+    });
+    const additionalService = extraService
+      ? await prisma.service.findFirst({
+        where: {
+          salonId: { in: [booking.salonId, ...(booking.branchId ? [booking.branchId] : [])] },
+          isActive: true,
+          id: { notIn: [...bookedServiceIds, extraService.id] },
+        },
+        select: { id: true },
+      })
+      : null;
+    const bookingServiceCount = await prisma.bookingService.count({ where: { bookingId: booking.id } });
     const invoice = await generateInvoice({
       source: "BOOKING",
       bookingId: booking.id,
       taxType: "CGST_SGST",
       additionalProducts: [],
+      ...(additionalService ? { additionalServices: [{ serviceId: additionalService.id, quantity: 1 }] } : {}),
     }, actor);
     invoiceId = invoice.id;
     assert.equal(invoice.source, "BOOKING");
     assert.equal(invoice.bookingId, booking.id);
+    if (additionalService) {
+      const additionalLine = invoice.items.find((item) => item.serviceId === additionalService.id);
+      assert.equal(additionalLine?.source, "UPSELL");
+      assert.equal(additionalLine?.bookingServiceId, null);
+      assert.equal(await prisma.bookingService.count({ where: { bookingId: booking.id } }), bookingServiceCount);
+    }
+    await assert.rejects(() => generateInvoice({
+      source: "BOOKING",
+      bookingId: booking.id,
+      additionalProducts: [],
+    }, actor), (error) => error.code === "INVOICE_ALREADY_EXISTS" && error.existingInvoiceId === invoice.id);
+    if (extraService) {
+      const withExtraService = await addUpsellServices(
+        invoice.id,
+        actor,
+        { items: [{ serviceId: extraService.id, quantity: 1 }] },
+        `booking-upsell-${randomUUID()}`,
+      );
+      const extraLine = withExtraService.items.find((item) => item.serviceId === extraService.id);
+      assert.equal(extraLine?.source, "UPSELL");
+      assert.equal(extraLine?.bookingServiceId, null);
+      assert.equal(await prisma.bookingService.count({ where: { bookingId: booking.id } }), bookingServiceCount);
+    }
+    const alreadyBilled = await getCompletedBookingForBilling(booking.id, actor);
+    assert.equal(alreadyBilled.billingStatus, "ALREADY_BILLED");
+    assert.equal(alreadyBilled.existingInvoice.id, invoice.id);
+    assert.ok(alreadyBilled.existingInvoice.items.length > 0);
     const searchResults = await searchCompletedBookings({ bookingNumber: booking.bookingNumber }, actor);
     assert.equal(searchResults.some(({ bookingId }) => bookingId === booking.id), false);
   } finally {
     if (invoiceId) {
+      await prisma.billingUpsellHistory.deleteMany({ where: { invoiceId } });
       await prisma.payment.updateMany({ where: { invoiceId }, data: { invoiceId: null } });
       await prisma.billingInvoice.delete({ where: { id: invoiceId } });
     }
+  }
+});
+
+test("booking invoice generation adds catalog services once and returns the existing invoice on duplicates", async (t) => {
+  const [admin, salon, customer] = await Promise.all([
+    prisma.user.findFirst({
+      where: { roles: { some: { role: { name: "ADMIN" } } }, isActive: true },
+      select: { id: true },
+    }),
+    prisma.salon.findFirst({
+      where: { isActive: true, parentId: null },
+      select: { id: true },
+    }),
+    prisma.user.findFirst({ where: { isActive: true }, select: { id: true } }),
+  ]);
+  if (!admin || !salon || !customer) {
+    t.skip("An active administrator, salon, and customer are required for booking invoice integration.");
+    return;
+  }
+  const additionalService = await prisma.service.findFirst({
+    where: { salonId: salon.id, isActive: true },
+    select: { id: true },
+  });
+  if (!additionalService) {
+    t.skip("An active salon service is required for booking invoice integration.");
+    return;
+  }
+
+  const booking = await prisma.booking.create({
+    data: {
+      salonId: salon.id,
+      customerId: customer.id,
+      bookingDate: new Date(Date.now() - 60 * 60 * 1000),
+      status: BookingStatus.DONE,
+      totalAmount: 100,
+      finalAmount: 100,
+      services: { create: [{ name: "Billing integration base service", price: 100 }] },
+    },
+    select: { id: true },
+  });
+  const actor = { userId: admin.id, roles: ["ADMIN"], salonId: salon.id };
+  let invoiceId;
+  try {
+    const invoice = await generateInvoice({
+      source: "BOOKING",
+      bookingId: booking.id,
+      additionalProducts: [],
+      additionalServices: [{ serviceId: additionalService.id, quantity: 1 }],
+    }, actor);
+    invoiceId = invoice.id;
+    const addedLine = invoice.items.find((item) => item.serviceId === additionalService.id);
+    assert.equal(addedLine?.source, "UPSELL");
+    assert.equal(addedLine?.bookingServiceId, null);
+    assert.equal(await prisma.bookingService.count({ where: { bookingId: booking.id } }), 1);
+    await assert.rejects(() => generateInvoice({
+      source: "BOOKING",
+      bookingId: booking.id,
+      additionalProducts: [],
+    }, actor), (error) => error.code === "INVOICE_ALREADY_EXISTS" && error.existingInvoiceId === invoice.id);
+  } finally {
+    if (invoiceId) await prisma.billingInvoice.delete({ where: { id: invoiceId } });
+    await prisma.booking.delete({ where: { id: booking.id } });
   }
 });
 
@@ -624,7 +1096,7 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     }),
     prisma.salon.findFirst({
       where: { isActive: true, parentId: null },
-      select: { id: true },
+      select: { id: true, ownerId: true },
     }),
   ]);
   if (!admin || !salon) {
@@ -640,12 +1112,13 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     { userId: admin.id, roles: ["ADMIN"], salonId: salon.id },
     process.env.JWT_SECRET,
   );
-  const request = async (path, method, body) => {
+  const request = async (path, method, body, extraHeaders = {}) => {
     const response = await fetch(`${baseUrl}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
         ...(body ? { "Content-Type": "application/json" } : {}),
+        ...extraHeaders,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
@@ -657,6 +1130,9 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     };
   };
   let invoiceId;
+  let addedInvoiceId;
+  let addedProductId;
+  let addedStockId;
   try {
     const emptyInvoices = await request("/api/v1/billing/invoices?search=missing-billing-test-record", "GET");
     assert.equal(emptyInvoices.status, 200);
@@ -677,6 +1153,41 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     assert.equal(customDashboard.status, 200, JSON.stringify(customDashboard.body));
     const compatibleFilters = await request("/api/v1/billing/invoices?paymentStatus=PARTIAL&paymentMethod=ONLINE&startDate=2026-01-01&endDate=2026-12-31", "GET");
     assert.equal(compatibleFilters.status, 200, JSON.stringify(compatibleFilters.body));
+    const bookings = await request("/api/v1/billing/bookings?status=DONE&page=1&limit=1", "GET");
+    assert.equal(bookings.status, 200, JSON.stringify(bookings.body));
+    assert.ok(Array.isArray(bookings.body.data));
+    const recentBookings = await request("/api/v1/billing/recent-bookings?page=1&limit=1", "GET");
+    assert.equal(recentBookings.status, 200, JSON.stringify(recentBookings.body));
+    assert.ok(Array.isArray(recentBookings.body.data.bookings));
+    const latestBooking = recentBookings.body.data.bookings[0];
+    if (latestBooking) {
+      assert.equal(typeof latestBooking.paymentStatus, "string");
+      assert.equal(typeof latestBooking.invoice.exists, "boolean");
+      const byBookingNumber = await request(`/api/v1/billing/bookings/search?bookingNumber=${encodeURIComponent(latestBooking.bookingNumber ?? latestBooking.bookingId)}`, "GET");
+      assert.equal(byBookingNumber.status, 200, JSON.stringify(byBookingNumber.body));
+      assert.equal(byBookingNumber.body.data.customers[0].latestBooking.bookingId, latestBooking.bookingId);
+      const bookingDetails = await request(`/api/v1/billing/bookings/${latestBooking.bookingId}`, "GET");
+      assert.equal(bookingDetails.status, 200, JSON.stringify(bookingDetails.body));
+      assert.ok(Object.hasOwn(bookingDetails.body.data, "canGenerateInvoice"));
+      const filteredByPayment = await request(`/api/v1/billing/recent-bookings?bookingNumber=${encodeURIComponent(latestBooking.bookingNumber ?? latestBooking.bookingId)}&paymentStatus=${latestBooking.paymentStatus}`, "GET");
+      assert.equal(filteredByPayment.status, 200, JSON.stringify(filteredByPayment.body));
+      assert.ok(filteredByPayment.body.data.bookings.some(({ bookingId }) => bookingId === latestBooking.bookingId));
+    }
+    const alreadyInvoicedBooking = await prisma.booking.findFirst({
+      where: { billingInvoice: { isNot: null } },
+      select: { id: true },
+    });
+    if (alreadyInvoicedBooking) {
+      const duplicateBookingInvoice = await request("/api/v1/billing", "POST", { bookingId: alreadyInvoicedBooking.id });
+      assert.equal(duplicateBookingInvoice.status, 200, JSON.stringify(duplicateBookingInvoice.body));
+      assert.equal(duplicateBookingInvoice.body.existingInvoice, true);
+      assert.equal(duplicateBookingInvoice.body.invoiceId, duplicateBookingInvoice.body.data.id);
+      assert.equal(duplicateBookingInvoice.body.data.bookingId, alreadyInvoicedBooking.id);
+    }
+    const createAliasValidation = await request("/api/v1/billing", "POST", {});
+    assert.equal(createAliasValidation.status, 400);
+    const couponValidation = await request("/api/v1/billing/coupons/validate", "POST", {});
+    assert.equal(couponValidation.status, 400);
 
     const created = await request("/api/v1/billing/invoices", "POST", {
       source: "INDEPENDENT",
@@ -692,6 +1203,33 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     assert.equal(created.body.data.bookingId, null);
     assert.equal(created.body.data.source, "INDEPENDENT");
     assert.equal(created.body.data.status, BillingInvoiceStatus.DRAFT);
+    assert.equal(created.body.data.gstEnabled, created.body.data.taxMode === "GST");
+    assert.ok(created.body.data.taxCalculationSnapshot);
+    assert.equal(created.body.data.taxCalculationSnapshot.items.length, 2);
+    assert.equal(
+      created.body.data.taxCalculationSnapshot.items.reduce((sum, item) => sum + Number(item.totalGst ?? Number(item.cgst) + Number(item.sgst) + Number(item.igst)), 0),
+      Number(created.body.data.totalGst),
+    );
+    const gstConfiguration = await request("/api/v1/billing/gst/configuration", "GET");
+    assert.equal(gstConfiguration.status, 200, JSON.stringify(gstConfiguration.body));
+    const gstDetails = await request(`/api/v1/billing/${invoiceId}/gst`, "GET");
+    assert.equal(gstDetails.status, 200, JSON.stringify(gstDetails.body));
+    assert.equal(gstDetails.body.data.gstEnabled, created.body.data.gstEnabled);
+    const gstUpdate = await request(`/api/v1/billing/${invoiceId}/gst`, "PUT", {
+      reason: "Verify GST checkbox persistence",
+      gstEnabled: false,
+    }, { "Idempotency-Key": "gst-toggle-test-01" });
+    if (gstConfiguration.body.data.configured) {
+      assert.equal(gstUpdate.status, 422, JSON.stringify(gstUpdate.body));
+      assert.equal(gstUpdate.body.code, "GST_REQUIRED_FOR_REGISTERED_SALON");
+    } else {
+      assert.equal(gstUpdate.status, 200, JSON.stringify(gstUpdate.body));
+      assert.equal(gstUpdate.body.data.gstEnabled, false);
+      const revisedGST = await request(`/api/v1/billing/${invoiceId}/gst`, "GET");
+      assert.equal(revisedGST.body.data.revisions.length, 1);
+    }
+    const rootInvoiceDetails = await request(`/api/v1/billing/${invoiceId}`, "GET");
+    assert.equal(rootInvoiceDetails.status, 200, JSON.stringify(rootInvoiceDetails.body));
     const invoiceList = await request("/api/v1/billing/invoices?search=Independent%20API%20Test", "GET");
     assert.equal(invoiceList.status, 200);
     assert.equal(invoiceList.body.data.invoices[0].id, invoiceId);
@@ -703,6 +1241,109 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     assert.equal(invoiceDetails.body.data.payments.length, 0);
     assert.equal(invoiceDetails.body.data.items[1].itemType, "PRODUCT");
     assert.equal(invoiceDetails.body.data.items[1].sku, "API-TEST-SERUM");
+    const customerId = created.body.data.customerId;
+    assert.ok(customerId);
+    const customerRecord = await prisma.user.findUnique({ where: { id: customerId }, select: { email: true } });
+    const emailSearch = await request(`/api/v1/billing/search-customer?search=${encodeURIComponent(customerRecord.email)}`, "GET");
+    assert.equal(emailSearch.status, 200, JSON.stringify(emailSearch.body));
+    assert.ok(emailSearch.body.data.customers.some((customer) => customer.id === customerId));
+    const emptyCustomerContext = await request(`/api/v1/billing/customers/${customerId}/initialize`, "GET");
+    assert.equal(emptyCustomerContext.status, 200, JSON.stringify(emptyCustomerContext.body));
+    assert.equal(emptyCustomerContext.body.data.billingReady, true);
+    assert.equal(emptyCustomerContext.body.data.statistics.totalVisits, 0);
+    assert.deepEqual(emptyCustomerContext.body.data.billingHistory, []);
+
+    const additionService = await prisma.service.findFirst({
+      where: { salonId: salon.id, isActive: true },
+      select: { id: true, basePrice: true },
+    });
+    assert.ok(additionService, "An active service in the test salon is required for invoice additions.");
+    const additionProduct = await prisma.product.create({
+      data: {
+        name: `Billing API Product ${randomUUID()}`,
+        slug: `billing-api-product-${randomUUID()}`,
+        status: "ACTIVE",
+        variants: {
+          create: {
+            name: "Single",
+            sku: `BILL-${randomUUID()}`,
+            status: "ACTIVE",
+          },
+        },
+      },
+      include: { variants: true },
+    });
+    addedProductId = additionProduct.id;
+    const additionVendorProduct = await prisma.vendorProduct.create({
+      data: {
+        vendorId: salon.ownerId,
+        productId: additionProduct.id,
+        salonId: salon.id,
+        isListed: true,
+        listingStatus: "ACTIVE",
+        sellingPrice: 65,
+      },
+    });
+    const additionStock = await prisma.inventoryStock.create({
+      data: {
+        vendorProductId: additionVendorProduct.id,
+        variantId: additionProduct.variants[0].id,
+        salonId: salon.id,
+        quantity: 20,
+      },
+    });
+    addedStockId = additionStock.id;
+
+    const addedInvoice = await request("/api/v1/billing/invoices", "POST", {
+      source: "INDEPENDENT",
+      customer: { name: "Invoice Items API Test", mobile: `987${String(Date.now()).slice(-7)}` },
+      items: [{ name: "Initial line", quantity: 1, unitPrice: 10 }],
+    });
+    assert.equal(addedInvoice.status, 201, JSON.stringify(addedInvoice.body));
+    addedInvoiceId = addedInvoice.body.data.id;
+    const serviceAdditionKey = `service-${randomUUID()}`;
+    const serviceAdditionPayload = { items: [{ serviceId: additionService.id, quantity: 2 }] };
+    const addedServices = await request(
+      `/api/v1/billing/invoices/${addedInvoiceId}/services`,
+      "POST",
+      serviceAdditionPayload,
+      { "Idempotency-Key": serviceAdditionKey },
+    );
+    assert.equal(addedServices.status, 200, JSON.stringify(addedServices.body));
+    assert.ok(addedServices.body.data.items.some((item) =>
+      item.serviceId === additionService.id && Number(item.unitPrice) === additionService.basePrice && item.quantity === 2));
+    const serviceAdditionRetry = await request(
+      `/api/v1/billing/invoices/${addedInvoiceId}/services`,
+      "POST",
+      serviceAdditionPayload,
+      { "Idempotency-Key": serviceAdditionKey },
+    );
+    assert.equal(serviceAdditionRetry.status, 200, JSON.stringify(serviceAdditionRetry.body));
+    assert.equal(serviceAdditionRetry.body.data.items.filter((item) => item.serviceId === additionService.id).length, 1);
+    const productAdditionKey = `product-${randomUUID()}`;
+    const productAdditionPayload = { items: [{ variantId: additionProduct.variants[0].id, quantity: 2 }] };
+    const addedProducts = await request(
+      `/api/v1/billing/invoices/${addedInvoiceId}/products`,
+      "POST",
+      productAdditionPayload,
+      { "Idempotency-Key": productAdditionKey },
+    );
+    assert.equal(addedProducts.status, 200, JSON.stringify(addedProducts.body));
+    assert.ok(addedProducts.body.data.items.some((item) =>
+      item.productId === additionProduct.variants[0].id && Number(item.unitPrice) === 65 && item.quantity === 2));
+    assert.equal(Number((await prisma.inventoryStock.findUnique({ where: { id: addedStockId } })).quantity), 20);
+    const invoiceFilteredByCustomer = await request(
+      `/api/v1/billing/invoices?customerId=${addedInvoice.body.data.customerId}&invoiceStatus=DRAFT`,
+      "GET",
+    );
+    assert.equal(invoiceFilteredByCustomer.status, 200, JSON.stringify(invoiceFilteredByCustomer.body));
+    assert.ok(invoiceFilteredByCustomer.body.data.invoices.some(({ id }) => id === addedInvoiceId));
+    const issueAddedInvoice = await request(`/api/v1/billing/invoices/${addedInvoiceId}`, "PUT", { status: "ISSUED" });
+    assert.equal(issueAddedInvoice.status, 200, JSON.stringify(issueAddedInvoice.body));
+    assert.equal(Number((await prisma.inventoryStock.findUnique({ where: { id: addedStockId } })).quantity), 18);
+    const cancelAddedInvoice = await request(`/api/v1/billing/invoices/${addedInvoiceId}`, "PUT", { status: "CANCELLED" });
+    assert.equal(cancelAddedInvoice.status, 200, JSON.stringify(cancelAddedInvoice.body));
+    assert.equal(Number((await prisma.inventoryStock.findUnique({ where: { id: addedStockId } })).quantity), 20);
 
     const balance = Number(created.body.data.balanceDue);
     const firstPayment = await request(`/api/v1/billing/invoices/${invoiceId}/payments`, "POST", {
@@ -713,6 +1354,10 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
       idempotencyKey: "billing-test-cash-payment",
     });
     assert.equal(firstPayment.status, 201, JSON.stringify(firstPayment.body));
+    assert.equal(firstPayment.body.data.billId, invoiceId);
+    assert.equal(firstPayment.body.data.paymentStatus, BillingPaymentStatus.PARTIALLY_PAID);
+    assert.equal(firstPayment.body.data.paidAmount, 40);
+    assert.equal(firstPayment.body.data.remainingAmount, balance - 40);
     assert.equal(firstPayment.body.data.paymentMode, "MANUAL");
     assert.equal(firstPayment.body.data.confirmedById, admin.id);
     const retriedPayment = await request(`/api/v1/billing/invoices/${invoiceId}/payments`, "POST", {
@@ -737,6 +1382,23 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     assert.equal(paidInvoice.body.data.status, BillingInvoiceStatus.ISSUED);
     assert.equal(paidInvoice.body.data.paymentStatus, BillingPaymentStatus.PAID);
     assert.equal(Number(paidInvoice.body.data.balanceDue), 0);
+    const statistics = await request(`/api/v1/billing/customers/${customerId}/statistics`, "GET");
+    assert.equal(statistics.status, 200, JSON.stringify(statistics.body));
+    assert.equal(statistics.body.data.totalVisits, 1);
+    assert.equal(statistics.body.data.totalBills, 1);
+    assert.equal(Number(statistics.body.data.lifetimeSpending), Number(paidInvoice.body.data.grandTotal));
+    assert.equal(Number(statistics.body.data.averageBillValue), Number(paidInvoice.body.data.grandTotal));
+    assert.equal(statistics.body.data.totalServicesPurchased, 1);
+    assert.equal(statistics.body.data.totalProductsPurchased, 1);
+    const customerHistory = await request(`/api/v1/billing/customers/${customerId}/history`, "GET");
+    assert.equal(customerHistory.status, 200, JSON.stringify(customerHistory.body));
+    assert.equal(customerHistory.body.data.visits[0].invoiceStatus, BillingInvoiceStatus.ISSUED);
+    assert.equal(Number(customerHistory.body.data.visits[0].paidAmount), Number(paidInvoice.body.data.grandTotal));
+    assert.equal(Number(customerHistory.body.data.visits[0].refundAmount), 0);
+    const initialized = await request(`/api/v1/billing/customers/${customerId}/initialize`, "GET");
+    assert.equal(initialized.status, 200, JSON.stringify(initialized.body));
+    assert.equal(initialized.body.data.statistics.totalVisits, 1);
+    assert.equal(initialized.body.data.billingHistory.length, 1);
 
     const pdf = await request(`/api/v1/billing/invoices/${invoiceId}/pdf`, "GET");
     assert.equal(pdf.status, 200);
@@ -744,8 +1406,47 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     const print = await request(`/api/v1/billing/invoices/${invoiceId}/print`, "GET");
     assert.equal(print.status, 200);
     assert.match(print.body, /Independent API Test/);
+    const refund = await request(`/api/v1/billing/${invoiceId}/refund`, "POST", {
+      paymentId: firstPayment.body.data.id,
+      amount: 10,
+      reason: "GST refund regression",
+      idempotencyKey: "billing-gst-refund-test",
+    });
+    assert.equal(refund.status, 201, JSON.stringify(refund.body));
+    assert.equal(Number(refund.body.data.amount), 10);
+    assert.equal(
+      Number(refund.body.data.taxableAmount) + Number(refund.body.data.totalTaxAdjustment),
+      10,
+    );
+    if (created.body.data.taxMode === "NON_GST") {
+      assert.equal(Number(refund.body.data.totalTaxAdjustment), 0);
+    }
+    const creditNote = await request(`/api/v1/billing/${invoiceId}/credit-notes`, "POST", {
+      reason: "Credit one invoiced service",
+      items: [{ invoiceItemId: created.body.data.items[0].id, quantity: 1 }],
+      idempotencyKey: "billing-gst-credit-note-test",
+    });
+    assert.equal(creditNote.status, 201, JSON.stringify(creditNote.body));
+    assert.equal(creditNote.body.data.originalInvoiceNumber, created.body.data.invoiceNumber);
+    const duplicateCreditNote = await request(`/api/v1/billing/${invoiceId}/credit-notes`, "POST", {
+      reason: "Credit one invoiced service",
+      items: [{ invoiceItemId: created.body.data.items[0].id, quantity: 1 }],
+      idempotencyKey: "billing-gst-credit-note-test",
+    });
+    assert.equal(duplicateCreditNote.status, 201, JSON.stringify(duplicateCreditNote.body));
+    assert.equal(duplicateCreditNote.body.data.id, creditNote.body.data.id);
   } finally {
+    if (addedInvoiceId) {
+      await prisma.inventoryTransaction.deleteMany({ where: { invoiceId: addedInvoiceId } });
+      await prisma.billingInvoice.deleteMany({ where: { id: addedInvoiceId } });
+    }
+    if (addedStockId) {
+      await prisma.inventoryStock.updateMany({ where: { id: addedStockId }, data: { quantity: 20 } });
+      await prisma.inventoryStock.deleteMany({ where: { id: addedStockId } });
+    }
+    if (addedProductId) await prisma.product.deleteMany({ where: { id: addedProductId } });
     if (invoiceId) {
+      await prisma.billingCreditNote.deleteMany({ where: { invoiceId } });
       await prisma.payment.deleteMany({ where: { invoiceId } });
       await prisma.billingInvoice.delete({ where: { id: invoiceId } });
     }
@@ -815,17 +1516,23 @@ test("inventory booking endpoints and inventory-prefixed service mapping aliases
 });
 
 test("independent invoice creation and payments do not require a booking", async (t) => {
-  const salon = await prisma.salon.findFirst({
-    where: { isActive: true, parentId: null },
-    select: { id: true },
-  });
-  if (!salon) {
+  const [admin, salon] = await Promise.all([
+    prisma.user.findFirst({
+      where: { roles: { some: { role: { name: "ADMIN" } } }, isActive: true },
+      select: { id: true },
+    }),
+    prisma.salon.findFirst({
+      where: { isActive: true, parentId: null },
+      select: { id: true },
+    }),
+  ]);
+  if (!admin || !salon) {
     await prisma.$disconnect();
-    t.skip("An active salon is required for the database-backed billing test.");
+    t.skip("An active administrator and salon are required for the database-backed billing test.");
     return;
   }
 
-  const actor = { userId: "billing-independent-test", roles: ["ADMIN"], salonId: salon.id };
+  const actor = { userId: admin.id, roles: ["ADMIN"], salonId: salon.id };
   let invoiceId;
   try {
     const invoice = await generateInvoice({

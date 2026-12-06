@@ -451,6 +451,8 @@ export const getSalonServicesService = async (salonId: string, userId: string, u
         ],
     };
 
+    if (query.categoryId) where.categoryId = query.categoryId;
+
     if (search) {
         where.AND = [
             {
@@ -462,8 +464,8 @@ export const getSalonServicesService = async (salonId: string, userId: string, u
         ];
     }
 
-    const [total, services] = await Promise.all([
-        prisma.service.count({ where }),
+    const [statusCounts, services] = await Promise.all([
+        prisma.service.groupBy({ by: ["isActive"], where, _count: { _all: true } }),
         prisma.service.findMany({
             where,
             include: { images: true, category: true },
@@ -472,11 +474,16 @@ export const getSalonServicesService = async (salonId: string, userId: string, u
             take: parseInt(limit as string)
         })
     ]);
+    const activeCount = statusCounts.find(({ isActive }) => isActive)?._count._all ?? 0;
+    const inactiveCount = statusCounts.find(({ isActive }) => !isActive)?._count._all ?? 0;
+    const total = activeCount + inactiveCount;
 
     return {
         services,
         meta: {
             total,
+            activeCount,
+            inactiveCount,
             page: parseInt(page as string),
             pages: Math.ceil(total / parseInt(limit as string)),
             limit: parseInt(limit as string)

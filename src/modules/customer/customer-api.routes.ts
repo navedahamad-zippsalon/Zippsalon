@@ -4,7 +4,11 @@ import { requirePermission, requirePermissionOrRoles } from "../../common/middle
 import * as c from "./customer-api.controller";
 import { requireCompletedProfileExceptOnboarding } from "./customer-profile.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
-import { nearbySalonQuerySchema, topRatedSalonQuerySchema } from "../../validators/customer-discovery";
+import {
+  customerAvailabilityQuerySchema,
+  nearbySalonQuerySchema,
+  topRatedSalonQuerySchema,
+} from "../../validators/customer-discovery";
 import { nearbySalons } from "./customer-discovery.controller";
 import { uuidParam } from "../../validators/common";
 import { customerBookingCancellationSchema, customerBookingCreateSchema } from "../../validators/bookings";
@@ -60,9 +64,8 @@ router.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExce
  *       - { in: query, name: latitude, required: true, schema: { type: number, minimum: -90, maximum: 90 } }
  *       - { in: query, name: longitude, required: true, schema: { type: number, minimum: -180, maximum: 180 } }
  *       - { in: query, name: radius, schema: { type: number, default: 5, maximum: 100 } }
- *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1, description: Legacy offset pagination; cursor is recommended } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
- *       - { in: query, name: cursor, schema: { type: string, description: Opaque cursor returned by the previous response } }
+ *       - { in: query, name: cursor, schema: { type: string, minLength: 1, maxLength: 4096, description: Opaque cursor returned by the previous response } }
  *       - { in: query, name: search, schema: { type: string, maxLength: 120 } }
  *       - { in: query, name: city, schema: { type: string, maxLength: 120 } }
  *       - { in: query, name: categoryId, schema: { type: string, format: uuid } }
@@ -85,7 +88,7 @@ router.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExce
  *                 searchRadius: 5
  *                 nextRadius: 10
  *                 hasMore: true
- *                 total: 8
+ *                 total: 40
  *                 nextCursor: opaque-cursor
  *                 salons:
  *                   - salonId: "SALON_ID"
@@ -162,6 +165,8 @@ router.get("/home", c.home);
  *       - { in: query, name: search, schema: { type: string, maxLength: 120 } }
  *       - { in: query, name: categoryId, schema: { type: string, format: uuid } }
  *       - { in: query, name: category, schema: { type: string, maxLength: 120 } }
+ *       - { in: query, name: latitude, schema: { type: number, minimum: -90, maximum: 90 } }
+ *       - { in: query, name: longitude, schema: { type: number, minimum: -180, maximum: 180 } }
  *     responses:
  *       200:
  *         description: Paginated top-rated salons with actual published review ratings.
@@ -203,10 +208,15 @@ router.get("/salons/:salonId", c.salonDetails);
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: serviceIds, schema: { type: string, example: "uuid1,uuid2" } }
  *       - { in: query, name: staffId, schema: { type: string, example: ANY_AVAILABLE } }
- *       - { in: query, name: date, required: true, schema: { type: string, format: date } }
+ *       - { in: query, name: date, schema: { type: string, format: date } }
+ *       - { in: query, name: appointmentDate, schema: { type: string, format: date, description: Alias for date } }
  *     responses: { 200: { description: Available time slots } }
  */
-router.get("/salons/:salonId/availability", c.availability);
+router.get(
+  "/salons/:salonId/availability",
+  validate({ query: customerAvailabilityQuerySchema }),
+  c.availability,
+);
 /** @swagger /api/v1/customer/favorites: { get: { summary: List favorite salons, tags: [Customer], security: [{ bearerAuth: [] }], responses: { 200: { description: Favorite salons } } } } */
 router.get("/favorites", c.favorites);
 /** @swagger /api/v1/customer/favorites/{salonId}: { post: { summary: Favorite a salon, tags: [Customer], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: salonId, required: true, schema: { type: string, format: uuid } }], responses: { 201: { description: Favorite created } } }, delete: { summary: Remove a favorite salon, tags: [Customer], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: salonId, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Favorite removed } } } } */

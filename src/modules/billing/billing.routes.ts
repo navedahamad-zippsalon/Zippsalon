@@ -1,30 +1,41 @@
 import { NextFunction, Request, Response, Router } from "express";
 import { AuthRequest, authenticate, rejectCustomerAccount } from "../../common/middleware/auth.middleware";
-import { requirePermission } from "../../common/middleware/permission.middleware";
+import { requireAnyPermissionOrRoles, requirePermission } from "../../common/middleware/permission.middleware";
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { requireFeature } from "../subscription/entitlement.middleware";
 import { billingController } from "./billing.controller";
 import {
   billingDashboardQuerySchema,
+  billingBookingsQuerySchema,
+  bookingBillingSearchQuerySchema,
+  couponValidationSchema,
   billingReportQuerySchema,
   bookingSearchQuerySchema,
+  pendingBookingsQuerySchema,
   customerSearchQuerySchema,
   customerHistoryQuerySchema,
+  customerBookingsQuerySchema,
   customerIdParamsSchema,
   bookingIdParamsSchema,
   createInvoiceSchema,
   invoiceIdParamsSchema,
   invoiceListQuerySchema,
   invoicePaymentQuerySchema,
+  invoiceRefundSchema,
+  invoiceCreditNoteSchema,
+  invoiceRevisionSchema,
   updateInvoiceSchema,
   addUpsellServicesSchema,
+  addInvoiceServicesSchema,
+  addInvoiceProductsSchema,
   upsellServicesQuerySchema,
   upsellRecommendationsQuerySchema,
   upsellRecommendationsSchema,
   upsellHistoryQuerySchema,
   upsellInvoiceItemParamsSchema,
   billingCatalogQuerySchema,
+  invoiceWhatsAppShareSchema,
 } from "./billing.validation";
 
 const router = Router();
@@ -37,6 +48,7 @@ const allow = (permission: string) => {
   };
 };
 
+router.get("/invoices/shared/:token/pdf", billingController.sharedInvoicePdf);
 router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
 
 /**
@@ -55,10 +67,25 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *             source: { type: string, enum: [BOOKING] }
  *             bookingId: { type: string, format: uuid }
  *             discountAmount: { type: number, minimum: 0, multipleOf: 0.01 }
+ *             discountPercent: { type: number, minimum: 0, maximum: 100 }
  *             notes: { type: string, maxLength: 1000 }
  *             couponCode: { type: string, description: Must match a coupon already applied to the completed booking }
- *             taxType: { type: string, enum: [CGST_SGST, IGST], default: CGST_SGST }
- *             applyGst: { type: boolean, description: Requires an active GST registration; defaults to the salon's configured GST state }
+ *             taxType: { type: string, enum: [CGST_SGST, IGST], description: Optional override is checked against configured registration and place-of-supply state codes }
+ *             gstEnabled: { type: boolean, description: Backward-compatible GST checkbox field; normalized to applyGst }
+ *             applyGst: { type: boolean, description: Uses configured rates and registration; toggle requires invoice creation permission and legal eligibility }
+ *             finalize: { type: boolean, description: Issue the invoice immediately, including when no payment is collected }
+ *             payment: { $ref: '#/components/schemas/BillingInvoicePayment' }
+ *             additionalServices:
+ *               type: array
+ *               items:
+ *                 type: object
+ *                 required: [serviceId, quantity]
+ *                 properties:
+ *                   serviceId: { type: string, format: uuid }
+ *                   quantity: { type: integer, minimum: 1 }
+ *                   staffId: { type: string, format: uuid }
+ *                   discountAmount: { type: number, minimum: 0 }
+ *                   discountPercent: { type: number, minimum: 0, maximum: 100 }
  *             additionalProducts:
  *               type: array
  *               items:
@@ -67,14 +94,17 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *                 properties:
  *                   variantId: { type: string, format: uuid }
  *                   quantity: { type: integer, minimum: 1 }
+ *                   discountAmount: { type: number, minimum: 0 }
+ *                   discountPercent: { type: number, minimum: 0, maximum: 100 }
  *         - type: object
  *           required: [source, customer, items]
  *           properties:
  *             source: { type: string, enum: [INDEPENDENT] }
  *             customer:
  *               type: object
- *               required: [name, mobile]
+ *               description: Existing customers may be identified by customerId alone. For new walk-ins, provide name and mobile.
  *               properties:
+ *                 customerId: { type: string, format: uuid }
  *                 name: { type: string }
  *                 mobile: { type: string }
  *                 email: { type: string, format: email }
@@ -84,28 +114,34 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *               minItems: 1
  *               items:
  *                 type: object
- *                 required: [name, quantity, unitPrice]
+ *                 required: [quantity]
  *                 properties:
  *                   name: { type: string }
  *                   category: { type: string }
  *                   itemType: { type: string, enum: [SERVICE, PRODUCT], default: SERVICE }
+ *                   serviceId: { type: string, format: uuid, description: Resolves the active salon service name, price, category, and image }
  *                   productId: { type: string, format: uuid, description: Optional snapshot reference; inventory is not required }
  *                   variantId: { type: string, format: uuid, description: Use an active inventory variant to price and deduct a retail product on invoice finalization }
  *                   staffId: { type: string, format: uuid, description: Active staff member assigned to this line item }
  *                   sku: { type: string }
  *                   quantity: { type: integer, minimum: 1 }
  *                   unitPrice: { type: number, minimum: 0 }
+ *                   discountAmount: { type: number, minimum: 0 }
+ *                   discountPercent: { type: number, minimum: 0, maximum: 100 }
  *             discountAmount: { type: number, minimum: 0, multipleOf: 0.01 }
+ *             discountPercent: { type: number, minimum: 0, maximum: 100 }
  *             notes: { type: string, maxLength: 1000 }
- *             taxType: { type: string, enum: [CGST_SGST, IGST], default: CGST_SGST }
- *             applyGst: { type: boolean, description: Requires an active GST registration; defaults to the salon's configured GST state }
+ *             taxType: { type: string, enum: [CGST_SGST, IGST], description: Optional override is checked against configured registration and place-of-supply state codes }
+ *             gstEnabled: { type: boolean, description: Backward-compatible GST checkbox field; normalized to applyGst }
+ *             applyGst: { type: boolean, description: Uses configured rates and registration; toggle requires invoice creation permission and legal eligibility }
+ *             finalize: { type: boolean, description: Issue the invoice immediately, including when no payment is collected }
  *             payment: { $ref: '#/components/schemas/BillingInvoicePayment' }
  *     BillingInvoicePayment:
  *       type: object
  *       required: [amount, method]
  *       properties:
  *         amount: { type: number, exclusiveMinimum: 0, example: 1000 }
- *         method: { type: string, enum: [CASH, UPI, CARD, BANK_TRANSFER, OTHER] }
+ *         method: { type: string, enum: [CASH, UPI, GOOGLE_PAY, PHONEPE, PAYTM, AMAZON_PAY, CARD, BANK_TRANSFER, OTHER], description: These are manually recorded methods; they do not imply gateway verification }
  *         paymentMode: { type: string, enum: [MANUAL], default: MANUAL }
  *         referenceNumber: { type: string, description: Optional for cash; use for UPI or bank transfer references }
  *         notes: { type: string, maxLength: 500 }
@@ -120,9 +156,11 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *         bookingId: { type: string, format: uuid, nullable: true }
  *         source: { type: string, enum: [BOOKING, INDEPENDENT] }
  *         status: { type: string, enum: [DRAFT, ISSUED, CANCELLED] }
- *         paymentStatus: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, CANCELLED] }
+ *         paymentStatus: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED, CANCELLED] }
  *         taxMode: { type: string, enum: [GST, NON_GST] }
  *         taxType: { type: string, enum: [CGST_SGST, IGST], nullable: true }
+ *         taxPricingMode: { type: string, enum: [INCLUSIVE, EXCLUSIVE] }
+ *         placeOfSupplyStateCode: { type: string, nullable: true }
  *         grandTotal: { type: string, example: "2000.00" }
  *         originalGrandTotal: { type: string, example: "2000.00" }
  *         revisionNumber: { type: integer, example: 1 }
@@ -131,12 +169,12 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  * /api/v1/billing/bookings/{bookingId}:
  *   get:
  *     tags: [Billing]
- *     summary: Get completed booking details ready for invoicing
+ *     summary: Get salon-scoped booking and billing details
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: bookingId, required: true, schema: { type: string, format: uuid } }]
  *     responses:
- *       200: { description: Completed booking details, service prices, customer, salon, and professional snapshots }
- *       409: { description: Booking is not completed }
+ *       200: { description: Booking details, services, customer billing statistics, booking payments, eligibility, and full existing invoice details }
+ *       404: { description: Booking is outside the authorized salon or branch scope }
  * /api/v1/billing/services:
  *   get:
  *     tags: [Billing]
@@ -201,26 +239,103 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *     responses:
  *       200: { description: Completed bookings, exact booking number takes priority }
  *       403: { description: Missing Billing access or requested salon/branch is unauthorized }
+ * /api/v1/billing/pending-bookings:
+ *   get:
+ *     tags: [Billing]
+ *     summary: List completed bookings that are ready for billing
+ *     description: Salon-scoped notification feed. Excludes future, cancelled, and already-invoiced bookings and includes customer, service, price, staff, and ready-for-billing notification details.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: search, schema: { type: string } }
+ *       - { in: query, name: mobile, schema: { type: string } }
+ *       - { in: query, name: appointmentDate, schema: { type: string, format: date } }
+ *       - { in: query, name: startDate, schema: { type: string, format: date } }
+ *       - { in: query, name: endDate, schema: { type: string, format: date } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses:
+ *       200: { description: Paginated ready-to-bill bookings with notification content }
+ *       403: { description: Missing Billing access or requested salon/branch is unauthorized }
+ * /api/v1/billing/bookings:
+ *   get:
+ *     tags: [Billing]
+ *     summary: List salon-scoped bookings and their existing invoices
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: bookingId, schema: { type: string } }
+ *       - { in: query, name: bookingNumber, schema: { type: string } }
+ *       - { in: query, name: phone, schema: { type: string } }
+ *       - { in: query, name: mobile, schema: { type: string } }
+ *       - { in: query, name: name, schema: { type: string } }
+ *       - { in: query, name: customerName, schema: { type: string } }
+ *       - { in: query, name: search, schema: { type: string } }
+ *       - { in: query, name: bookingDate, schema: { type: string, format: date } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED] }, description: Booking-payment status; independent of invoice payment status }
+ *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses: { 200: { description: Salon-scoped bookings with services, payments, and existing invoice information } }
+ * /api/v1/billing/recent-bookings:
+ *   get:
+ *     tags: [Billing]
+ *     summary: List recent bookings for quick billing selection
+ *     description: Results are ordered by booking date and creation time, and include customer, services, staff, booking payment status, and existing invoice status.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: search, schema: { type: string } }
+ *       - { in: query, name: phone, schema: { type: string } }
+ *       - { in: query, name: customerName, schema: { type: string } }
+ *       - { in: query, name: bookingDate, schema: { type: string, format: date } }
+ *       - { in: query, name: mobile, schema: { type: string } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED] } }
+ *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses:
+ *       200: { description: Paginated recent bookings with customer, service, staff, payment, and invoice details }
+ *       403: { description: Missing Billing or Booking access or requested branch is unauthorized }
+ * /api/v1/billing/coupons/validate:
+ *   post:
+ *     tags: [Billing]
+ *     summary: Validate a coupon against catalogue prices and customer eligibility
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code, customerId, items] } } } }
+ *     responses: { 200: { description: Coupon discount and eligible subtotal calculated from salon catalogue prices }, 400: { description: Coupon is invalid or ineligible } }
  * /api/v1/billing/bookings/search:
  *   get:
  *     tags: [Billing]
- *     summary: Search unbilled completed bookings by customer, mobile, booking ID, or appointment date
+ *     summary: Search bookings by customer, mobile, booking number, or customer ID
  *     security: [{ bearerAuth: [] }]
  *     parameters:
- *       - { in: query, name: q, schema: { type: string } }
+ *       - { in: query, name: search, schema: { type: string } }
+ *       - { in: query, name: phone, schema: { type: string } }
  *       - { in: query, name: mobile, schema: { type: string } }
- *       - { in: query, name: appointmentDate, schema: { type: string, format: date } }
+ *       - { in: query, name: customerName, schema: { type: string } }
+ *       - { in: query, name: bookingId, schema: { type: string } }
+ *       - { in: query, name: bookingNumber, schema: { type: string } }
+ *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
- *     responses: { 200: { description: Paginated search results, excluding already billed bookings } }
+ *     responses: { 200: { description: Paginated matching bookings grouped by customer with latest and previous bookings, including invoice status } }
  * /api/v1/billing/search-customer:
  *   get:
  *     tags: [Billing]
- *     summary: Search customers by name or mobile number
- *     description: Search in salon-scoped customer records using search, name, or mobile. Legacy mobile-only requests remain supported.
+ *     summary: Search customers by name, mobile, email, or customer ID
+ *     description: Search in salon-scoped customer records using search, name, mobile, or customerId. The search term matches names, email, customer ID, or mobile.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
- *       - { in: query, name: search, schema: { type: string, minLength: 1 }, description: Searches both customer name and mobile }
+ *       - { in: query, name: search, schema: { type: string, minLength: 1 }, description: Searches customer name, email, ID, and mobile }
+ *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
  *       - { in: query, name: name, schema: { type: string, minLength: 1 } }
  *       - { in: query, name: mobile, schema: { type: string, minLength: 5 } }
  *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
@@ -241,7 +356,17 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: endDate, schema: { type: string, format: date } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
- *     responses: { 200: { description: Customer invoice history and pagination }, 404: { description: Customer is outside the accessible salon scope } }
+ *     responses: { 200: { description: Paginated finalized invoices with items, staff, payments, refunds, and invoice status }, 404: { description: Customer is outside the accessible salon scope } }
+ * /api/v1/billing/customers/search:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Search customers by name or full/partial mobile number
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: q, schema: { type: string, minLength: 1 } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses: { 200: { description: Salon-scoped customer results and billing statistics } }
  * /api/v1/billing/customers/{customerId}/summary:
  *   get:
  *     tags: [Billing]
@@ -254,6 +379,44 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: startDate, schema: { type: string, format: date } }
  *       - { in: query, name: endDate, schema: { type: string, format: date } }
  *     responses: { 200: { description: Customer summary } }
+ * /api/v1/billing/customers/{customerId}/statistics:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Get salon-scoped customer visits and net billing statistics
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: customerId, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *     responses: { 200: { description: Customer visit, spending, discount, and item statistics } }
+ * /api/v1/billing/customers/{customerId}/initialize:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Initialize billing context for an existing salon customer
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: customerId, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses: { 200: { description: Customer profile, statistics, billing history, eligible unbilled bookings, and billing readiness } }
+ * /api/v1/billing/customers/{customerId}/bookings:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Get eligible unbilled completed bookings for a customer
+ *     description: Returns completed, non-future bookings that have not already been invoiced, within the authorized salon and branch.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: customerId, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: startDate, schema: { type: string, format: date } }
+ *       - { in: query, name: endDate, schema: { type: string, format: date } }
+ *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses: { 200: { description: Paginated eligible bookings, with booking-time services, assigned staff, discounts, advance payments, and payment status } }
  * /api/v1/billing/customers/{customerId}/visits:
  *   get:
  *     tags: [Billing]
@@ -278,6 +441,30 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: startDate, schema: { type: string, format: date } }
  *       - { in: query, name: endDate, schema: { type: string, format: date } }
  *     responses: { 200: { description: Dashboard totals, revenue series, and payment methods; zero invoices return zero totals } }
+ * /api/v1/billing:
+ *   post:
+ *     tags: [Billing]
+ *     summary: Create an invoice (compatibility route)
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: header, name: Idempotency-Key, required: false, schema: { type: string, minLength: 8, maxLength: 120 } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BillingInvoiceCreate' } } } }
+ *     responses: { 200: { description: Existing booking invoice returned without creating a duplicate }, 201: { description: Salon-scoped invoice created transactionally } }
+ * /api/v1/billing/{id}:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Get the complete invoice, tax snapshot, payments, refunds, and credit notes
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses: { 200: { description: Salon-scoped invoice details } }
+ *   put:
+ *     tags: [Billing]
+ *     summary: Revise invoice items, coupon, tax settings, and totals
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 120 } }
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason] } } } }
+ *     responses: { 200: { description: Invoice revised with an audit snapshot }, 409: { description: Revision conflict or invoice credit required } }
  * /api/v1/billing/invoices:
  *   post:
  *     tags: [Billing]
@@ -291,11 +478,12 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *         application/json:
  *           schema: { $ref: '#/components/schemas/BillingInvoiceCreate' }
  *     responses:
+ *       200: { description: Existing booking invoice returned without creating a duplicate }
  *       201: { description: Invoice calculated and snapshotted from completed services, configured taxes, and authorized additions or discounts }
- *       409: { description: Booking is incomplete or already invoiced, or payment exceeds the invoice total }
+ *       409: { description: Booking is not eligible for billing or payment exceeds the invoice total }
  *   get:
  *     tags: [Billing]
- *     summary: List invoices within the authenticated salon scope
+ *     summary: List invoices by booking date and time descending; walk-in invoices use invoice date
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
@@ -304,7 +492,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: status, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
- *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, CANCELLED] } }
+ *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED, CANCELLED] } }
  *       - { in: query, name: startDate, schema: { type: string, format: date-time } }
  *       - { in: query, name: endDate, schema: { type: string, format: date-time } }
  *     responses: { 200: { description: Paginated invoice results } }
@@ -317,7 +505,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *     responses: { 200: { description: Invoice details }, 404: { description: Invoice not found } }
  *   put:
  *     tags: [Billing]
- *     summary: Edit a draft invoice or issue/cancel it
+ *     summary: Revise a draft or issued invoice with an immutable audit snapshot
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
  *     requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
@@ -325,7 +513,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *   patch:
  *     tags: [Billing]
  *     summary: Revise an issued invoice with an immutable audit snapshot
- *     description: Requires an Idempotency-Key header. GST mode is preserved; reductions below collected payments are rejected pending refund or credit handling.
+ *     description: Requires an Idempotency-Key header. Draft revisions do not deduct inventory; issued invoice revisions update inventory transactionally. GST pricing mode is preserved; reductions below collected payments require refund or credit handling.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
@@ -346,6 +534,37 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
  *     responses: { 200: { description: Print-ready invoice HTML, content: { text/html: { schema: { type: string } } } } }
+ * /api/v1/billing/invoices/shared/{token}/pdf:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Download a finalized invoice using a signed, expiring share token
+ *     parameters: [{ in: path, name: token, required: true, schema: { type: string } }]
+ *     responses: { 200: { description: Shared PDF, content: { application/pdf: { schema: { type: string, format: binary } } } }, 404: { description: Invalid, expired, or revoked share link } }
+ * /api/v1/billing/invoices/{id}/whatsapp:
+ *   post:
+ *     tags: [Billing]
+ *     summary: Share a finalized invoice through WhatsApp Cloud API or WhatsApp Web
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: header, name: Idempotency-Key, required: false, description: Required when sending directly through the WhatsApp Cloud API, schema: { type: string, minLength: 8, maxLength: 120 } }
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               templateId: { type: string, format: uuid, description: Optional approved document-header template }
+ *               variables: { type: object, description: Approved template body parameters }
+ *     responses: { 200: { description: WhatsApp queue details or WhatsApp Web share URL } }
+ * /api/v1/billing/invoices/{id}/whatsapp-status:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Get WhatsApp delivery statuses for an invoice
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses: { 200: { description: Message IDs, recipient numbers, and delivery timestamps } }
  * /api/v1/billing/invoices/{id}/payments:
  *   get:
  *     tags: [Billing Payments]
@@ -361,7 +580,11 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
  *       - { in: header, name: Idempotency-Key, required: false, schema: { type: string, minLength: 8, maxLength: 120 } }
  *     requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BillingInvoicePayment' } } } }
- *     responses: { 201: { description: Payment recorded }, 409: { description: Amount exceeds balance } }
+ *     responses:
+ *       201: { description: Payment recorded with updated bill totals and payment status }
+ *       409: { description: Amount exceeds balance or an idempotency key conflicts }
+ *       500: { description: Payment processing failed; response code is PAYMENT_PROCESSING_FAILED }
+ *       503: { description: Database schema requires migration; response code is DATABASE_SCHEMA_OUT_OF_SYNC }
  * /api/v1/billing/invoices/{id}/refund:
  *   post:
  *     tags: [Billing Payments]
@@ -442,39 +665,169 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: query, name: invoiceId, required: true, schema: { type: string, format: uuid } }]
  *     responses: { 200: { description: Upsell additions and removals } }
+ * /api/v1/billing/gst/configuration:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Get the authenticated salon's effective GST configuration
+ *     security: [{ bearerAuth: [] }]
+ *     responses: { 200: { description: Effective branch or salon GST configuration } }
+ * /api/v1/billing/{id}/gst:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Get the invoice's immutable GST treatment and revisions
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses: { 200: { description: Invoice tax snapshot and revision history } }
+ *   put:
+ *     tags: [Billing]
+ *     summary: Revise GST treatment on an editable invoice
+ *     description: Requires billing.invoice.edit and an Idempotency-Key header. Historical tax snapshots remain in the revision audit.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { gstEnabled: { type: boolean }, applyGst: { type: boolean }, reason: { type: string } } } } } }
+ *     responses: { 200: { description: GST treatment revised and audited }, 422: { description: GST configuration or legal treatment is invalid } }
+ * /api/v1/billing/{id}/refund:
+ *   post:
+ *     tags: [Billing Payments]
+ *     summary: Refund an invoice payment with original invoice tax adjustments
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [paymentId, reason, idempotencyKey] } } } }
+ *     responses: { 201: { description: Refund transaction with GST adjustment snapshot } }
+ * /api/v1/billing/{id}/credit-notes:
+ *   post:
+ *     tags: [Billing Payments]
+ *     summary: Issue a separate credit note against an invoice
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason, idempotencyKey] } } } }
+ *     responses: { 201: { description: Credit note with original invoice and tax references } }
  */
 router.get("/upsell-services", allow("billing.view"), validate({ query: upsellServicesQuerySchema }), billingController.upsellServices);
 router.get("/upsell-recommendations", allow("services.view"), requireFeature("service_management"), validate({ query: upsellRecommendationsQuerySchema }), billingController.getUpsellRecommendations);
 router.put("/upsell-recommendations", allow("billing.invoice.edit"), requireFeature("service_management"), requirePermissionOrRoles("services.edit", "ADMIN", "SUPER_ADMIN", "VENDOR"), validate({ body: upsellRecommendationsSchema }), billingController.setUpsellRecommendations);
 router.get("/upsell-history", allow("billing.view"), validate({ query: upsellHistoryQuerySchema }), billingController.upsellHistory);
 router.get("/search-booking", allow("billing.view"), validate({ query: bookingSearchQuerySchema }), billingController.searchBookings);
-router.get("/bookings/search", allow("billing.view"), validate({ query: bookingSearchQuerySchema }), billingController.searchBookings);
+router.get("/bookings/search", allow("billing.view"), validate({ query: bookingBillingSearchQuerySchema }), billingController.searchBillingBookings);
+router.get("/bookings", allow("billing.view"), validate({ query: billingBookingsQuerySchema }), billingController.listBookings);
+router.get("/recent-bookings", allow("billing.view"), validate({ query: billingBookingsQuerySchema }), billingController.recentBookings);
+router.post("/coupons/validate", allow("billing.view"), validate({ body: couponValidationSchema }), billingController.validateCoupon);
+router.get("/pending-bookings", allow("billing.view"), validate({ query: pendingBookingsQuerySchema }), billingController.pendingBookings);
 router.get("/services", allow("billing.view"), allow("services.view"), requireFeature("service_management"), validate({ query: billingCatalogQuerySchema }), billingController.serviceCatalog);
 router.get("/products", allow("billing.view"), allow("inventory.view"), requireFeature("inventory_management"), validate({ query: billingCatalogQuerySchema }), billingController.productCatalog);
 router.get("/staff", allow("billing.view"), allow("staff.view"), requireFeature("staff_management"), validate({ query: billingCatalogQuerySchema }), billingController.staffCatalog);
 router.get("/search-customer", allow("billing.view"), validate({ query: customerSearchQuerySchema }), billingController.searchCustomers);
+router.get("/customers/search", allow("billing.view"), validate({ query: customerSearchQuerySchema }), billingController.searchCustomers);
 router.get("/customers/:customerId/history", allow("billing.view"), validate({ params: customerIdParamsSchema, query: customerHistoryQuerySchema }), billingController.customerHistory);
 router.get("/customers/:customerId/summary", allow("billing.view"), validate({ params: customerIdParamsSchema, query: customerHistoryQuerySchema }), billingController.customerSummary);
+router.get("/customers/:customerId/statistics", allow("billing.view"), validate({ params: customerIdParamsSchema, query: customerHistoryQuerySchema }), billingController.customerStatistics);
+router.get("/customers/:customerId/initialize", allow("billing.view"), validate({ params: customerIdParamsSchema, query: customerHistoryQuerySchema }), billingController.initializeCustomerBilling);
+router.get("/customers/:customerId/bookings", allow("billing.view"), validate({ params: customerIdParamsSchema, query: customerBookingsQuerySchema }), billingController.customerBookings);
 router.get("/customers/:customerId/visits", allow("billing.view"), validate({ params: customerIdParamsSchema, query: customerHistoryQuerySchema }), billingController.customerVisits);
 router.get("/dashboard", allow("billing.view"), validate({ query: billingDashboardQuerySchema }), billingController.dashboard);
 router.get("/bookings/:bookingId", allow("billing.view"), validate({ params: bookingIdParamsSchema }), billingController.completedBooking);
+router.post("/", allow("billing.invoice.create"), validate({ body: createInvoiceSchema }), billingController.createInvoice);
 router.post("/invoices", allow("billing.invoice.create"), validate({ body: createInvoiceSchema }), billingController.createInvoice);
 router.get("/invoices", allow("billing.view"), validate({ query: invoiceListQuerySchema }), billingController.listInvoices);
 router.get("/invoices/:id/pdf", allow("billing.invoice.download"), validate({ params: invoiceIdParamsSchema }), billingController.invoicePdf);
 router.get("/invoices/:id/print", allow("billing.invoice.print"), validate({ params: invoiceIdParamsSchema }), billingController.printInvoice);
+router.post("/invoices/:id/whatsapp", allow("billing.invoice.share"), validate({ params: invoiceIdParamsSchema, body: invoiceWhatsAppShareSchema }), billingController.shareInvoiceWhatsApp);
+router.get("/invoices/:id/whatsapp-status", allow("billing.view"), validate({ params: invoiceIdParamsSchema }), billingController.invoiceWhatsAppStatus);
 router.get("/invoices/:id/payments", allow("billing.view"), validate({ params: invoiceIdParamsSchema, query: invoicePaymentQuerySchema }), billingController.payments);
 router.get("/invoices/:id/revisions", allow("billing.view"), validate({ params: invoiceIdParamsSchema }), billingController.invoiceRevisions);
+router.get("/gst/configuration", allow("billing.view"), billingController.gstConfiguration);
+router.get("/:id/gst", allow("billing.view"), validate({ params: invoiceIdParamsSchema }), billingController.invoiceGST);
+router.put("/:id/gst", allow("billing.invoice.edit"), validate({ params: invoiceIdParamsSchema, body: invoiceRevisionSchema }), billingController.updateInvoiceGST);
 router.patch("/invoices/:id", allow("billing.invoice.edit"), validate({ params: invoiceIdParamsSchema }), billingController.reviseInvoice);
+router.put("/:id", allow("billing.invoice.edit"), validate({ params: invoiceIdParamsSchema }), billingController.reviseInvoice);
 router.post("/invoices/:id/payments", allow("billing.payment.collect"), validate({ params: invoiceIdParamsSchema }), billingController.addPayment);
+/**
+ * @swagger
+ * /api/v1/billing/invoices/{id}/services:
+ *   post:
+ *     summary: Add catalogue-priced services to an existing invoice
+ *     tags: [Billing]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 120 } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [items]
+ *             properties:
+ *               items:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [serviceId]
+ *                   properties:
+ *                     serviceId: { type: string, format: uuid }
+ *                     quantity: { type: integer, minimum: 1, default: 1 }
+ *                     staffId: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Services added and invoice totals recalculated }
+ *       409: { description: Invoice is not editable or idempotency key was reused }
+ */
+router.post(
+  "/invoices/:id/services",
+  requireAnyPermissionOrRoles(["billing.add_services", "billing.invoice.edit"], "ADMIN", "SUPER_ADMIN"),
+  validate({ params: invoiceIdParamsSchema, body: addInvoiceServicesSchema }),
+  billingController.addInvoiceServices,
+);
+/**
+ * @swagger
+ * /api/v1/billing/invoices/{id}/products:
+ *   post:
+ *     summary: Add inventory products to an existing invoice
+ *     tags: [Billing]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 120 } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [items]
+ *             properties:
+ *               items:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [variantId]
+ *                   properties:
+ *                     variantId: { type: string, format: uuid }
+ *                     quantity: { type: integer, minimum: 1, default: 1 }
+ *                     staffId: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Products added with stock and invoice changes committed together }
+ *       409: { description: Insufficient stock, invoice is not editable, or idempotency key was reused }
+ */
+router.post(
+  "/invoices/:id/products",
+  requireFeature("inventory_management"),
+  requireAnyPermissionOrRoles(["billing.add_products", "billing.invoice.edit"], "ADMIN", "SUPER_ADMIN"),
+  validate({ params: invoiceIdParamsSchema, body: addInvoiceProductsSchema }),
+  billingController.addInvoiceProducts,
+);
 router.post("/invoices/:id/add-services", allow("billing.invoice.edit"), validate({ params: invoiceIdParamsSchema, body: addUpsellServicesSchema }), billingController.addUpsellServices);
 router.post("/:id/add-services", allow("billing.invoice.edit"), validate({ params: invoiceIdParamsSchema, body: addUpsellServicesSchema }), billingController.addUpsellServices);
 router.delete("/invoices/:id/upsell-services/:itemId", allow("billing.invoice.edit"), validate({ params: upsellInvoiceItemParamsSchema }), billingController.removeUpsellService);
-router.post("/invoices/:id/refund", allow("billing.payment.refund"), validate({ params: invoiceIdParamsSchema }), billingController.refund);
+router.post("/invoices/:id/refund", allow("billing.payment.refund"), validate({ params: invoiceIdParamsSchema, body: invoiceRefundSchema }), billingController.refund);
+router.post("/:id/refund", allow("billing.payment.refund"), validate({ params: invoiceIdParamsSchema, body: invoiceRefundSchema }), billingController.refund);
+router.post("/:id/credit-notes", allow("billing.payment.refund"), validate({ params: invoiceIdParamsSchema, body: invoiceCreditNoteSchema }), billingController.creditNote);
 router.get("/invoices/:id", allow("billing.view"), validate({ params: invoiceIdParamsSchema }), billingController.getInvoice);
 router.put("/invoices/:id", allow("billing.invoice.edit"), validate({ params: invoiceIdParamsSchema, body: updateInvoiceSchema }), billingController.updateInvoice);
 router.get("/reports/summary", allow("billing.reports.view"), validate({ query: billingReportQuerySchema }), billingController.report);
 router.get("/reports/revenue", allow("billing.reports.view"), validate({ query: billingReportQuerySchema }), billingController.revenue);
 router.get("/reports/payment-methods", allow("billing.reports.view"), validate({ query: billingReportQuerySchema }), billingController.paymentMethods);
 router.get("/reports/outstanding", allow("billing.reports.view"), validate({ query: billingReportQuerySchema }), billingController.outstanding);
+router.get("/:id", allow("billing.view"), validate({ params: invoiceIdParamsSchema }), billingController.getInvoice);
 
 export default router;

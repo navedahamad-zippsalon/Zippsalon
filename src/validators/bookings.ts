@@ -2,6 +2,12 @@ import { z } from "zod";
 import { BookingStatus, InventoryConsumptionUnit, PaymentMethod } from "@prisma/client";
 
 const bookingDateTimeSchema = z.string().datetime({ offset: true });
+const customerDateOfBirthSchema = z.string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Enter date of birth as YYYY-MM-DD.")
+    .refine((value) => {
+        const date = new Date(`${value}T00:00:00.000Z`);
+        return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    }, "Enter a valid date of birth.");
 
 export const createBookingSchema = z.object({
     vendorId: z.string().uuid().optional(),
@@ -9,6 +15,7 @@ export const createBookingSchema = z.object({
     branchId: z.string().uuid().nullable().optional(),
     customerId: z.string().uuid().optional(),
     customerData: z.object({
+        fullName: z.string().trim().min(1).max(160).optional(),
         firstName: z.string().trim().min(1).max(80).optional(),
         lastName: z.string().trim().max(80).optional(),
         email: z.string().email().optional().or(z.literal("")),
@@ -17,8 +24,11 @@ export const createBookingSchema = z.object({
         countryCode: z.string().trim().min(1).max(5).optional(),
         gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", "Male", "Female", "Other"]).optional(),
         address: z.string().trim().max(500).optional(),
+        age: z.number().int().min(0).max(120).optional(),
+        dob: customerDateOfBirthSchema.optional(),
     }).optional(),
     customer: z.object({
+        fullName: z.string().trim().min(1).max(160).optional(),
         firstName: z.string().trim().min(1).max(80).optional(),
         lastName: z.string().trim().max(80).optional(),
         email: z.string().email().optional().or(z.literal("")),
@@ -27,6 +37,8 @@ export const createBookingSchema = z.object({
         countryCode: z.string().trim().min(1).max(5).optional(),
         gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", "Male", "Female", "Other"]).optional(),
         address: z.string().trim().max(500).optional(),
+        age: z.number().int().min(0).max(120).optional(),
+        dob: customerDateOfBirthSchema.optional(),
     }).optional(),
     staffId: z.preprocess(
         (value) => value === "ANY_AVAILABLE" || value === "" || value === null ? undefined : value,
@@ -158,9 +170,11 @@ const bookingFilterParams = {
     serviceId: z.string().optional(),
     customerId: z.string().optional(),
     status: z.string().trim().max(40).optional(),
+    bookingStatus: z.string().trim().max(40).optional(),
     paymentStatus: z.string().trim().max(40).optional(),
     bookingSource: z.string().trim().max(20).optional(),
     source: z.string().trim().max(20).optional(),
+    bookingDate: z.string().optional(),
     startDate: z.string().optional(),
     endDate: z.string().optional(),
     dateFrom: z.string().optional(),

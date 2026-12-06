@@ -11,6 +11,10 @@ import { currentSubscription, ensureDefaultVendorSubscription } from "../subscri
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { isVendorUser } from "../../common/utils/role.util";
 import bcrypt from "bcrypt";
+import {
+    normalizeStoredBranchWorkingHours,
+    toSalonTimings,
+} from "./branch-working-hours";
 
 export const createSalonService = async (
     userId: string,
@@ -28,6 +32,7 @@ export const createSalonWithVendorRole = async (
     userId: string,
     data: any
 ) => {
+    const timings = toSalonTimings(normalizeStoredBranchWorkingHours(data.timings));
     const salon = await tx.salon.create({
         data: {
             name: data.name,
@@ -35,7 +40,7 @@ export const createSalonWithVendorRole = async (
             description: data.description,
             avgPrice: data.avgPrice,
             avgWaitTime: data.avgWaitTime,
-            timings: data.timings || {},
+            timings,
             isActive: data.isActive,
             ownerId: userId,
             contacts: data.contacts ? { create: data.contacts } : undefined,
@@ -173,6 +178,9 @@ export const createBranchService = async (headOfficeId: string, payload: any, cu
         }
     }
 
+    const branchTimings = toSalonTimings(
+        normalizeStoredBranchWorkingHours(payload.salon?.timings),
+    );
     const branch = await prisma.$transaction(async (tx) => {
         const isAdmin = currentUser?.roles.includes("ADMIN") || currentUser?.roles.includes("SUPER_ADMIN");
         let branchOwnerId = currentUser && !isAdmin
@@ -201,6 +209,7 @@ export const createBranchService = async (headOfficeId: string, payload: any, cu
         return createSalonWithVendorRole(tx, branchOwnerId, {
             ...payload.salon,
             parentId: headOfficeId,
+            timings: branchTimings,
         });
     });
 

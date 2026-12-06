@@ -5,7 +5,7 @@ export const SUBSCRIPTION_FEATURE_DEFINITIONS = [
   { key: "booking_management", displayName: "Booking Management", permissions: ["bookings.view", "bookings.create", "bookings.edit", "bookings.delete"] },
   { key: "inventory_management", displayName: "Inventory Management", permissions: ["inventory.view", "inventory.create", "inventory.edit", "inventory.delete", "inventory.navbar"] },
   { key: "storage", displayName: "Storage", permissions: [] },
-  { key: "billing", displayName: "Billing", permissions: ["billing.view", "billing.invoice.create", "billing.invoice.edit", "billing.invoice.delete", "billing.invoice.download", "billing.invoice.print", "billing.payment.collect", "billing.payment.refund", "billing.reports.view", "billing.discount.apply"] },
+  { key: "billing", displayName: "Billing", permissions: ["billing.view", "billing.invoice.create", "billing.invoice.edit", "billing.add_services", "billing.add_products", "billing.invoice.delete", "billing.invoice.download", "billing.invoice.print", "billing.invoice.share", "billing.payment.collect", "billing.payment.refund", "billing.reports.view", "billing.discount.apply"] },
   {
     key: "reports",
     displayName: "Reports",

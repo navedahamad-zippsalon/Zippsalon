@@ -69,14 +69,17 @@ const webhookMessageBody = (message: any) => {
 const missingTemplateVariables = (body: string, supplied: any) => {
   const indexes = [...body.matchAll(/{{(\d+)}}/g)].map((match) => Number(match[1]));
   if (!indexes.length) return [];
-  const values = Array.isArray(supplied)
-    ? supplied
-    : Array.isArray(supplied?.body)
-      ? supplied.body
-      : supplied && typeof supplied === "object"
-        ? indexes.map((index) => supplied[String(index)] ?? supplied[`{{${index}}}`])
-        : [];
-  return [...new Set(indexes)].filter((index) => values[index - 1] === undefined || values[index - 1] === null || values[index - 1] === "");
+  const uniqueIndexes = [...new Set(indexes)];
+  return uniqueIndexes.filter((index) => {
+    const value = Array.isArray(supplied)
+      ? supplied[index - 1]
+      : Array.isArray(supplied?.body)
+        ? supplied.body[index - 1]
+        : supplied && typeof supplied === "object"
+          ? supplied[String(index)] ?? supplied[`{{${index}}}`]
+          : undefined;
+    return value === undefined || value === null || value === "";
+  });
 };
 const maskPhone = (phone: string) => phone.length < 7 ? "******" : `${phone.slice(0, 3)}${"*".repeat(Math.max(4, phone.length - 7))}${phone.slice(-4)}`;
 const vendorSafeSnapshot = (snapshot: any) => {
@@ -728,10 +731,10 @@ export const whatsappService = {
     await audit(userId, roles, "CAMPAIGN_DUPLICATED", "WhatsAppCampaign", result.id, { sourceCampaignId: id });
     return isAdmin(roles) ? result : vendorSafeCampaign(result);
   },
-  async sendMessage(userId: string, roles: string[], data: any, idempotencyKey?: string) {
+  async sendMessage(userId: string, roles: string[], data: any, idempotencyKey?: string, invoiceId?: string, idempotencyRequestHash?: string) {
     const contact = await this.contactById(userId, roles, data.contactId);
     if (contact!.optInStatus !== "OPTED_IN") fail(400, "WHATSAPP_CONTACT_NOT_OPTED_IN");
-    const requestHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
+    const requestHash = idempotencyRequestHash ?? crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
     if (idempotencyKey) {
       const existing = await prisma.whatsAppIdempotencyKey.findUnique({ where: { key_userId: { key: idempotencyKey, userId } } });
       if (existing) {
@@ -764,6 +767,7 @@ export const whatsappService = {
           vendorId: verifiedConnection.vendorId,
           salonId: verifiedContact.salonId,
           branchId: verifiedContact.branchId,
+          invoiceId: invoiceId ?? null,
           contactId: verifiedContact.id,
           customerId: verifiedContact.customerId,
           connectionId: verifiedConnection.id,
@@ -772,7 +776,7 @@ export const whatsappService = {
           messageType: data.messageType,
           phoneNumber: verifiedContact.normalizedPhoneNumber,
           messageBody: data.messageBody,
-          templatePayload: data.variables,
+          templatePayload: data.variables ?? data.media,
           messageCategory: category,
           pricingId: pricing?.id,
           unitCost: providerCostPerMessage,
@@ -797,6 +801,142 @@ export const whatsappService = {
     });
     await enqueue("message", { type: "message", id: created.id });
     return isAdmin(roles) ? created : vendorSafeMessage(created);
+  },
+  async sendReportDocument(
+    userId: string,
+    roles: string[],
+    connectionId: string,
+    recipient: string,
+    file: Buffer,
+    filename: string,
+    mimeType: string,
+    caption: string,
+    templateId?: string,
+    templateVariables?: string[] | Record<string, string>,
+  ) {
+    const connection = await prisma.whatsAppConnection.findFirst({
+      where: {
+        id: connectionId,
+        status: "CONNECTED",
+        ...(isAdmin(roles) ? {} : { vendorId: userId }),
+      },
+    });
+    if (!connection) fail(404, "WHATSAPP_CONNECTION_NOT_FOUND");
+    const verifiedConnection = connection ?? fail(404, "WHATSAPP_CONNECTION_NOT_FOUND");
+    const normalizedPhone = normalizePhone(recipient);
+    const contact = await prisma.whatsAppContact.findFirst({
+      where: {
+        vendorId: verifiedConnection.vendorId,
+        salonId: verifiedConnection.salonId,
+        ...(verifiedConnection.branchId ? { branchId: verifiedConnection.branchId } : {}),
+        normalizedPhoneNumber: normalizedPhone,
+        status: "ACTIVE",
+        optInStatus: "OPTED_IN",
+      },
+    });
+    if (!contact) fail(400, "WHATSAPP_CONTACT_NOT_OPTED_IN");
+    const verifiedContact = contact ?? fail(400, "WHATSAPP_CONTACT_NOT_OPTED_IN");
+    const lastInbound = await prisma.whatsAppMessage.findFirst({
+      where: { connectionId: verifiedConnection.id, contactId: verifiedContact.id, direction: "INBOUND" },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    const messageAge = lastInbound ? Date.now() - lastInbound.createdAt.getTime() : Number.POSITIVE_INFINITY;
+    const withinCustomerCareWindow = messageAge >= 0 && messageAge < 24 * 60 * 60 * 1000;
+    const template = templateId
+      ? await prisma.whatsAppTemplate.findFirst({
+        where: {
+          id: templateId,
+          status: "APPROVED",
+          providerStatus: "APPROVED",
+          OR: [{ vendorId: verifiedConnection.vendorId }, { vendorId: null }],
+        },
+      })
+      : null;
+    if (templateId && !template) fail(400, "WHATSAPP_TEMPLATE_NOT_APPROVED");
+    if (template && String(template.headerType ?? "").toUpperCase() !== "DOCUMENT") {
+      fail(400, "WHATSAPP_DOCUMENT_TEMPLATE_REQUIRED");
+    }
+    if (!template && !withinCustomerCareWindow) fail(400, "WHATSAPP_TEMPLATE_REQUIRED");
+    const missingVariables = template ? missingTemplateVariables(template.body, templateVariables) : [];
+    if (missingVariables.length) fail(400, `WHATSAPP_TEMPLATE_VARIABLES_MISSING:${missingVariables.join(",")}`);
+    const category = template?.category ?? "SERVICE";
+    const pricing = await currentPricing(category);
+    const { vendorPricePerMessage, providerCostPerMessage } = pricingRates(pricing);
+    const created = await prisma.whatsAppMessage.create({
+      data: {
+        vendorId: verifiedConnection.vendorId,
+        salonId: verifiedConnection.salonId,
+        branchId: verifiedConnection.branchId,
+        contactId: verifiedContact.id,
+        customerId: verifiedContact.customerId,
+        connectionId: verifiedConnection.id,
+        templateId: template?.id,
+        direction: "OUTBOUND",
+        messageType: template ? "TEMPLATE" : "DOCUMENT",
+        phoneNumber: normalizedPhone,
+        messageBody: template?.body ?? caption,
+        templatePayload: { filename, mimeType },
+        messageCategory: category,
+        pricingId: pricing?.id,
+        unitCost: providerCostPerMessage,
+        providerCostSnapshot: providerCostPerMessage,
+        vendorPriceSnapshot: vendorPricePerMessage,
+        vendorCharge: vendorPricePerMessage,
+        currency: pricing?.currency ?? "INR",
+      },
+    });
+    try {
+      const provider = await providerFor(verifiedConnection.id);
+      const uploadMedia = provider.uploadMedia ?? fail(501, "WHATSAPP_MEDIA_UPLOAD_UNSUPPORTED");
+      const media = await uploadMedia.call(provider, file, filename, mimeType);
+      let submitted;
+      if (template) {
+        const parameterIndexes = [...new Set([...template.body.matchAll(/{{(\d+)}}/g)].map((match) => Number(match[1])))];
+        const bodyParameters = parameterIndexes.map((index) => {
+          const value = Array.isArray(templateVariables)
+            ? templateVariables[index - 1]
+            : templateVariables?.[String(index)] ?? templateVariables?.[`{{${index}}}`];
+          return { type: "text", text: value ?? "" };
+        });
+        const components = [
+          { type: "header", parameters: [{ type: "document", document: { id: media.id, filename } }] },
+          ...(bodyParameters.length ? [{ type: "body", parameters: bodyParameters }] : []),
+        ];
+        submitted = await provider.sendTemplateMessage(normalizedPhone, template.name, template.language, { components });
+      } else {
+        submitted = await provider.sendMediaMessage(normalizedPhone, WhatsAppMessageType.DOCUMENT, {
+          id: media.id,
+          filename,
+        }, caption);
+      }
+      await prisma.whatsAppMessage.update({
+        where: { id: created.id },
+        data: {
+          providerMessageId: submitted.providerMessageId,
+          status: "SUBMITTED",
+          submittedAt: new Date(),
+        },
+      });
+      await audit(userId, roles, "REPORT_DOCUMENT_SUBMITTED", "WhatsAppMessage", created.id, {
+        reportFile: filename,
+        format: mimeType,
+      });
+      return { status: "submitted" as const };
+    } catch (error) {
+      await prisma.whatsAppMessage.update({
+        where: { id: created.id },
+        data: {
+          status: "FAILED",
+          failureCode: "WHATSAPP_PROVIDER_ERROR",
+          failureReason: "WhatsApp report document submission failed.",
+          failedAt: new Date(),
+        },
+      });
+      await audit(userId, roles, "REPORT_DOCUMENT_SUBMISSION_FAILED", "WhatsAppMessage", created.id);
+      if (error && typeof error === "object" && "status" in error) throw error;
+      return fail(502, "WHATSAPP_PROVIDER_ERROR");
+    }
   },
   async webhook(payload: any, signature?: string) {
     const changes = Array.isArray(payload?.entry)

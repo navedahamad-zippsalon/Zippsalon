@@ -35,6 +35,7 @@ import { checkModuleAccess } from "../subscription/module-access.middleware";
  *               messageType: { type: string, enum: [TEXT, TEMPLATE, IMAGE, VIDEO, DOCUMENT, AUDIO, INTERACTIVE] }
  *               messageBody: { type: string }
  *               variables: { type: object }
+ *               media: { type: object, required: [link], properties: { link: { type: string, format: uri }, filename: { type: string } }, description: Required for DOCUMENT messages }
  *     responses:
  *       200: { description: Message queued }
  * /api/v1/whatsapp/webhook:

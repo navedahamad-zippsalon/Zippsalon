@@ -11,6 +11,15 @@ import { isPureCustomerUser } from "../../common/utils/role.util";
 import { listTopRatedSalons, publishedReviewSummaries } from "./customer-top-rated.service";
 import { topRatedSalonQuerySchema } from "../../validators/customer-discovery";
 import { customerBookingCancellationSchema } from "../../validators/bookings";
+import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import {
+  getLocalDateBounds,
+  getLocalWeekday,
+  getApplicableWorkingHoursForDay,
+  getWorkingHoursViolation,
+  localDateTimeToUtc,
+} from "../salon/branch-working-hours";
+import { findAvailablePublicStaff, generateWorkingTimeSlots } from "../direct-booking/public-booking-scheduling";
 
 const userId = (req: Request) => (req as any).user.userId as string;
 const send = (res: Response, data: unknown) => res.json({ success: true, data });
@@ -209,8 +218,11 @@ export async function profileDashboard(req: Request, res: Response, next: NextFu
 
 export async function availability(req: Request, res: Response, next: NextFunction) {
   try {
-    const requestedSalonId = String(req.params.salonId);
-    const date = String(req.query.date);
+    const requestedSalonId = String(req.params.salonId ?? req.query.salonId ?? "");
+    if (!requestedSalonId) {
+      return res.status(400).json({ success: false, code: "SALON_REQUIRED", message: "A salon ID is required" });
+    }
+    const date = String(req.query.appointmentDate ?? req.query.date ?? "");
     const parsedDate = new Date(`${date}T00:00:00.000Z`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
       return res.status(400).json({ success: false, message: "date must use a valid YYYY-MM-DD date" });
@@ -218,6 +230,9 @@ export async function availability(req: Request, res: Response, next: NextFuncti
     const context = await branchContextForSalon(requestedSalonId, req.query.branchId ? String(req.query.branchId) : undefined);
     const salonId = context.rootSalon.id;
     const serviceIds = String(req.query.serviceIds ?? "").split(",").filter(Boolean);
+    if (!serviceIds.length) {
+      return res.status(400).json({ success: false, message: "At least one service is required" });
+    }
     const uniqueServiceIds = [...new Set(serviceIds)];
     const services = uniqueServiceIds.length
       ? await prisma.service.findMany({
@@ -269,8 +284,55 @@ export async function availability(req: Request, res: Response, next: NextFuncti
     }
     const staffCandidates = staffRows.filter((staff) => !staff.staffProfile || staff.staffProfile.employmentStatus === "ACTIVE");
 
-    const dayStart = new Date(`${date}T00:00:00.000Z`);
-    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60_000);
+    const timeZone = customerDiscoveryConfig.timeZone;
+    const { start: dayStart, end: dayEnd } = getLocalDateBounds(date, timeZone);
+    const dayName = getLocalWeekday(date, timeZone);
+    const [salonVenue, branchVenue] = await Promise.all([
+      prisma.salon.findUnique({ where: { id: context.rootSalon.id }, select: { id: true, timings: true } }),
+      context.branchId
+        ? prisma.salon.findUnique({ where: { id: context.branchId }, select: { id: true, name: true, timings: true } })
+        : Promise.resolve(null),
+    ]);
+    const venue = branchVenue ?? salonVenue;
+    const dayTiming = getApplicableWorkingHoursForDay(salonVenue?.timings, branchVenue?.timings, dayName);
+    if (!dayTiming) {
+      return res.status(409).json({
+        success: false,
+        code: "WORKING_HOURS_NOT_CONFIGURED",
+        message: "Working hours are not configured for this salon or branch.",
+      });
+    }
+    if (!dayTiming.isOpen) {
+      return res.json({ success: true, data: {
+        salonId,
+        branchId: context.branchId ?? null,
+        branch: context.branchId && branchVenue ? { id: branchVenue.id, name: branchVenue.name } : null,
+        serviceIds,
+        staffId: staffId ?? "ANY_AVAILABLE",
+        date,
+        appointmentDate: date,
+        timezone: timeZone,
+        openingTime: dayTiming.openTime,
+        closingTime: dayTiming.closeTime,
+        totalDuration: duration,
+        durationMinutes: duration,
+        slotInterval: customerDiscoveryConfig.bookingSlotIntervalMinutes,
+        slotIntervalMinutes: customerDiscoveryConfig.bookingSlotIntervalMinutes,
+        availableSlots: [],
+        slots: [],
+        message: "The salon is closed on the selected date.",
+      } });
+    }
+    const workOpen = dayTiming.openTime;
+    const workClose = dayTiming.closeTime;
+    if (!workOpen || !workClose) {
+      return res.status(409).json({
+        success: false,
+        code: "WORKING_HOURS_NOT_CONFIGURED",
+        message: "Working hours are not configured correctly for this salon or branch.",
+      });
+    }
+
     const bookings = staffCandidates.length
       ? await prisma.booking.findMany({
         where: {
@@ -285,51 +347,50 @@ export async function availability(req: Request, res: Response, next: NextFuncti
         },
       })
       : [];
-    const dayName = new Date(`${date}T12:00:00.000Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
-    const venue = context.branchId
-      ? await prisma.salon.findUnique({ where: { id: context.branchId }, select: { timings: true } })
-      : await prisma.salon.findUnique({ where: { id: salonId }, select: { timings: true } });
-    const timings = (venue?.timings as Record<string, { isOpen?: boolean; open?: string; close?: string }> | null) ?? {};
-    const dayTiming = timings[dayName.toLowerCase()];
-    const workOpen = dayTiming?.open ?? "09:00";
-    const workClose = dayTiming?.close ?? "18:00";
-    const parseMinutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
     const slots: Array<{ start: string; end: string; available: boolean }> = [];
-    if (dayTiming?.isOpen !== false && (!Object.keys(timings).length || dayTiming)) {
-      for (let minutes = parseMinutes(workOpen); minutes + duration <= parseMinutes(workClose); minutes += 30) {
-        const start = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-        const endMinutes = minutes + duration;
-        const end = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
-        const startAt = dayStart.getTime() + minutes * 60_000;
-        const endAt = dayStart.getTime() + endMinutes * 60_000;
-        const available = !staffCandidates.length || staffCandidates.some((candidate) => {
-          const schedule = candidate.staffProfile?.workingSchedule;
-          if (candidate.staffProfile && candidate.staffProfile.employmentStatus !== "ACTIVE") return false;
-          if (schedule && (!schedule.isActive || !schedule.appointmentAvailability)) return false;
-          const assignments = candidate.staffProfile?.serviceAssignments.map((item) => item.serviceId) ?? [];
-          if (assignments.length && !uniqueServiceIds.every((id) => assignments.includes(id))) return false;
-          if (schedule?.weeklyOffDays.some((day) => day.toUpperCase() === dayName.toUpperCase())
-            || (schedule?.workingDays.length && !schedule.workingDays.some((day) => day.toUpperCase() === dayName.toUpperCase()))) return false;
-          if ((schedule?.shiftStartTime && start < schedule.shiftStartTime)
-            || (schedule?.shiftEndTime && end > schedule.shiftEndTime)
-            || (schedule?.breakStartTime && schedule?.breakEndTime
-              && start < schedule.breakEndTime && end > schedule.breakStartTime)) return false;
-          const candidateBookings = bookings.filter((booking) => booking.staffId === candidate.id);
-          if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined
-            && candidateBookings.filter((booking) => booking.bookingDate >= dayStart && booking.bookingDate < dayEnd).length >= schedule.maximumDailyBookings) return false;
-          return !candidateBookings.some((booking) => {
-            const length = booking.services.reduce(
-              (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 30) * item.quantity,
-              0,
-            );
-            const bookingEnd = booking.bookingDate.getTime() + length * 60_000;
-            return startAt < bookingEnd && endAt > booking.bookingDate.getTime();
-          });
-        });
-        slots.push({ start, end, available });
-      }
+    const now = Date.now();
+    for (const { start, end } of generateWorkingTimeSlots(
+      workOpen,
+      workClose,
+      duration,
+      customerDiscoveryConfig.bookingSlotIntervalMinutes,
+    )) {
+      const startDateTime = localDateTimeToUtc(date, start, timeZone);
+      const endDateTime = localDateTimeToUtc(date, end, timeZone);
+      const hoursViolation = getWorkingHoursViolation(dayTiming, startDateTime, duration, timeZone);
+      const available = startDateTime.getTime() >= now && !hoursViolation && Boolean(findAvailablePublicStaff(
+        staffCandidates,
+        uniqueServiceIds,
+        dayName,
+        startDateTime,
+        endDateTime,
+        bookings,
+        start,
+        end,
+        dayStart,
+        dayEnd,
+      ));
+      slots.push({ start, end, available });
     }
-    return res.json({ success: true, data: { salonId, branchId: context.branchId ?? null, serviceIds, staffId: staffId ?? "ANY_AVAILABLE", date, durationMinutes: duration, slots } });
+    return res.json({ success: true, data: {
+      salonId,
+      branchId: context.branchId ?? null,
+      branch: context.branchId && branchVenue ? { id: branchVenue.id, name: branchVenue.name } : null,
+      serviceIds,
+      staffId: staffId ?? "ANY_AVAILABLE",
+      date,
+      appointmentDate: date,
+      timezone: timeZone,
+      openingTime: workOpen,
+      closingTime: workClose,
+      totalDuration: duration,
+      durationMinutes: duration,
+      slotInterval: customerDiscoveryConfig.bookingSlotIntervalMinutes,
+      slotIntervalMinutes: customerDiscoveryConfig.bookingSlotIntervalMinutes,
+      availableSlots: slots.filter((slot) => slot.available).map(({ start, end }) => ({ startTime: start, endTime: end, available: true })),
+      slots,
+      message: "Available appointment times retrieved successfully.",
+    } });
   } catch (error) { next(error); }
 }
 

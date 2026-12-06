@@ -32,7 +32,7 @@ const ensureUuid = (id: string, label = 'ID') => {
 const validateProductFilters = (query: InventoryQuery) => {
   if (query.status && !Object.values(ProductStatus).includes(query.status as ProductStatus)) throw { status: 400, message: 'Invalid product status.' };
   if (query.listingStatus && !Object.values(ListingStatus).includes(query.listingStatus as ListingStatus)) throw { status: 400, message: 'Invalid listing status.' };
-  if (query.productType && !['RETAIL', 'CONSUMABLE', 'PROFESSIONAL', 'SERVICE_PRODUCT', 'OTHER'].includes(query.productType)) throw { status: 400, message: 'Invalid product type.' };
+  if (query.productType && !['RETAIL', 'CONSUMABLE', 'BOTH', 'PROFESSIONAL', 'SERVICE_PRODUCT', 'OTHER'].includes(query.productType)) throw { status: 400, message: 'Invalid product type.' };
 };
 const dateRange = (query: InventoryQuery) => {
   const startDate = query.startDate ? new Date(query.startDate) : undefined;
@@ -317,6 +317,23 @@ async function normalizeVendorLocation(vendorId: string, salonId: string, branch
   };
 }
 
+function openingStockInStockUnits(
+  quantity: Prisma.Decimal.Value,
+  variant: {
+    stockUnit: InventoryConsumptionUnit | null;
+    purchaseUnit: InventoryConsumptionUnit | null;
+    packageSize: Prisma.Decimal | null;
+  },
+) {
+  if (!variant.stockUnit) return new Prisma.Decimal(quantity);
+  return convertPurchaseQuantityToStockUnits(
+    quantity,
+    variant.purchaseUnit ?? variant.stockUnit,
+    variant.stockUnit,
+    variant.packageSize,
+  );
+}
+
 async function normalizeVendorQueryLocation(
   vendorId: string,
   query: InventoryQuery,
@@ -433,7 +450,9 @@ export const inventoryService = {
         const product = await tx.product.create({
           data: {
             name: data.name, slug, description: data.description, shortDescription: data.shortDescription,
-            categoryId: data.categoryId, brandId: data.brandId, productType: data.productType, gstRate: data.gstRate,
+            categoryId: data.categoryId, brandId: data.brandId, productType: data.productType,
+            status: data.status ?? (data.listingStatus === 'ACTIVE' ? ProductStatus.ACTIVE : ProductStatus.DRAFT),
+            gstRate: data.gstRate,
             hsnCode: data.hsnCode,
             variants: { create: data.variants.map(({ id: _id, stock, reorderLevel, ...variant }) => variant) },
             images: { create: data.images },
@@ -443,13 +462,17 @@ export const inventoryService = {
         const listing = await tx.vendorProduct.create({
           data: { vendorId, productId: product.id, salonId: data.salonId, branchId: data.branchId, supplier: data.supplier, expiryDate: data.expiryDate, vendorPrice: data.vendorPrice, sellingPrice: data.listingSellingPrice, discount: data.discount, listingStatus: data.listingStatus as ListingStatus, isListed: data.listingStatus === 'ACTIVE' },
         });
-        const stockRows = product.variants.map((variant, index) => ({
+        const variantInputBySku = new Map(data.variants.map((variant) => [variant.sku, variant]));
+        const stockRows = product.variants.map((variant) => ({
           vendorProductId: listing.id,
           variantId: variant.id,
           salonId: data.salonId,
           branchId: data.branchId || null,
-          quantity: data.variants[index]?.stock || 0,
-          reorderLevel: data.variants[index]?.reorderLevel || 0,
+          quantity: openingStockInStockUnits(
+            variantInputBySku.get(variant.sku)?.stock ?? 0,
+            variant,
+          ),
+          reorderLevel: variantInputBySku.get(variant.sku)?.reorderLevel ?? 0,
           defaultConsumptionQuantity: variant.defaultConsumptionQuantity,
           defaultConsumptionUnit: variant.defaultConsumptionUnit,
           automaticConsumptionEnabled: Boolean(variant.defaultConsumptionQuantity && variant.defaultConsumptionUnit),
@@ -458,7 +481,7 @@ export const inventoryService = {
           await tx.inventoryStock.createMany({ data: stockRows });
           const createdStocks = await tx.inventoryStock.findMany({ where: { vendorProductId: listing.id }, select: { id: true } });
           for (const stock of createdStocks) await evaluateInventoryLowStock(tx, stock.id);
-          const stockWithQuantity = stockRows.filter((stock) => Number(stock.quantity) > 0);
+          const stockWithQuantity = stockRows.filter((stock) => new Prisma.Decimal(stock.quantity).gt(0));
           if (stockWithQuantity.length) {
             const stocks = await tx.inventoryStock.findMany({ where: { vendorProductId: listing.id }, select: { id: true, variantId: true } });
             const stockIdByVariant = new Map(stocks.map((stock) => [stock.variantId, stock.id]));
@@ -529,6 +552,13 @@ export const inventoryService = {
   async updateVendorProduct(vendorId: string, id: string, input: unknown) {
     const listing = await assertVendorListing(vendorId, id);
     const data = updateProductSchema.parse(input);
+    if (data.variants?.some((variant) => variant.stock !== undefined)) {
+      throw {
+        status: 400,
+        code: 'STOCK_UPDATE_REQUIRES_INVENTORY_ENDPOINT',
+        message: 'Update on-hand stock through PUT /api/v1/inventory/vendor/stock/:id.',
+      };
+    }
     if (data.categoryId !== undefined || data.brandId !== undefined) {
       await assertProductCatalogAccess(vendorId, data.categoryId, data.brandId, listing.salonId, listing.branchId);
     }
@@ -536,7 +566,9 @@ export const inventoryService = {
       return await prisma.$transaction(async (tx) => {
         const productData: any = { ...data };
         delete productData.variants; delete productData.images; delete productData.slug;
-        delete productData.supplier; delete productData.expiryDate;
+        delete productData.supplier; delete productData.expiryDate; delete productData.vendorPrice;
+        delete productData.listingSellingPrice; delete productData.sellingPrice; delete productData.discount;
+        delete productData.listingStatus;
         if (Object.keys(productData).length) await tx.product.update({ where: { id: listing.productId }, data: productData });
         if (data.variants) {
           for (const variantInput of data.variants) {
@@ -588,42 +620,36 @@ export const inventoryService = {
               }
             }
             const { id: _id, stock: _stock, reorderLevel: _reorderLevel, ...variantData } = variant;
-            const savedVariant = existing
-              ? await tx.productVariant.update({ where: { id: existing.id }, data: variantData })
-              : await tx.productVariant.create({ data: { productId: listing.productId, ...variantData, name: variant.name ?? '' } });
-            if (variant.stock !== undefined || variant.reorderLevel !== undefined) {
+            let savedVariant;
+            if (existing) {
+              savedVariant = await tx.productVariant.update({ where: { id: existing.id }, data: variantData });
+            } else {
+              const { sku, sellingPrice } = variant;
+              if (!sku || sellingPrice === undefined) {
+                throw { status: 400, code: 'NEW_VARIANT_FIELDS_REQUIRED', message: 'A new variant requires a SKU and selling price.' };
+              }
+              savedVariant = await tx.productVariant.create({
+                data: { productId: listing.productId, ...variantData, name: variant.name ?? '', sku, sellingPrice },
+              });
+            }
+            if (variant.stock !== undefined || variant.reorderLevel !== undefined || !currentVariant) {
               const stocks = await tx.inventoryStock.findMany({ where: { vendorProductId: id, variantId: savedVariant.id } });
               if (stocks.length) {
                 for (const stock of stocks) {
-                  const quantity = variant.stock === undefined ? stock.quantity : new Prisma.Decimal(variant.stock);
-                  if (stock.reservedQuantity.gt(quantity)) throw { status: 400, message: 'Stock quantity cannot be lower than reserved quantity.' };
-                  const updatedStock = await tx.inventoryStock.update({
+                  await tx.inventoryStock.update({
                     where: { id: stock.id },
-                    data: { quantity, ...(variant.reorderLevel !== undefined && { reorderLevel: variant.reorderLevel }) },
-                  });
-                  if (!quantity.equals(stock.quantity)) await tx.inventoryTransaction.create({
-                    data: {
-                      stockId: stock.id,
-                      type: 'MANUAL_ADJUSTMENT',
-                      quantity: quantity.minus(stock.quantity),
-                      unit: savedVariant.stockUnit,
-                      previousQuantity: stock.quantity,
-                      updatedQuantity: updatedStock.quantity,
-                      createdById: vendorId,
-                      note: 'Stock adjusted while updating product variant',
-                    },
+                    data: { ...(variant.reorderLevel !== undefined && { reorderLevel: variant.reorderLevel }) },
                   });
                   await evaluateInventoryLowStock(tx, stock.id);
                 }
               } else {
-                const quantity = variant.stock ?? 0;
                 const stock = await tx.inventoryStock.create({
                   data: {
                     vendorProductId: id,
                     variantId: savedVariant.id,
                     salonId: listing.salonId,
                     branchId: listing.branchId,
-                    quantity,
+                    quantity: 0,
                     reorderLevel: variant.reorderLevel ?? 0,
                     defaultConsumptionQuantity: savedVariant.defaultConsumptionQuantity,
                     defaultConsumptionUnit: savedVariant.defaultConsumptionUnit,
@@ -631,27 +657,23 @@ export const inventoryService = {
                   },
                 });
                 await evaluateInventoryLowStock(tx, stock.id);
-                if (quantity > 0) await tx.inventoryTransaction.create({
-                  data: {
-                    stockId: stock.id,
-                    type: savedVariant.stockUnit ? 'OPENING_STOCK' : 'IN',
-                    quantity,
-                    unit: savedVariant.stockUnit,
-                    previousQuantity: 0,
-                    updatedQuantity: quantity,
-                    createdById: vendorId,
-                    note: 'Opening stock',
-                  },
-                });
               }
             }
           }
         }
         if (data.images) { await tx.productImage.deleteMany({ where: { productId: listing.productId } }); await tx.productImage.createMany({ data: data.images.map((image) => ({ ...image, productId: listing.productId })) }); }
-        const raw = input as any;
         const listingData: any = {};
-        for (const field of ['vendorPrice', 'sellingPrice', 'discount']) if (raw[field] !== undefined) listingData[field] = Number(raw[field]);
-        for (const field of ['supplier', 'expiryDate']) if (raw[field] !== undefined) listingData[field] = raw[field];
+        if (data.vendorPrice !== undefined) listingData.vendorPrice = data.vendorPrice;
+        if (data.listingSellingPrice !== undefined || data.sellingPrice !== undefined) {
+          listingData.sellingPrice = data.listingSellingPrice ?? data.sellingPrice;
+        }
+        if (data.discount !== undefined) listingData.discount = data.discount;
+        if (data.supplier !== undefined) listingData.supplier = data.supplier;
+        if (data.expiryDate !== undefined) listingData.expiryDate = data.expiryDate;
+        if (data.listingStatus !== undefined) {
+          listingData.listingStatus = data.listingStatus;
+          listingData.isListed = data.listingStatus === 'ACTIVE';
+        }
         if (listing.listingStatus === ListingStatus.REJECTED) { listingData.listingStatus = ListingStatus.PENDING; listingData.isListed = false; }
         if (Object.keys(listingData).length) await tx.vendorProduct.update({ where: { id }, data: listingData });
         return tx.vendorProduct.findUnique({ where: { id }, include: { product: { include: productInclude }, stocks: true } });
@@ -1353,9 +1375,15 @@ export const inventoryService = {
       LEFT JOIN "User" customer ON customer.id = t."customerId"
       LEFT JOIN "Salon" branch ON branch.id = s."branchId"
       WHERE ${where}
-      GROUP BY "day", "week", "month", "unit", p."id", p."name", t."serviceId", service."name",
-        t."staffId", staffUser."firstName", staffUser."lastName", t."customerId", customer."firstName",
-        customer."lastName", s."branchId", branch."name"
+      GROUP BY
+        TO_CHAR(DATE_TRUNC('day', t."createdAt"), 'YYYY-MM-DD'),
+        TO_CHAR(DATE_TRUNC('week', t."createdAt"), 'YYYY-MM-DD'),
+        TO_CHAR(DATE_TRUNC('month', t."createdAt"), 'YYYY-MM'),
+        pv."stockUnit", t."unit",
+        p."id", p."name", t."serviceId", service."name",
+        t."staffId", staffUser."firstName", staffUser."lastName",
+        t."customerId", customer."firstName", customer."lastName",
+        s."branchId", branch."name"
       ORDER BY "day" ASC, p."name" ASC
     `);
     const aggregate = <T extends { quantity: number; transactionCount: number }>(
@@ -1669,6 +1697,124 @@ export const inventoryService = {
           totalPages: Math.ceil(reportTotal / limit),
           hasNextPage: page * limit < reportTotal,
           hasPreviousPage: page > 1 && reportTotal > 0,
+        },
+      };
+    },
+    async stockMovementReport(userId: string, input: InventoryQuery, admin = false, vendor = false) {
+      const query = { ...input };
+      const { page, limit, skip } = pageParams(query);
+      if (vendor && query.vendorId && query.vendorId !== userId) throw { status: 403, message: 'You are not authorized to access this vendor inventory.' };
+      await normalizeOptionalBranchQuery(query);
+      if (!admin && query.salonId) {
+        if (vendor) await assertVendorLocation(userId, query.salonId, query.branchId);
+        else await assertInventorySalonAccess(userId, query.salonId, query.branchId);
+      }
+      if (!admin && query.branchId && !query.salonId) {
+        const branch = await prisma.salon.findUnique({ where: { id: query.branchId }, select: { parentId: true } });
+        if (!branch?.parentId) throw { status: 400, message: 'Selected branch is invalid.' };
+        if (vendor) await assertVendorLocation(userId, branch.parentId, query.branchId);
+        else await assertInventorySalonAccess(userId, branch.parentId, query.branchId);
+      }
+      if (query.type && !Object.values(InventoryTransactionType).includes(query.type as InventoryTransactionType)) {
+        throw { status: 400, message: 'Invalid inventory transaction type.' };
+      }
+      if (query.transactionTypes?.some((type) => !Object.values(InventoryTransactionType).includes(type as InventoryTransactionType))) {
+        throw { status: 400, message: 'Invalid inventory transaction type.' };
+      }
+      const salonScope = !admin && !vendor ? await inventorySalonScope(userId) : undefined;
+      const access = { userId, admin, vendor, salonScope };
+      const filters = inventorySqlFilters(query, access, true);
+      if (query.type) filters.push(Prisma.sql`t."type" = ${query.type}`);
+      if (query.transactionTypes?.length) {
+        filters.push(Prisma.sql`t."type"::text IN (${Prisma.join(query.transactionTypes.map((type) => Prisma.sql`${type}`))})`);
+      }
+      const where = filters.length ? Prisma.join(filters, ' AND ') : Prisma.sql`1 = 1`;
+      const [countRows, movementRows, items] = await Promise.all([
+        prisma.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+          SELECT COUNT(*)::bigint AS "total"
+          FROM "InventoryTransaction" t
+          JOIN "InventoryStock" s ON s.id = t."stockId"
+          JOIN "VendorProduct" vp ON vp.id = s."vendorProductId"
+          JOIN "ProductVariant" pv ON pv.id = s."variantId"
+          JOIN "Product" p ON p.id = pv."productId"
+          LEFT JOIN "ProductCategory" pc ON pc.id = p."categoryId"
+          WHERE ${where}
+        `),
+        prisma.$queryRaw<Array<{ type: string; quantity: number; count: bigint }>>(Prisma.sql`
+          SELECT t."type"::text AS "type", COALESCE(SUM(t."quantity"), 0)::float AS "quantity", COUNT(*)::bigint AS "count"
+          FROM "InventoryTransaction" t
+          JOIN "InventoryStock" s ON s.id = t."stockId"
+          JOIN "VendorProduct" vp ON vp.id = s."vendorProductId"
+          JOIN "ProductVariant" pv ON pv.id = s."variantId"
+          JOIN "Product" p ON p.id = pv."productId"
+          LEFT JOIN "ProductCategory" pc ON pc.id = p."categoryId"
+          WHERE ${where}
+          GROUP BY t."type"
+        `),
+        prisma.$queryRaw<Array<{
+          id: string;
+          type: string;
+          quantity: number;
+          unit: string | null;
+          createdAt: Date;
+          productName: string;
+          sku: string | null;
+          category: string | null;
+          referenceType: string | null;
+          referenceId: string | null;
+          bookingNumber: string | null;
+          invoiceNumber: string | null;
+          serviceName: string | null;
+          staffName: string | null;
+          customerName: string | null;
+          branchName: string | null;
+          note: string | null;
+        }>>(Prisma.sql`
+          SELECT t."id", t."type"::text AS "type", t."quantity"::float AS "quantity",
+            COALESCE(t."unit"::text, pv."stockUnit"::text) AS "unit", t."createdAt",
+            p."name" AS "productName", pv."sku", pc."name" AS "category",
+            t."referenceType", t."referenceId", booking."bookingNumber", invoice."invoiceNumber",
+            service."name" AS "serviceName",
+            NULLIF(TRIM(CONCAT(staffUser."firstName", ' ', staffUser."lastName")), '') AS "staffName",
+            NULLIF(TRIM(CONCAT(customer."firstName", ' ', customer."lastName")), '') AS "customerName",
+            branch."name" AS "branchName", t."note"
+          FROM "InventoryTransaction" t
+          JOIN "InventoryStock" s ON s.id = t."stockId"
+          JOIN "VendorProduct" vp ON vp.id = s."vendorProductId"
+          JOIN "ProductVariant" pv ON pv.id = s."variantId"
+          JOIN "Product" p ON p.id = pv."productId"
+          LEFT JOIN "ProductCategory" pc ON pc.id = p."categoryId"
+          LEFT JOIN "Booking" booking ON booking.id = t."bookingId"
+          LEFT JOIN "BillingInvoice" invoice ON invoice.id = t."invoiceId"
+          LEFT JOIN "Service" service ON service.id = t."serviceId"
+          LEFT JOIN "SalonStaff" staff ON staff.id = t."staffId"
+          LEFT JOIN "User" staffUser ON staffUser.id = staff."userId"
+          LEFT JOIN "User" customer ON customer.id = t."customerId"
+          LEFT JOIN "Salon" branch ON branch.id = s."branchId"
+          WHERE ${where}
+          ORDER BY t."createdAt" DESC, t."id" DESC
+          LIMIT ${limit} OFFSET ${skip}
+        `),
+      ]);
+      const grouped = new Map(movementRows.map((row) => [row.type, { quantity: Number(row.quantity), count: Number(row.count) }]));
+      const quantityFor = (types: string[]) => types.reduce((sum, type) => sum + (grouped.get(type)?.quantity ?? 0), 0);
+      return {
+        summary: {
+          transactionCount: Number(countRows[0]?.total ?? 0),
+          stockAdded: quantityFor(['IN', 'PURCHASE', 'OPENING_STOCK', 'REVERSAL']),
+          stockConsumed: Math.abs(quantityFor(['OUT', 'SERVICE_CONSUMPTION', 'DEFAULT_CONSUMPTION', 'EXTRA_CONSUMPTION', 'WASTAGE'])),
+          stockAdjusted: quantityFor(['ADJUSTMENT', 'MANUAL_ADJUSTMENT']),
+          stockReturned: quantityFor(['RETURN']),
+          byType: movementRows.map((row) => ({ type: row.type, quantity: Number(row.quantity), transactions: Number(row.count) })),
+        },
+        items,
+        pagination: {
+          page,
+          limit,
+          total: Number(countRows[0]?.total ?? 0),
+          totalPages: Math.ceil(Number(countRows[0]?.total ?? 0) / limit),
+          hasNextPage: page * limit < Number(countRows[0]?.total ?? 0),
+          hasPreviousPage: page > 1 && Number(countRows[0]?.total ?? 0) > 0,
         },
       };
     },

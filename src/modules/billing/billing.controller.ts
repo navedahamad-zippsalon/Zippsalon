@@ -1,13 +1,20 @@
-import { NextFunction, Response } from "express";
+import { NextFunction, Request, Response } from "express";
+import fs from "node:fs";
+import path from "node:path";
 import PDFDocument from "pdfkit";
 import { AuthRequest } from "../../common/middleware/auth.middleware";
 import * as billingService from "./billing.service";
 import {
   billingReportQuerySchema,
   billingDashboardQuerySchema,
+  billingBookingsQuerySchema,
+  bookingBillingSearchQuerySchema,
+  couponValidationSchema,
   bookingSearchQuerySchema,
+  pendingBookingsQuerySchema,
   customerSearchQuerySchema,
   customerHistoryQuerySchema,
+  customerBookingsQuerySchema,
   customerIdParamsSchema,
   bookingIdParamsSchema,
   createInvoiceSchema,
@@ -16,8 +23,11 @@ import {
   invoiceListQuerySchema,
   invoicePaymentQuerySchema,
   invoiceRefundSchema,
+  invoiceCreditNoteSchema,
   updateInvoiceSchema,
   addUpsellServicesSchema,
+  addInvoiceServicesSchema,
+  addInvoiceProductsSchema,
   upsellServicesQuerySchema,
   upsellRecommendationsQuerySchema,
   upsellRecommendationsSchema,
@@ -25,6 +35,8 @@ import {
   upsellInvoiceItemParamsSchema,
   billingCatalogQuerySchema,
   invoiceRevisionSchema,
+  invoiceWhatsAppShareSchema,
+  invoiceShareTokenParamsSchema,
 } from "./billing.validation";
 
 const actor = (req: AuthRequest) => ({
@@ -37,6 +49,98 @@ const hideIdempotencyFields = <T extends { idempotencyKey?: string | null; idemp
   const { idempotencyKey: _idempotencyKey, idempotencyRequestHash: _idempotencyRequestHash, ...visible } = record;
   return visible;
 };
+
+function localSalonLogoPath(logoUrl: string | null) {
+  if (!logoUrl?.startsWith("/public/uploads/")) return null;
+  const resolved = path.resolve(process.cwd(), logoUrl.slice(1));
+  const publicRoot = `${path.resolve(process.cwd(), "public")}${path.sep}`;
+  if (!resolved.toLowerCase().startsWith(publicRoot.toLowerCase())
+    || !/\.(png|jpe?g)$/i.test(resolved)
+    || !fs.existsSync(resolved)) {
+    return null;
+  }
+  return resolved;
+}
+
+function writeInvoicePdf(invoice: Awaited<ReturnType<typeof billingService.getSharedInvoice>>, res: Response, next: NextFunction) {
+  const filename = `${invoice.invoiceNumber.replace(/[^A-Z0-9-]/gi, "")}.pdf`;
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.setHeader("Cache-Control", "private, no-store");
+  const document = new PDFDocument({ size: "A4", margin: 48 });
+  document.on("error", next);
+  document.pipe(res);
+  const logoPath = localSalonLogoPath(invoice.salonLogo);
+  if (logoPath) document.image(logoPath, { fit: [100, 64], align: "center" }).moveDown(0.5);
+  document.fontSize(20).text(invoice.salonName, { align: "center" });
+  document.moveDown(0.3).fontSize(10).text(invoice.salonAddress ?? "", { align: "center" });
+  document.moveDown().fontSize(16).text(invoice.taxMode === "GST" ? "TAX INVOICE" : "INVOICE", { align: "center" });
+  document.moveDown().fontSize(10);
+  document.text(`Invoice: ${invoice.invoiceNumber}`);
+  document.text(`Date: ${invoice.invoiceDate.toISOString().slice(0, 10)}`);
+  if (invoice.bookingId) document.text(`Booking: ${invoice.bookingId}`);
+  document.text(`Customer: ${invoice.customerName}`);
+  document.text(`Mobile: ${invoice.customerMobile}`);
+  if (invoice.customerEmail) document.text(`Email: ${invoice.customerEmail}`);
+  if (invoice.customerAddress) document.text(`Address: ${invoice.customerAddress}`);
+  if (invoice.branchName) document.text(`Branch: ${invoice.branchName}`);
+  if (invoice.salonPhone) document.text(`Salon contact: ${invoice.salonPhone}`);
+  if (invoice.salonEmail) document.text(`Salon email: ${invoice.salonEmail}`);
+  if (invoice.taxMode === "GST") {
+    if (invoice.salonGstin) document.text(`GSTIN: ${invoice.salonGstin}`);
+    document.text(`Prices: GST ${invoice.taxPricingMode.toLowerCase()}`);
+    if (invoice.placeOfSupplyStateCode) document.text(`Place of supply state code: ${invoice.placeOfSupplyStateCode}`);
+  }
+  document.moveDown();
+  document.font("Helvetica-Bold").text("Item", 48, document.y, { continued: true, width: 145 });
+  document.text("Staff", 193, document.y, { continued: true, width: 90 });
+  document.text("Qty", 283, document.y, { continued: true, width: 30, align: "right" });
+  document.text("Rate", 313, document.y, { continued: true, width: 75, align: "right" });
+  document.text("Discount", 388, document.y, { continued: true, width: 75, align: "right" });
+  document.text("Net amount", 463, document.y, { width: 84, align: "right" });
+  document.font("Helvetica");
+  for (const item of invoice.items) {
+    const rowY = document.y + 5;
+    document.text(item.serviceName, 48, rowY, { width: 145 });
+    document.text(item.itemType === "PRODUCT" ? "-" : item.staffName ?? "-", 193, rowY, { width: 90 });
+    document.text(String(item.quantity), 283, rowY, { width: 30, align: "right" });
+    document.text(Number(item.unitPrice).toFixed(2), 313, rowY, { width: 75, align: "right" });
+    document.text(Number(item.discountAmount).toFixed(2), 388, rowY, { width: 75, align: "right" });
+    document.text((Number(item.amount) - Number(item.discountAmount)).toFixed(2), 463, rowY, { width: 84, align: "right" });
+    document.moveDown(0.5);
+  }
+  document.moveDown();
+  const paymentMethods = [...new Set(invoice.payments
+    .filter((payment) => payment.status === "COMPLETED")
+    .map((payment) => payment.method))];
+  const taxTotals: Array<[string, number | string]> = invoice.taxMode === "GST"
+    ? [
+      ["Taxable amount", Number(invoice.taxableAmount)],
+      ["CGST", Number(invoice.cgst)],
+      ["SGST", Number(invoice.sgst)],
+      ["IGST", Number(invoice.igst)],
+    ]
+    : [];
+  const totals: Array<[string, number | string]> = [
+    ["Subtotal", Number(invoice.subtotal)],
+    ["Discount", Number(invoice.discount)],
+    ["Coupon discount", Number(invoice.couponDiscount)],
+    ...taxTotals,
+    ["Grand total", Number(invoice.grandTotal)],
+    ["Amount paid", Number(invoice.amountPaid)],
+    ["Balance due", Number(invoice.balanceDue)],
+    ["Payment method", paymentMethods.join(", ") || "Not recorded"],
+    ["Payment status", invoice.paymentStatus],
+  ];
+  for (const [label, amount] of totals) {
+    document.text(String(label), 335, document.y, { continued: true, width: 90 });
+    document.text(typeof amount === "string" && !/^\d+(\.\d+)?$/.test(amount)
+      ? amount
+      : `INR ${Number(amount).toFixed(2)}`, { align: "right" });
+  }
+  if (invoice.notes) document.moveDown().text(`Notes: ${invoice.notes}`);
+  document.end();
+}
 
 export const billingController = {
   async serviceCatalog(req: AuthRequest, res: Response, next: NextFunction) {
@@ -70,6 +174,73 @@ export const billingController = {
     }
   },
 
+  async searchBillingBookings(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = bookingBillingSearchQuerySchema.parse(req.query);
+      const data = await billingService.searchBillingBookings(query, actor(req));
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async listBookings(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = billingBookingsQuerySchema.parse(req.query);
+      const result = await billingService.listBillingBookings(query, actor(req));
+      res.json({ success: true, data: result.items, pagination: result.pagination });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async recentBookings(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = billingBookingsQuerySchema.parse(req.query);
+      const result = await billingService.listBillingBookings(query, actor(req));
+      res.json({
+        success: true,
+        data: {
+          bookings: result.items.map((booking) => ({
+            ...booking,
+            paymentStatus: booking.payment.paymentStatus,
+            bookingPaymentStatus: booking.payment.paymentStatus,
+            invoice: {
+              exists: booking.invoiceExists,
+              invoiceId: booking.existingInvoiceId,
+              invoiceNumber: booking.invoice?.invoiceNumber ?? null,
+              status: booking.invoiceStatus,
+              paymentStatus: booking.invoice?.paymentStatus ?? null,
+            },
+          })),
+          pagination: result.pagination,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async validateCoupon(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const input = couponValidationSchema.parse(req.body);
+      const data = await billingService.validateBillingCoupon(input, actor(req));
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async pendingBookings(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = pendingBookingsQuerySchema.parse(req.query);
+      const result = await billingService.getPendingBookingsForBilling(query, actor(req));
+      res.json({ success: true, data: result.items, pagination: result.pagination });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   async searchCustomers(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const query = customerSearchQuerySchema.parse(req.query);
@@ -84,7 +255,7 @@ export const billingController = {
     try {
       const { customerId } = customerIdParamsSchema.parse(req.params);
       const query = customerHistoryQuerySchema.parse(req.query);
-      const data = await billingService.getCustomerVisits(customerId, actor(req), query);
+      const data = await billingService.getCustomerVisits(customerId, actor(req), query, false);
       res.json({ success: true, data });
     } catch (error) {
       next(error);
@@ -102,12 +273,57 @@ export const billingController = {
     }
   },
 
+  async customerStatistics(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { customerId } = customerIdParamsSchema.parse(req.params);
+      const query = customerHistoryQuerySchema.parse(req.query);
+      const summary = await billingService.getCustomerSummary(customerId, actor(req), query);
+      res.json({
+        success: true,
+        data: {
+          totalVisits: summary.totalVisits,
+          lifetimeSpending: summary.lifetimeSpending,
+          averageBillValue: summary.averageBillValue,
+          totalBills: summary.totalBills,
+          lastVisitDate: summary.lastVisitDate?.toISOString().slice(0, 10) ?? null,
+          totalDiscount: summary.totalDiscount,
+          totalServicesPurchased: summary.totalServicesPurchased,
+          totalProductsPurchased: summary.totalProductsPurchased,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async initializeCustomerBilling(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { customerId } = customerIdParamsSchema.parse(req.params);
+      const query = customerHistoryQuerySchema.parse(req.query);
+      const data = await billingService.initializeCustomerBilling(customerId, actor(req), query);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   async customerVisits(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const { customerId } = customerIdParamsSchema.parse(req.params);
       const query = customerHistoryQuerySchema.parse(req.query);
       const data = await billingService.getCustomerVisits(customerId, actor(req), query);
       res.json({ success: true, data: data.visits, customer: data.customer, pagination: data.pagination });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async customerBookings(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { customerId } = customerIdParamsSchema.parse(req.params);
+      const query = customerBookingsQuerySchema.parse(req.query);
+      const data = await billingService.getCustomerBookings(customerId, actor(req), query);
+      res.json({ success: true, data });
     } catch (error) {
       next(error);
     }
@@ -127,8 +343,29 @@ export const billingController = {
     try {
       const body = createInvoiceSchema.parse(req.body);
       const data = await billingService.generateInvoice(body, actor(req), req.header("Idempotency-Key") ?? undefined);
-      res.status(201).json({ success: true, message: "Invoice generated successfully", data: hideIdempotencyFields(data) });
+      res.status(201).json({
+        success: true,
+        message: "Invoice generated successfully",
+        data: hideIdempotencyFields({ ...data, gstEnabled: data.taxMode === "GST" }),
+      });
     } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "INVOICE_ALREADY_EXISTS"
+        && "existingInvoiceId" in error && typeof error.existingInvoiceId === "string") {
+        try {
+          const invoice = await billingService.getInvoice(error.existingInvoiceId, actor(req));
+          res.status(200).json({
+            success: true,
+            existingInvoice: true,
+            invoiceId: invoice.id,
+            message: "An invoice already exists for this booking.",
+            data: hideIdempotencyFields(invoice),
+          });
+          return;
+        } catch (invoiceError) {
+          next(invoiceError);
+          return;
+        }
+      }
       next(error);
     }
   },
@@ -140,6 +377,7 @@ export const billingController = {
       const invoices = data.items.map((invoice) => ({
         ...hideIdempotencyFields(invoice),
         bookingNumber: invoice.booking?.bookingNumber ?? null,
+        bookingDate: invoice.booking?.bookingDate ?? null,
         customer: {
           name: invoice.customerName,
           mobile: invoice.customerMobile,
@@ -183,6 +421,7 @@ export const billingController = {
           email: invoice.customerEmail,
           address: invoice.customerAddress,
         },
+
         salon: {
           name: invoice.salonName,
           address: invoice.salonAddress,
@@ -217,6 +456,68 @@ export const billingController = {
     }
   },
 
+  async gstConfiguration(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      res.json({ success: true, data: await billingService.getBillingGSTConfiguration(actor(req)) });
+    } catch (error) { next(error); }
+  },
+
+  async invoiceGST(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const invoice = await billingService.getInvoice(id, actor(req));
+      res.json({
+        success: true,
+        data: {
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          gstEnabled: invoice.taxMode === "GST",
+          taxMode: invoice.taxMode,
+          taxType: invoice.taxType,
+          taxPricingMode: invoice.taxPricingMode,
+          placeOfSupplyStateCode: invoice.placeOfSupplyStateCode,
+          taxCalculationSnapshot: invoice.taxCalculationSnapshot,
+          taxableAmount: invoice.taxableAmount,
+          cgstRate: invoice.cgstRate,
+          sgstRate: invoice.sgstRate,
+          igstRate: invoice.igstRate,
+          cgst: invoice.cgst,
+          sgst: invoice.sgst,
+          igst: invoice.igst,
+          totalGst: invoice.totalGst,
+          grandTotal: invoice.grandTotal,
+          revisions: invoice.revisions,
+        },
+      });
+    } catch (error) { next(error); }
+  },
+
+  async updateInvoiceGST(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const input = invoiceRevisionSchema.parse(req.body);
+      const idempotencyKey = req.header("Idempotency-Key") ?? "";
+      const data = await billingService.reviseInvoice(id, actor(req), input, idempotencyKey);
+      res.json({
+        success: true,
+        message: "Invoice GST treatment updated and audited",
+        data: {
+          invoiceId: data.id,
+          gstEnabled: data.taxMode === "GST",
+          taxMode: data.taxMode,
+          taxType: data.taxType,
+          taxableAmount: data.taxableAmount,
+          cgst: data.cgst,
+          sgst: data.sgst,
+          igst: data.igst,
+          totalGst: data.totalGst,
+          grandTotal: data.grandTotal,
+          revisionNumber: data.revisionNumber,
+        },
+      });
+    } catch (error) { next(error); }
+  },
+
   async upsellServices(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const { bookingId } = upsellServicesQuerySchema.parse(req.query);
@@ -244,6 +545,46 @@ export const billingController = {
       const idempotencyKey = req.header("Idempotency-Key") ?? "";
       const data = await billingService.addUpsellServices(id, actor(req), input, idempotencyKey);
       res.json({ success: true, data });
+    } catch (error) { next(error); }
+  },
+
+  async addInvoiceServices(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const input = addInvoiceServicesSchema.parse(req.body);
+      const changes = input.items.map(({ serviceId, quantity, staffId }) => ({
+        action: "ADD_SERVICE" as const,
+        serviceId,
+        quantity,
+        ...(staffId ? { staffId } : {}),
+      }));
+      const data = await billingService.reviseInvoice(
+        id,
+        actor(req),
+        { reason: "Services added through invoice service endpoint", changes },
+        req.header("Idempotency-Key") ?? "",
+      );
+      res.json({ success: true, message: "Invoice services added successfully", data });
+    } catch (error) { next(error); }
+  },
+
+  async addInvoiceProducts(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const input = addInvoiceProductsSchema.parse(req.body);
+      const changes = input.items.map(({ variantId, quantity, staffId }) => ({
+        action: "ADD_PRODUCT" as const,
+        variantId,
+        quantity,
+        ...(staffId ? { staffId } : {}),
+      }));
+      const data = await billingService.reviseInvoice(
+        id,
+        actor(req),
+        { reason: "Products added through invoice product endpoint", changes },
+        req.header("Idempotency-Key") ?? "",
+      );
+      res.json({ success: true, message: "Invoice products added successfully", data });
     } catch (error) { next(error); }
   },
 
@@ -296,59 +637,17 @@ export const billingController = {
     try {
       const { id } = invoiceIdParamsSchema.parse(req.params);
       const invoice = await billingService.getInvoice(id, actor(req));
-      const filename = `${invoice.invoiceNumber.replace(/[^A-Z0-9-]/gi, "")}.pdf`;
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      const document = new PDFDocument({ size: "A4", margin: 48 });
-      document.on("error", next);
-      document.pipe(res);
-      document.fontSize(20).text(invoice.salonName, { align: "center" });
-      document.moveDown(0.3).fontSize(10).text(invoice.salonAddress ?? "", { align: "center" });
-      document.moveDown().fontSize(16).text(invoice.taxMode === "GST" ? "TAX INVOICE" : "INVOICE", { align: "center" });
-      document.moveDown().fontSize(10);
-      document.text(`Invoice: ${invoice.invoiceNumber}`);
-      document.text(`Date: ${invoice.invoiceDate.toISOString().slice(0, 10)}`);
-      if (invoice.bookingId) document.text(`Booking: ${invoice.bookingId}`);
-      document.text(`Customer: ${invoice.customerName}`);
-      document.text(`Mobile: ${invoice.customerMobile}`);
-      if (invoice.customerEmail) document.text(`Email: ${invoice.customerEmail}`);
-      if (invoice.customerAddress) document.text(`Address: ${invoice.customerAddress}`);
-      if (invoice.branchName) document.text(`Branch: ${invoice.branchName}`);
-      if (invoice.salonPhone) document.text(`Salon contact: ${invoice.salonPhone}`);
-      if (invoice.salonEmail) document.text(`Salon email: ${invoice.salonEmail}`);
-      if (invoice.taxMode === "GST" && invoice.salonGstin) document.text(`GSTIN: ${invoice.salonGstin}`);
-      document.moveDown();
-      document.font("Helvetica-Bold").text("Item", 48, document.y, { continued: true, width: 220 });
-      document.text("Qty", 280, document.y, { continued: true, width: 45, align: "right" });
-      document.text("Rate (INR)", 335, document.y, { continued: true, width: 80, align: "right" });
-      document.text("Amount (INR)", 425, document.y, { width: 120, align: "right" });
-      document.font("Helvetica");
-      for (const item of invoice.items) {
-        const rowY = document.y + 5;
-        document.text(item.serviceName, 48, rowY, { width: 220 });
-        document.text(String(item.quantity), 280, rowY, { width: 45, align: "right" });
-        document.text(Number(item.unitPrice).toFixed(2), 335, rowY, { width: 80, align: "right" });
-        document.text(Number(item.amount).toFixed(2), 425, rowY, { width: 120, align: "right" });
-        document.moveDown(0.5);
-      }
-      document.moveDown();
-      const totals = [
-        ["Subtotal", invoice.subtotal],
-        ["Discount", invoice.discount],
-        ["Coupon discount", invoice.couponDiscount],
-        ...(invoice.taxMode === "GST"
-          ? [["Taxable amount", invoice.taxableAmount], ["CGST", invoice.cgst], ["SGST", invoice.sgst], ["IGST", invoice.igst]]
-          : []),
-        ["Grand total", invoice.grandTotal],
-        ["Amount paid", invoice.amountPaid],
-        ["Balance due", invoice.balanceDue],
-      ];
-      for (const [label, amount] of totals) {
-        document.text(String(label), 335, document.y, { continued: true, width: 90 });
-        document.text(`INR ${Number(amount).toFixed(2)}`, { align: "right" });
-      }
-      if (invoice.notes) document.moveDown().text(`Notes: ${invoice.notes}`);
-      document.end();
+      writeInvoicePdf(invoice, res, next);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async sharedInvoicePdf(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { token } = invoiceShareTokenParamsSchema.parse(req.params);
+      const invoice = await billingService.getSharedInvoice(token);
+      writeInvoicePdf(invoice, res, next);
     } catch (error) {
       next(error);
     }
@@ -361,20 +660,48 @@ export const billingController = {
       const escape = (value: string) => value.replace(/[&<>"']/g, (char) => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
       })[char]!);
-      const rows = invoice.items.map((item) => `<tr><td>${escape(item.serviceName)}</td><td>${escape(item.itemType)}</td><td>${item.quantity}</td><td>INR ${Number(item.unitPrice).toFixed(2)}</td><td>INR ${Number(item.amount).toFixed(2)}</td></tr>`).join("");
+      const rows = invoice.items.map((item) => `<tr><td>${escape(item.serviceName)}</td><td>${escape(item.itemType)}</td><td>${escape(item.staffName ?? "-")}</td><td>${item.quantity}</td><td>INR ${Number(item.unitPrice).toFixed(2)}</td><td>INR ${Number(item.discountAmount).toFixed(2)}</td><td>INR ${(Number(item.amount) - Number(item.discountAmount)).toFixed(2)}</td></tr>`).join("");
       const logo = invoice.salonLogo ? `<img alt="Salon logo" src="${escape(invoice.salonLogo)}" style="max-width:120px;max-height:80px">` : "";
       const gstSummary = invoice.taxMode === "GST"
-        ? `<p>GSTIN: ${escape(invoice.salonGstin ?? "")}</p>`
+        ? `<p>GSTIN: ${escape(invoice.salonGstin ?? "")} · Prices: GST ${escape(invoice.taxPricingMode.toLowerCase())}${invoice.placeOfSupplyStateCode ? ` · Place of supply state code: ${escape(invoice.placeOfSupplyStateCode)}` : ""}</p>`
         : "";
       const taxRows = invoice.taxMode === "GST"
         ? [["Taxable amount", invoice.taxableAmount], ["CGST", invoice.cgst], ["SGST", invoice.sgst], ["IGST", invoice.igst], ["Total GST", invoice.totalGst]]
         : [];
       const invoiceHeading = invoice.taxMode === "GST" ? "Tax invoice" : "Invoice";
-      res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(invoice.invoiceNumber)}</title><style>body{font:14px Arial;margin:40px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd}.totals{margin-left:auto;width:280px}.totals td:last-child{text-align:right}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print</button>${logo}<h1>${escape(invoice.salonName)}</h1><p>${escape(invoice.salonAddress ?? "")}</p><p>${escape(invoice.salonPhone ?? "")} ${escape(invoice.salonEmail ?? "")}</p>${gstSummary}<h2>${invoiceHeading} ${escape(invoice.invoiceNumber)}</h2><p>Customer: ${escape(invoice.customerName)} · ${escape(invoice.customerMobile)} ${escape(invoice.customerEmail ?? "")}</p><table><thead><tr><th>Item</th><th>Type</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table><table class="totals">${[
+      const paymentMethods = [...new Set(invoice.payments
+        .filter((payment) => payment.status === "COMPLETED")
+        .map((payment) => payment.method))].join(", ") || "Not recorded";
+      res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(invoice.invoiceNumber)}</title><style>body{font:14px Arial;margin:40px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd}.totals{margin-left:auto;width:280px}.totals td:last-child{text-align:right}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print</button>${logo}<h1>${escape(invoice.salonName)}</h1><p>${escape(invoice.salonAddress ?? "")}</p><p>${escape(invoice.salonPhone ?? "")} ${escape(invoice.salonEmail ?? "")}</p>${gstSummary}<h2>${invoiceHeading} ${escape(invoice.invoiceNumber)}</h2><p>Customer: ${escape(invoice.customerName)} · ${escape(invoice.customerMobile)} ${escape(invoice.customerEmail ?? "")}</p><table><thead><tr><th>Item</th><th>Type</th><th>Staff</th><th>Qty</th><th>Rate</th><th>Discount</th><th>Net amount</th></tr></thead><tbody>${rows}</tbody></table><table class="totals">${[
         ["Subtotal", invoice.subtotal], ["Discount", invoice.discount], ["Coupon discount", invoice.couponDiscount],
         ...taxRows, ["Grand total", invoice.grandTotal],
         ["Paid", invoice.amountPaid], ["Balance due", invoice.balanceDue],
-      ].map(([label, amount]) => `<tr><td>${label}</td><td>INR ${Number(amount).toFixed(2)}</td></tr>`).join("")}</table></body></html>`);
+        ["Payment method", paymentMethods], ["Payment status", invoice.paymentStatus],
+      ].map(([label, amount]) => `<tr><td>${escape(String(label))}</td><td>${/^\d+(\.\d+)?$/.test(String(amount)) ? `INR ${Number(amount).toFixed(2)}` : escape(String(amount))}</td></tr>`).join("")}</table></body></html>`);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async shareInvoiceWhatsApp(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const input = invoiceWhatsAppShareSchema.parse({
+        ...req.body,
+        idempotencyKey: req.header("Idempotency-Key") ?? req.body?.idempotencyKey,
+      });
+      const data = await billingService.shareInvoiceWhatsApp(id, actor(req), input);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async invoiceWhatsAppStatus(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const data = await billingService.invoiceWhatsAppStatus(id, actor(req));
+      res.json({ success: true, data });
     } catch (error) {
       next(error);
     }
@@ -392,7 +719,15 @@ export const billingController = {
       res.status(201).json({
         success: true,
         message: "Payment recorded successfully",
-        data: { ...hideIdempotencyFields(data), invoice: hideIdempotencyFields(invoice) },
+        data: {
+          ...hideIdempotencyFields(data),
+          billId: invoice.id,
+          paymentStatus: invoice.paymentStatus,
+          totalAmount: Number(invoice.grandTotal),
+          paidAmount: Number(invoice.amountPaid),
+          remainingAmount: Number(invoice.balanceDue),
+          invoice: hideIdempotencyFields(invoice),
+        },
       });
     } catch (error) {
       next(error);
@@ -419,6 +754,18 @@ export const billingController = {
     } catch (error) {
       next(error);
     }
+  },
+
+  async creditNote(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const input = invoiceCreditNoteSchema.parse({
+        ...req.body,
+        idempotencyKey: req.body?.idempotencyKey ?? req.header("Idempotency-Key") ?? undefined,
+      });
+      const data = await billingService.createInvoiceCreditNote(id, actor(req), input);
+      res.status(201).json({ success: true, message: "Credit note issued", data });
+    } catch (error) { next(error); }
   },
 
   async report(req: AuthRequest, res: Response, next: NextFunction) {

@@ -80,7 +80,8 @@ const encodeCursor = (cursor: DiscoveryCursor) => Buffer.from(JSON.stringify(cur
 const decodeCursor = (token: string, fingerprint: string): DiscoveryCursor => {
   try {
     const cursor = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as DiscoveryCursor;
-    if (cursor.version !== 1
+    if (!cursor || typeof cursor !== "object"
+      || cursor.version !== 1
       || cursor.fingerprint !== fingerprint
       || !Number.isInteger(cursor.radiusIndex)
       || cursor.radiusIndex < 0
@@ -197,7 +198,6 @@ async function queryRadiusBand(
   enabledVendorIds: string[],
   limit: number,
   cursor?: DiscoveryCursor,
-  offset = 0,
   categoryId?: string,
 ) {
   const maxRadiusMeters = customerDiscoveryConfig.maximumRadiusKm * 1000;
@@ -253,7 +253,6 @@ async function queryRadiusBand(
     ? Prisma.empty
     : Prisma.sql`AND is_open = ${query.isOpen}`;
   const cursorFilter = cursor ? keysetCondition(query, cursor) : Prisma.empty;
-  const pageOffset = cursor ? 0 : offset;
   const longitudeFilter = longitudeBounds(query.longitude, longitudeDelta);
   const localDay = Prisma.sql`lower(to_char(timezone(${customerDiscoveryConfig.timeZone}, CURRENT_TIMESTAMP), 'FMDay'))`;
   const previousLocalDay = Prisma.sql`lower(to_char(timezone(${customerDiscoveryConfig.timeZone}, CURRENT_TIMESTAMP) - INTERVAL '1 day', 'FMDay'))`;
@@ -375,7 +374,6 @@ async function queryRadiusBand(
         ${cursorFilter}
       ORDER BY ${orderBy(query)}
       LIMIT ${limit + 1}
-      OFFSET ${pageOffset}
     )
     SELECT page.*, stats.total_current, stats.total_max
     FROM stats
@@ -393,7 +391,6 @@ export async function discoverNearbySalons(query: NearbySalonQuery) {
   let radiusIndex = cursor?.radiusIndex ?? startIndex;
   let lowerRadiusKm = cursor?.lowerRadiusKm ?? 0;
   let currentCursor = cursor;
-  let offset = cursor ? 0 : (query.page - 1) * query.limit;
   let queryRows: CandidateRow[] = [];
   let resultRows: CandidateRow[] = [];
 
@@ -405,27 +402,24 @@ export async function discoverNearbySalons(query: NearbySalonQuery) {
       enabledVendorIds,
       query.limit,
       currentCursor,
-      offset,
       categoryId,
     );
     resultRows = queryRows.filter((row) => row.location_id !== null);
-    if (resultRows.length
-      || radiusIndex === maxRadiusIndex
-      || (query.page > 1 && !cursor)) break;
+    if (resultRows.length || radiusIndex === maxRadiusIndex) break;
     if (!customerDiscoveryConfig.autoExpand) break;
     radiusIndex += 1;
     lowerRadiusKm = radiusSteps[radiusIndex - 1];
     currentCursor = undefined;
-    offset = 0;
   }
 
   const stats = queryRows[0];
   const pageRows = resultRows.slice(0, query.limit);
   const totalCurrent = Number(stats?.total_current ?? 0);
   const totalMax = Number(stats?.total_max ?? totalCurrent);
-  const returnedCount = (cursor?.returnedCount ?? offset) + pageRows.length;
-  const hasMore = returnedCount < (customerDiscoveryConfig.autoExpand ? totalMax : totalCurrent);
+  const total = customerDiscoveryConfig.autoExpand ? totalMax : totalCurrent;
+  const returnedCount = (cursor?.returnedCount ?? 0) + pageRows.length;
   const last = pageRows[pageRows.length - 1];
+  const hasMore = Boolean(last) && returnedCount < total;
   const nextCursor = hasMore && last
     ? encodeCursor({
       version: 1,
@@ -448,7 +442,7 @@ export async function discoverNearbySalons(query: NearbySalonQuery) {
     searchRadius: radiusSteps[radiusIndex],
     nextRadius: hasMore && radiusIndex < maxRadiusIndex ? radiusSteps[radiusIndex + 1] : null,
     hasMore,
-    total: totalCurrent,
+    total,
     nextCursor,
     salons: pageRows.map((row) => {
       const distanceKm = Math.round(haversineDistanceKm(

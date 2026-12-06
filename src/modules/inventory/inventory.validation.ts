@@ -43,7 +43,8 @@ export const createProductSchema = z.object({
   shortDescription: z.string().trim().optional(),
   categoryId: z.string().uuid().optional().nullable(),
   brandId: z.string().uuid().optional().nullable(),
-  productType: z.enum(['RETAIL', 'CONSUMABLE', 'PROFESSIONAL', 'SERVICE_PRODUCT', 'OTHER']).optional(),
+  productType: z.enum(['RETAIL', 'CONSUMABLE', 'BOTH', 'PROFESSIONAL', 'SERVICE_PRODUCT', 'OTHER']).optional(),
+  status: z.enum(['DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED']).optional(),
   gstRate: rate.optional().default(0),
   hsnCode: z.string().trim().optional(),
   salonId: z.string().uuid(),
@@ -63,7 +64,8 @@ export const createProductSchema = z.object({
   variants: z.array(variantSchema).min(1),
 });
 
-const updateVariantSchema = variantSchema.extend({
+const updateVariantSchema = variantSchema.partial().extend({
+  id: z.string().uuid().optional(),
   name: z.string().trim().optional(),
   costPrice: nonNegative.optional(),
   mrp: nonNegative.optional(),
@@ -80,7 +82,15 @@ const productImageSchema = z.object({
 
 export const updateProductSchema = createProductSchema
   .omit({ salonId: true, branchId: true, vendorPrice: true, listingSellingPrice: true, discount: true })
-  .extend({ gstRate: rate.optional(), variants: z.array(updateVariantSchema).optional(), images: z.array(productImageSchema).optional() })
+  .extend({
+    gstRate: rate.optional(),
+    vendorPrice: nonNegative.optional(),
+    listingSellingPrice: nonNegative.optional(),
+    sellingPrice: nonNegative.optional(),
+    discount: rate.optional(),
+    variants: z.array(updateVariantSchema).optional(),
+    images: z.array(productImageSchema).optional(),
+  })
   .partial();
 
 export const categorySchema = z.object({

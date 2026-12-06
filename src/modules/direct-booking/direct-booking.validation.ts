@@ -10,8 +10,12 @@ export const directBookingAvailabilitySchema = z.object({
   branchId: z.string().uuid().optional(),
   serviceIds: z.string().trim().min(1),
   staffId: z.string().trim().optional(),
-  date: z.string().date(),
-}).passthrough();
+  date: z.string().date().optional(),
+  appointmentDate: z.string().date().optional(),
+}).passthrough().refine((value) => Boolean(value.appointmentDate || value.date), {
+  path: ["appointmentDate"],
+  message: "date or appointmentDate is required",
+});
 
 export const directBookingCheckCustomerSchema = z.object({
   mobile: z.string().trim().regex(/^[+]?[0-9\s()-]{7,20}$/),

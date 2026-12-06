@@ -23,6 +23,10 @@ test("direct booking availability requires date, date-format, and service ids", 
     date: "2026-11-27",
   });
   assert.equal(parsed.date, "2026-11-27");
+  assert.equal(directBookingAvailabilitySchema.parse({
+    serviceIds: "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+    appointmentDate: "2026-11-27",
+  }).appointmentDate, "2026-11-27");
   assert.throws(() => directBookingAvailabilitySchema.parse({ serviceIds: "x", date: "invalid" }));
 });
 

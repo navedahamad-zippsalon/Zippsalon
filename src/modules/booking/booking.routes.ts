@@ -33,6 +33,28 @@ const couponAccessWhenUsed = (req: import('express').Request, res: import('expre
     ? couponModule(req, res, next)
     : next();
 
+/**
+ * @swagger
+ * /api/v1/bookings:
+ *   get:
+ *     summary: List bookings, newest scheduled date and time first by default
+ *     tags: [Bookings]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100 } }
+ *       - { in: query, name: search, schema: { type: string } }
+ *       - { in: query, name: bookingDate, description: Configured-timezone date or exact ISO timestamp, schema: { type: string } }
+ *       - { in: query, name: startDate, schema: { type: string, format: date } }
+ *       - { in: query, name: endDate, schema: { type: string, format: date } }
+ *       - { in: query, name: bookingStatus, schema: { type: string } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: sortBy, description: Defaults to createdAt; supported values are bookingDate, createdAt, updatedAt, finalAmount, and status., schema: { type: string, enum: [bookingDate, createdAt, updatedAt, finalAmount, status] } }
+ *       - { in: query, name: sortOrder, schema: { type: string, enum: [asc, desc], default: desc } }
+ *     responses:
+ *       200: { description: Paginated bookings, sorted in the database before pagination }
+ */
 router.get('/', allow('bookings.view'), validate({ query: bookingListQuerySchema }), bookingController.getAllBookings);
 router.get('/all', allow('bookings.view'), validate({ query: bookingListQuerySchema }), bookingController.getAllBookings);
 /**
@@ -282,8 +304,9 @@ router.delete('/:id/inventory-consumption/:consumptionId', allow('inventory.edit
  *                   type: object
  *     responses:
  *       201:
- *         description: Booking created
+ *         description: Booking created with customer, salon, branch, services, assigned staff, and payment status
  *       400: { description: Invalid or past booking date/time }
+ *       409: { description: Staff/slot conflict or configured salon/branch hours validation failure }
  *       401: { description: Authentication required }
  *       500: { description: Unable to save booking right now }
  */

@@ -8,7 +8,7 @@ import { validate } from "../../common/middleware/validate.middleware";
 
 const router = Router();
 const roles = [APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR] as const;
-router.use(requireFeature("whatsapp"));
+const whatsappFeature = requireFeature("whatsapp");
 
 /**
  * @swagger
@@ -46,7 +46,7 @@ router.use(requireFeature("whatsapp"));
  *               enabled: { type: boolean }
  *     responses: { 200: { description: Settings saved }, 400: { description: Invalid WhatsApp configuration or timezone } }
  */
-router.get("/reports/daily/settings", requirePermissionOrRoles("whatsapp.view", ...roles), inventoryReportController.getSettings);
+router.get("/reports/daily/settings", whatsappFeature, requirePermissionOrRoles("whatsapp.view", ...roles), inventoryReportController.getSettings);
 /**
  * @swagger
  * /api/v1/inventory/reports/daily/preview:
@@ -76,9 +76,9 @@ router.get("/reports/daily/settings", requirePermissionOrRoles("whatsapp.view", 
  *               branchId: { type: string, format: uuid }
  *     responses: { 200: { description: Test messages queued }, 400: { description: Report WhatsApp configuration is missing } }
  */
-router.get("/reports/daily/preview", requirePermissionOrRoles("whatsapp.view", ...roles), inventoryReportController.preview);
-router.put("/reports/daily/settings", requirePermissionOrRoles("inventory.edit", ...roles), requirePermissionOrRoles("whatsapp.edit", ...roles), inventoryReportController.saveSettings);
-router.post("/reports/daily/test", requirePermissionOrRoles("inventory.edit", ...roles), requirePermissionOrRoles("whatsapp.edit", ...roles), inventoryReportController.test);
+router.get("/reports/daily/preview", whatsappFeature, requirePermissionOrRoles("whatsapp.view", ...roles), inventoryReportController.preview);
+router.put("/reports/daily/settings", whatsappFeature, requirePermissionOrRoles("inventory.edit", ...roles), requirePermissionOrRoles("whatsapp.edit", ...roles), inventoryReportController.saveSettings);
+router.post("/reports/daily/test", whatsappFeature, requirePermissionOrRoles("inventory.edit", ...roles), requirePermissionOrRoles("whatsapp.edit", ...roles), inventoryReportController.test);
 
 /**
  * @swagger
@@ -101,7 +101,7 @@ router.post("/reports/daily/test", requirePermissionOrRoles("inventory.edit", ..
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
  *     responses: { 200: { description: Report retry result }, 409: { description: Report is not failed } }
  */
-router.get("/reports/daily/history", requirePermissionOrRoles("whatsapp.view", ...roles), inventoryReportController.history);
-router.post("/reports/daily/history/:id/retry", requirePermissionOrRoles("inventory.edit", ...roles), requirePermissionOrRoles("whatsapp.edit", ...roles), validate({ params: dailyInventoryReportIdParamsSchema }), inventoryReportController.retry);
+router.get("/reports/daily/history", whatsappFeature, requirePermissionOrRoles("whatsapp.view", ...roles), inventoryReportController.history);
+router.post("/reports/daily/history/:id/retry", whatsappFeature, requirePermissionOrRoles("inventory.edit", ...roles), requirePermissionOrRoles("whatsapp.edit", ...roles), validate({ params: dailyInventoryReportIdParamsSchema }), inventoryReportController.retry);
 
 export default router;

@@ -1,4 +1,5 @@
 import axios, { AxiosInstance } from "axios";
+import FormData from "form-data";
 import { WhatsAppMessageType } from "@prisma/client";
 import { WhatsAppProvider } from "../whatsapp.types";
 
@@ -24,6 +25,15 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
     return this.send({ to, type: "template", template: { name, language: { code: language }, components } });
   }
   async sendMediaMessage(to: string, type: WhatsAppMessageType, media: any, caption?: string) { return this.send({ to, type: type.toLowerCase(), [type.toLowerCase()]: { ...media, ...(caption ? { caption } : {}) } }); }
+  async uploadMedia(file: Buffer, filename: string, mimeType: string) {
+    const form = new FormData();
+    form.append("messaging_product", "whatsapp");
+    form.append("file", file, { filename, contentType: mimeType });
+    form.append("type", mimeType);
+    const { data } = await this.client.post(`/${this.phoneNumberId}/media`, form, { headers: form.getHeaders() });
+    if (typeof data?.id !== "string" || !data.id) throw new Error("WHATSAPP_MEDIA_UPLOAD_FAILED");
+    return { id: data.id as string };
+  }
   async getTemplates() {
     const templates: unknown[] = [];
     let url = `/${this.businessAccountId}/message_templates`;

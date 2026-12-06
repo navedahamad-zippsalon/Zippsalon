@@ -27,7 +27,8 @@ const topRatedSalonsSql = (search: string | undefined, categoryId: string | unde
   const searchFilter = search
     ? Prisma.sql`AND (
         s."name" ILIKE ${`%${search}%`}
-        OR a."city" ILIKE ${`%${search}%`}
+        OR address."city" ILIKE ${`%${search}%`}
+        OR address."line1" ILIKE ${`%${search}%`}
       )`
     : Prisma.empty;
   const categoryFilter = categoryId

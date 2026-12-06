@@ -6,6 +6,11 @@ const { PrismaClient } = require("@prisma/client");
 const app = require("../dist/app").default;
 const { seedReportsMenuAndPermissions } = require("../dist/modules/rbac/reports-menu.seed");
 const { cacheInvalidate } = require("../dist/infrastructure/redis/cache");
+const {
+  escapeReportCsvValue,
+  sanitizeReportSpreadsheetCell,
+} = require("../dist/modules/reports/reports.export.service");
+const { projectReportRow, sanitizeReportValue } = require("../dist/modules/reports/reports.columns");
 
 const prisma = new PrismaClient();
 let server;
@@ -63,7 +68,7 @@ test.after(async () => {
   await prisma.$disconnect();
 });
 
-test("GET /api/v1/rbac/menus - Admin receives Reports & Analytics without child menus", async () => {
+test("GET /api/v1/rbac/menus - Admin receives report entries for every report", async () => {
   const { status, body } = await request("/api/v1/rbac/menus", adminToken);
   assert.equal(status, 200);
   assert.equal(body.success, true);
@@ -75,11 +80,13 @@ test("GET /api/v1/rbac/menus - Admin receives Reports & Analytics without child 
   assert.equal(reportsMenu.order, 14);
   assert.equal(reportsMenu.icon, "BarChart3");
 
-  assert.equal(reportsMenu.children.length, 0, "Reports & Analytics must not have child menus");
+  assert.ok(reportsMenu.children.some((menu) => menu.path === "/reports/dashboard"));
+  assert.ok(reportsMenu.children.some((menu) => menu.path === "/reports/inventory"));
+  assert.ok(reportsMenu.children.some((menu) => menu.path === "/reports/subscriptions"));
 
 });
 
-test("GET /api/v1/rbac/menus - Vendor receives Reports & Analytics without child menus", async () => {
+test("GET /api/v1/rbac/menus - Vendor receives only entitled report entries", async () => {
   const { status, body } = await request("/api/v1/rbac/menus", vendorToken);
   assert.equal(status, 200);
   assert.equal(body.success, true);
@@ -88,8 +95,142 @@ test("GET /api/v1/rbac/menus - Vendor receives Reports & Analytics without child
   const reportsMenu = body.data.find((m) => m.label === "Reports & Analytics");
   assert.ok(reportsMenu, "Reports & Analytics parent menu must be present for Vendor");
   assert.equal(reportsMenu.path, "/reports-analytics");
-  assert.equal(reportsMenu.children.length, 0, "Vendor must receive no child menus");
+  assert.ok(Array.isArray(reportsMenu.children));
+  assert.ok(!reportsMenu.children.some((menu) => menu.path === "/reports/subscriptions"), "Subscriptions reports are admin-only");
+  assert.ok(reportsMenu.children.every((menu) => menu.path.startsWith("/reports/")), "Report entries must use report routes");
 
+});
+
+test("Available reports omit modules disabled by the vendor subscription", async (t) => {
+  const paymentReport = await request("/api/v1/reports/payments", vendorToken);
+  if (paymentReport.status !== 403 || paymentReport.body?.code !== "MODULE_DISABLED") {
+    return t.skip("The vendor subscription currently enables the payment module.");
+  }
+
+  const { status, body } = await request("/api/v1/reports/available", vendorToken);
+  assert.equal(status, 200);
+  assert.ok(!body.data.reports.some((report) => report.key === "payments"));
+  const menu = await request("/api/v1/rbac/menus", vendorToken);
+  const reportsMenu = menu.body.data.find((item) => item.path === "/reports-analytics");
+  assert.ok(!reportsMenu?.children.some((item) => item.path === "/reports/payments"));
+});
+
+test("Inventory report menu and endpoint follow the vendor's effective inventory permission", async () => {
+  const permission = await prisma.permission.findUnique({ where: { action: "inventory.view" } });
+  assert.ok(permission);
+  const existingOverride = await prisma.userPermission.findUnique({
+    where: { userId_permissionId: { userId: vendorUser.id, permissionId: permission.id } },
+  });
+  try {
+    await prisma.userPermission.upsert({
+      where: { userId_permissionId: { userId: vendorUser.id, permissionId: permission.id } },
+      create: { userId: vendorUser.id, permissionId: permission.id, isAllowed: false },
+      update: { isAllowed: false },
+    });
+    await cacheInvalidate("menus:*");
+    await cacheInvalidate("rbac:perms:*");
+
+    const menu = await request("/api/v1/rbac/menus", vendorToken);
+    const reportsMenu = menu.body.data.find((item) => item.path === "/reports-analytics");
+    assert.ok(!reportsMenu?.children.some((item) => item.path === "/reports/inventory"));
+    assert.equal((await request("/api/v1/reports/inventory", vendorToken)).status, 403);
+  } finally {
+    if (existingOverride) {
+      await prisma.userPermission.update({
+        where: { userId_permissionId: { userId: vendorUser.id, permissionId: permission.id } },
+        data: { isAllowed: existingOverride.isAllowed },
+      });
+    } else {
+      await prisma.userPermission.deleteMany({ where: { userId: vendorUser.id, permissionId: permission.id } });
+    }
+    await cacheInvalidate("menus:*");
+    await cacheInvalidate("rbac:perms:*");
+  }
+});
+
+test("Service reports apply category filters before pagination and return full status counts", async (t) => {
+  const sample = await prisma.service.findFirst({
+    where: { categoryId: { not: null } },
+    select: { salonId: true, categoryId: true },
+  });
+  if (!sample) return t.skip("A categorized service is required for this report test.");
+
+  const { status, body } = await request(
+    `/api/v1/reports/services?salonId=${sample.salonId}&categoryId=${sample.categoryId}&limit=1`,
+    adminToken,
+  );
+  assert.equal(status, 200);
+  assert.ok(body.data.items.length <= 1);
+  assert.ok(body.data.items.every((service) => !("categoryId" in service)));
+  assert.ok(body.data.columns.some((column) => column.key === "categoryName"));
+  assert.equal(
+    body.data.summary.activeServices + body.data.summary.inactiveServices,
+    body.data.pagination.totalRecords,
+  );
+  assert.ok(!JSON.stringify(body.data.items).includes(sample.categoryId));
+
+  const exported = await fetch(`${baseUrl}/api/v1/reports/services/export?salonId=${sample.salonId}&categoryId=${sample.categoryId}&format=csv&limit=1`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const csv = await exported.text();
+  assert.equal(exported.status, 200);
+  assert.match(csv, /Service Name/);
+  assert.doesNotMatch(csv, /categoryId|serviceId|salonId/);
+  assert.ok(!csv.includes(sample.categoryId));
+  assert.equal(csv.trimEnd().split("\r\n").length - 1, body.data.pagination.totalRecords);
+});
+
+test("Report projections expose business columns and remove internal identifiers", () => {
+  const booking = projectReportRow("bookings", {
+    id: "booking-db-id",
+    salonId: "salon-db-id",
+    bookingNumber: "BK-1002",
+    customer: { id: "customer-db-id", firstName: "Ava", lastName: "Patel", phone: "+911234567890" },
+    staff: { id: "staff-db-id", user: { firstName: "Mia", lastName: "Shah" } },
+    status: "CONFIRMED",
+  });
+  assert.equal(booking.bookingReference, "BK-1002");
+  assert.equal(booking.customerName, "Ava Patel");
+  assert.equal(booking.staffName, "Mia Shah");
+  assert.ok(!Object.keys(booking).some((key) => /(?:^id$|Id$|_id$)/.test(key)));
+  assert.deepEqual(sanitizeReportValue({ id: "hidden", invoiceNumber: "INV-1001" }), { invoiceNumber: "INV-1001" });
+});
+
+test("Report sharing status and WhatsApp Web preparation are available without Meta configuration", async () => {
+  const status = await request("/api/v1/reports/whatsapp/status", adminToken);
+  assert.equal(status.status, 200);
+  assert.equal(status.body.data.webSharingAvailable, true);
+  assert.equal(typeof status.body.data.metaConfigured, "boolean");
+
+  const sample = await prisma.service.findFirst({ select: { salonId: true } });
+  if (!sample) return;
+  const share = await request(`/api/v1/reports/services/whatsapp/share?salonId=${sample.salonId}&recipient=%2B919876543210`, adminToken);
+  assert.equal(share.status, 200);
+  assert.equal(share.body.data.attachmentRequired, true);
+  assert.match(share.body.data.whatsappUrl, /^https:\/\/wa\.me\/919876543210\?/);
+  assert.match(share.body.data.downloadPath, /reports%2Fservices|reports\/services/);
+});
+
+test("Available reports are discovered from salon data with export permissions", async () => {
+  const { status, body } = await request("/api/v1/reports/available", adminToken);
+  assert.equal(status, 200);
+  const reports = body.data.reports;
+  assert.ok(Array.isArray(reports));
+  assert.ok(reports.some((report) => report.key === "attendance"));
+  assert.ok(reports.some((report) => report.key === "inventory-consumption"));
+  for (const report of reports) {
+    assert.equal(report.available, true);
+    assert.equal(report.dataAvailable, report.recordCount > 0);
+    assert.equal(report.source, "existing_database");
+    assert.deepEqual(report.exportFormats, ["csv", "xlsx", "pdf", "html"]);
+  }
+});
+
+test("Report summary endpoints return aggregate results", async () => {
+  const { status, body } = await request("/api/v1/reports/services/summary", adminToken);
+  assert.equal(status, 200);
+  assert.ok(body.data.summary);
+  assert.equal(typeof body.data.summary.totalAvailableServices, "number");
 });
 
 test("GET /api/v1/rbac/menus scopes vendor finance pages to the authorized Vendor", async () => {
@@ -318,5 +459,34 @@ test("Permission Revocation & Restoration - Vendor menu follows Access Control",
   assert.equal(resRestored.status, 200);
   const restoredMenu = resRestored.body.data.find((m) => m.label === "Reports & Analytics");
   assert.ok(restoredMenu, "Reports & Analytics must be visible again after restoring permissions");
-  assert.equal(restoredMenu.children.length, 0);
+  assert.ok(Array.isArray(restoredMenu.children));
+});
+
+test("Reports dashboard exports are downloadable in all supported formats", async () => {
+  for (const [format, expectedType] of [
+    ["csv", "text/csv"],
+    ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    ["pdf", "application/pdf"],
+    ["html", "text/html"],
+  ]) {
+    const response = await fetch(`${baseUrl}/api/v1/reports/dashboard/export?format=${format}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+
+    test("Spreadsheet exports neutralize formula-like text without coercing numbers", () => {
+      assert.equal(escapeReportCsvValue("=1+1"), "\"'=1+1\"");
+      assert.equal(escapeReportCsvValue("@SUM(A1:A2)"), "\"'@SUM(A1:A2)\"");
+      assert.equal(escapeReportCsvValue(-12.5), "\"-12.5\"");
+      assert.equal(sanitizeReportSpreadsheetCell("=HYPERLINK(\"https://example.invalid\")"), "'=HYPERLINK(\"https://example.invalid\")");
+      assert.equal(sanitizeReportSpreadsheetCell(-12.5), -12.5);
+    });
+    assert.equal(response.status, 200, `${format} export should succeed`);
+    assert.match(response.headers.get("content-type") ?? "", new RegExp(expectedType.replace(/[.+]/g, "\\$&")));
+    assert.match(response.headers.get("content-disposition") ?? "", new RegExp(`dashboard.*\\.${format}`));
+    const body = Buffer.from(await response.arrayBuffer());
+    assert.ok(body.length > 0, `${format} export should contain a file`);
+    if (format === "pdf") assert.equal(body.subarray(0, 4).toString(), "%PDF");
+    if (format === "xlsx") assert.equal(body.subarray(0, 2).toString(), "PK");
+    if (format === "html") assert.match(body.toString(), /<table>/);
+  }
 });

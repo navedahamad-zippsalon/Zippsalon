@@ -68,8 +68,15 @@ router.use(inventoryReportRoutes);
  *         sellingPrice: { type: number, minimum: 0 }
  *         volume: { type: number, minimum: 0 }
  *         volumeUnit: { type: string, example: ML }
- *         stock: { type: integer, minimum: 0 }
- *         reorderLevel: { type: integer, minimum: 0 }
+ *         unitCategory: { type: string, enum: [WEIGHT, VOLUME, QUANTITY, LENGTH] }
+ *         baseUnit: { type: string }
+ *         purchaseUnit: { type: string }
+ *         stockUnit: { type: string }
+ *         packageSize: { type: number, exclusiveMinimum: 0 }
+ *         defaultConsumptionQuantity: { type: number, exclusiveMinimum: 0 }
+ *         defaultConsumptionUnit: { type: string }
+ *         stock: { type: number, minimum: 0, description: Opening amount in purchaseUnit; converted to stockUnit when configured }
+ *         reorderLevel: { type: number, minimum: 0 }
  *     InventoryProductCreate:
  *       type: object
  *       required: [name, salonId, variants]
@@ -79,15 +86,56 @@ router.use(inventoryReportRoutes);
  *         shortDescription: { type: string }
  *         categoryId: { type: string, format: uuid, nullable: true }
  *         brandId: { type: string, format: uuid, nullable: true }
- *         productType: { type: string, enum: [RETAIL, CONSUMABLE, PROFESSIONAL, SERVICE_PRODUCT, OTHER] }
+ *         productType: { type: string, enum: [RETAIL, CONSUMABLE, BOTH, PROFESSIONAL, SERVICE_PRODUCT, OTHER] }
+ *         status: { type: string, enum: [DRAFT, ACTIVE, INACTIVE, ARCHIVED] }
  *         gstRate: { type: number, minimum: 0, maximum: 100 }
  *         hsnCode: { type: string }
  *         salonId: { type: string, format: uuid }
  *         branchId: { type: string, format: uuid, nullable: true }
+ *         supplier: { type: string, nullable: true }
+ *         expiryDate: { type: string, format: date, nullable: true }
  *         vendorPrice: { type: number, minimum: 0 }
  *         listingSellingPrice: { type: number, minimum: 0 }
  *         discount: { type: number, minimum: 0, maximum: 100 }
+ *         listingStatus: { type: string, enum: [PENDING, ACTIVE] }
+ *         images: { type: array, items: { type: object, required: [url], properties: { url: { type: string }, altText: { type: string }, sortOrder: { type: integer }, isPrimary: { type: boolean } } } }
  *         variants: { type: array, items: { $ref: '#/components/schemas/InventoryVariant' } }
+ *     InventoryProductUpdate:
+ *       type: object
+ *       description: Partial product/listing update. Do not send variant stock; adjust on-hand stock through PUT /api/v1/inventory/vendor/stock/{id}.
+ *       properties:
+ *         name: { type: string }
+ *         description: { type: string }
+ *         shortDescription: { type: string }
+ *         categoryId: { type: string, format: uuid, nullable: true }
+ *         brandId: { type: string, format: uuid, nullable: true }
+ *         productType: { type: string, enum: [RETAIL, CONSUMABLE, BOTH, PROFESSIONAL, SERVICE_PRODUCT, OTHER] }
+ *         status: { type: string, enum: [DRAFT, ACTIVE, INACTIVE, ARCHIVED] }
+ *         gstRate: { type: number, minimum: 0, maximum: 100 }
+ *         hsnCode: { type: string }
+ *         vendorPrice: { type: number, minimum: 0 }
+ *         listingSellingPrice: { type: number, minimum: 0 }
+ *         sellingPrice: { type: number, minimum: 0, description: Legacy alias for listingSellingPrice }
+ *         discount: { type: number, minimum: 0, maximum: 100 }
+ *         supplier: { type: string, nullable: true }
+ *         expiryDate: { type: string, format: date, nullable: true }
+ *         listingStatus: { type: string, enum: [PENDING, ACTIVE, INACTIVE, ARCHIVED] }
+ *         images: { type: array, items: { type: object, required: [url], properties: { url: { type: string }, altText: { type: string }, sortOrder: { type: integer }, isPrimary: { type: boolean } } } }
+ *         variants:
+ *           type: array
+ *           items:
+ *             type: object
+ *             properties:
+ *               id: { type: string, format: uuid }
+ *               name: { type: string }
+ *               sku: { type: string }
+ *               barcode: { type: string }
+ *               costPrice: { type: number, minimum: 0 }
+ *               mrp: { type: number, minimum: 0 }
+ *               sellingPrice: { type: number, minimum: 0 }
+ *               packageSize: { type: number, exclusiveMinimum: 0 }
+ *               defaultConsumptionQuantity: { type: number, exclusiveMinimum: 0 }
+ *               defaultConsumptionUnit: { type: string }
  *     InventoryStockUpdate:
  *       type: object
  *       properties:
@@ -151,8 +199,11 @@ router.post('/vendor/products/images', vendor, inventoryImageUpload.array('image
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
  *     requestBody:
  *       content:
- *         application/json: { schema: { $ref: '#/components/schemas/InventoryProductCreate' } }
- *     responses: { 200: { description: Listing updated }, 409: { description: Duplicate SKU } }
+ *         application/json: { schema: { $ref: '#/components/schemas/InventoryProductUpdate' } }
+ *     responses:
+ *       200: { description: Product/listing updated }
+ *       400: { description: Invalid update or stock must be changed through the stock API }
+ *       409: { description: Duplicate SKU }
  *   delete:
  *     tags: [Inventory - Vendor]
  *     summary: Archive an owned product

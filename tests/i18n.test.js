@@ -171,3 +171,45 @@ test("API error and validation payloads use localized messages and stable messag
   assert.equal(response.body.errors[0].messageKey, "validation.invalid_email");
   assert.equal(response.body.errors[0].message, "Email address sahi nahi hai.");
 });
+
+test("unexpected invoice payment failures expose a stable code", () => {
+  const request = {
+    language: "en",
+    t: createTranslator("en"),
+    originalUrl: "/api/v1/billing/invoices/invoice-id/payments",
+    path: "/api/v1/billing/invoices/invoice-id/payments",
+    method: "POST",
+    params: { id: "invoice-id" },
+    query: {},
+    body: { method: "CASH" },
+    user: { userId: "vendor-id", roles: ["VENDOR"], salonId: "salon-id" },
+  };
+  const response = {
+    statusCode: undefined,
+    body: undefined,
+    getHeader() { return "payment-request"; },
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+
+  errorHandler(new Error("payment database failure"), request, response, () => {});
+
+  assert.equal(response.statusCode, 500);
+  assert.equal(response.body.code, "PAYMENT_PROCESSING_FAILED");
+
+  errorHandler({
+    status: 422,
+    code: "PAYMENT_EXCEEDS_BALANCE",
+    message: "Payment amount exceeds the remaining balance.",
+  }, request, response, () => {});
+  assert.equal(response.statusCode, 422);
+  assert.equal(response.body.message, "Payment amount exceeds the remaining balance.");
+
+  errorHandler({
+    status: 500,
+    code: "PAYMENT_PROCESSING_FAILED",
+    message: "internal database details",
+  }, request, response, () => {});
+  assert.equal(response.statusCode, 500);
+  assert.notEqual(response.body.message, "internal database details");
+});

@@ -38,6 +38,11 @@ function refundDto(refund: RefundRecord) {
     branchName: booking.branch?.name ?? null,
     paymentAmount: payment.amount,
     refundAmount: refund.amount,
+    taxableAmount: refund.taxableAmount,
+    cgstAdjustment: refund.cgstAdjustment,
+    sgstAdjustment: refund.sgstAdjustment,
+    igstAdjustment: refund.igstAdjustment,
+    totalTaxAdjustment: refund.totalTaxAdjustment,
     currency: refund.currency,
     reason: refund.reason,
     status: refund.status,
@@ -303,6 +308,9 @@ export async function getCustomerWalletTransaction(customerId: string, transacti
 
 export async function createRazorpayRefund(input: {
   paymentReference: string; amount?: number; reason: string; idempotencyKey: string; actorId: string;
+  invoiceId?: string;
+  invoiceTotal?: number;
+  taxBreakdown?: Pick<Prisma.PaymentRefundCreateInput, "taxableAmount" | "cgstAdjustment" | "sgstAdjustment" | "igstAdjustment" | "totalTaxAdjustment">;
 }) {
   const paymentToken = input.paymentReference.match(/^PAY-\d{4}-([A-Z0-9]{8})$/i)?.[1];
   const payment = await prisma.payment.findFirst({
@@ -344,6 +352,20 @@ export async function createRazorpayRefund(input: {
 
   const { client } = await createClient("PLATFORM");
   const refund = await prisma.$transaction(async (tx) => {
+    if (input.invoiceId && input.invoiceTotal !== undefined) {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "BillingInvoice" WHERE "id" = ${input.invoiceId} FOR UPDATE`);
+      const invoicePayments = await tx.payment.findMany({
+        where: { OR: [{ invoiceId: input.invoiceId }, ...(payment.bookingId ? [{ bookingId: payment.bookingId }] : [])] },
+        select: { id: true },
+      });
+      const invoiceRefunds = await tx.paymentRefund.aggregate({
+        where: { paymentId: { in: invoicePayments.map(({ id }) => id) }, status: { not: RefundStatus.FAILED } },
+        _sum: { amount: true },
+      });
+      if (Number(invoiceRefunds._sum.amount ?? 0) + amount > input.invoiceTotal + 0.000001) {
+        throw { status: 409, code: "REFUND_EXCEEDS_INVOICE", message: "Total refunds cannot exceed the original invoice amount." };
+      }
+    }
     const currentPayment = await tx.payment.findUnique({
       where: { id: payment.id },
       include: { refunds: { where: { status: { not: RefundStatus.FAILED } }, select: { amount: true } } },
@@ -360,6 +382,7 @@ export async function createRazorpayRefund(input: {
       data: {
         paymentId: payment.id,
         amount: new Prisma.Decimal(amount.toFixed(2)),
+        ...input.taxBreakdown,
         reason: input.reason,
         idempotencyKey: input.idempotencyKey,
         createdById: input.actorId,

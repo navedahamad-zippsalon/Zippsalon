@@ -1,11 +1,34 @@
 import { prisma } from "../../infrastructure/database/prisma";
 import { BookingSource } from "@prisma/client";
+import { hasSalonPermission } from "../../common/utils/permission.util";
+import { getEffectivePermissions } from "../rbac/rbac.service";
+import { updateGSTConfigSchema } from "../../validators/gst";
+import { calculateInvoiceTotals } from "../billing/billing-calculation";
+
+type GSTActor = { userId: string; roles: string[] };
+type GSTConfigInput = ReturnType<typeof updateGSTConfigSchema.parse>;
+
+const isAdmin = (roles: string[]) => roles.includes("ADMIN") || roles.includes("SUPER_ADMIN");
+
+async function assertGSTConfigAccess(salonId: string, actor: GSTActor, canEdit = false) {
+  if (isAdmin(actor.roles)) return;
+  if (!await hasSalonPermission(salonId, actor.userId, actor.roles)) {
+    throw { status: 403, code: "SALON_ACCESS_DENIED", message: "You do not have access to this salon's GST configuration." };
+  }
+  if (canEdit) {
+    const permissions = await getEffectivePermissions(actor.userId, salonId);
+    if (!permissions.includes("billing.invoice.edit")) {
+      throw { status: 403, code: "PERMISSION_DENIED", message: "You do not have permission to change this salon's GST configuration." };
+    }
+  }
+}
 
 const gstService = {
   /**
    * Get or create GST configuration for a salon
    */
-  async getOrCreateGSTConfig(salonId: string) {
+  async getOrCreateGSTConfig(salonId: string, actor?: GSTActor) {
+    if (actor) await assertGSTConfigAccess(salonId, actor);
     let config = await prisma.gSTConfiguration.findUnique({
       where: { salonId },
     });
@@ -28,7 +51,8 @@ const gstService = {
   /**
    * Get GST configuration for a salon
    */
-  async getGSTConfig(salonId: string) {
+  async getGSTConfig(salonId: string, actor?: GSTActor) {
+    if (actor) await assertGSTConfigAccess(salonId, actor);
     return prisma.gSTConfiguration.findUnique({
       where: { salonId },
     });
@@ -37,32 +61,26 @@ const gstService = {
   /**
    * Update GST configuration
    */
-  async updateGSTConfig(salonId: string, payload: any) {
-    const { gstin, cgstRate, sgstRate, igstRate, isActive } = payload;
-
-    if (cgstRate && cgstRate < 0 || cgstRate > 100) {
-      throw { status: 400, message: "CGST rate must be between 0 and 100" };
-    }
-
-    if (sgstRate && sgstRate < 0 || sgstRate > 100) {
-      throw { status: 400, message: "SGST rate must be between 0 and 100" };
-    }
-
-    if (igstRate && igstRate < 0 || igstRate > 100) {
-      throw { status: 400, message: "IGST rate must be between 0 and 100" };
-    }
+  async updateGSTConfig(salonId: string, payload: GSTConfigInput, actor?: GSTActor) {
+    if (actor) await assertGSTConfigAccess(salonId, actor, true);
+    const { gstin, placeOfSupplyStateCode, pricingMode, cgstRate, sgstRate, igstRate, isActive } = payload;
 
     const config = await prisma.gSTConfiguration.upsert({
       where: { salonId },
       create: {
         salonId,
-        cgstRate: cgstRate || 9.0,
-        sgstRate: sgstRate || 9.0,
-        igstRate: igstRate || 18.0,
+        gstin,
+        placeOfSupplyStateCode,
+        pricingMode,
+        cgstRate: cgstRate ?? 9.0,
+        sgstRate: sgstRate ?? 9.0,
+        igstRate: igstRate ?? 18.0,
         isActive: isActive !== undefined ? isActive : true,
       },
       update: {
         ...(gstin !== undefined && { gstin }),
+        ...(placeOfSupplyStateCode !== undefined && { placeOfSupplyStateCode }),
+        ...(pricingMode !== undefined && { pricingMode }),
         ...(cgstRate !== undefined && { cgstRate }),
         ...(sgstRate !== undefined && { sgstRate }),
         ...(igstRate !== undefined && { igstRate }),
@@ -105,27 +123,38 @@ const gstService = {
     sgstRate: number,
     igstRate: number,
     taxType: "CGST_SGST" | "IGST" = "CGST_SGST",
-    isActive = true
+    isActive = true,
+    pricingMode: "INCLUSIVE" | "EXCLUSIVE" = "EXCLUSIVE",
+    gstin?: string | null,
+    placeOfSupplyStateCode?: string | null,
   ) {
-    const discountAmount = (totalAmount * discount) / 100;
-    const taxableAmount = totalAmount - discountAmount;
-
-    const gstCalculation = isActive ? gstService.calculateGST(
-      taxableAmount,
-      cgstRate,
-      sgstRate,
-      igstRate,
-      taxType
-    ) : { cgstAmount: 0, sgstAmount: 0, igstAmount: 0, totalTax: 0 };
+    const subtotalCents = Math.round(totalAmount * 100);
+    const discountCents = Math.round(subtotalCents * discount / 100);
+    const registrationStateCode = gstin?.match(/^\d{2}/)?.[0];
+    const supplyStateCode = placeOfSupplyStateCode ?? registrationStateCode;
+    const effectiveTaxType: "CGST_SGST" | "IGST" =
+      isActive && registrationStateCode && supplyStateCode
+        ? registrationStateCode === supplyStateCode ? "CGST_SGST" : "IGST"
+        : taxType;
+    const totals = calculateInvoiceTotals({
+      subtotalCents,
+      discountCents,
+      couponDiscountCents: 0,
+      cgstRate: isActive ? cgstRate : 0,
+      sgstRate: isActive ? sgstRate : 0,
+      igstRate: isActive ? igstRate : 0,
+      taxType: effectiveTaxType,
+      pricingMode: isActive ? pricingMode : "EXCLUSIVE",
+    });
 
     return {
-      taxableAmount,
-      discountAmount,
-      cgstAmount: gstCalculation.cgstAmount,
-      sgstAmount: gstCalculation.sgstAmount,
-      igstAmount: gstCalculation.igstAmount,
-      totalTaxAmount: gstCalculation.totalTax,
-      finalAmount: taxableAmount + gstCalculation.totalTax,
+      taxableAmount: Number(totals.taxableAmount),
+      discountAmount: Number((discountCents / 100).toFixed(2)),
+      cgstAmount: Number(totals.cgst),
+      sgstAmount: Number(totals.sgst),
+      igstAmount: Number(totals.igst),
+      totalTaxAmount: Number(totals.totalGst),
+      finalAmount: Number(totals.grandTotal),
     };
   },
 

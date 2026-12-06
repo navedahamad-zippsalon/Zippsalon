@@ -1,5 +1,15 @@
 import { Router, Request, Response, NextFunction } from "express";
-import { createSalon, createBranch, getMySalons, getSalonById, getSalonBranches, searchBranches } from "./salon.controller";
+import {
+    createSalon,
+    createBranch,
+    getMySalons,
+    getSalonById,
+    getSalonBranches,
+    searchBranches,
+    getBranchHours,
+    initializeBranchHours,
+    saveBranchHours,
+} from "./salon.controller";
 import { authenticate, authorizeRoles, AuthRequest } from "../../common/middleware/auth.middleware";
 import { requireBranchModule, requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
@@ -9,6 +19,7 @@ import { uuidParam } from "../../validators/common";
 import { getAllSalons } from "../admin/admin.controller";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 import { prisma } from "../../infrastructure/database/prisma";
+import { branchWorkingHoursUpdateSchema } from "../../validators/branch-working-hours";
 
 const router = Router();
 
@@ -28,6 +39,30 @@ const requireSalonDirectoryAccess = async (req: Request, res: Response, next: Ne
 
 export const branchDirectoryRouter = Router();
 branchDirectoryRouter.get("/", authenticate, requireBranchModule, requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"), validate({ query: branchSearchQuerySchema }), searchBranches);
+branchDirectoryRouter.get(
+    "/:branchId/working-hours",
+    authenticate,
+    requireBranchModule,
+    requirePermissionOrRoles("branch.view", "ADMIN", "SUPER_ADMIN"),
+    validate({ params: uuidParam("branchId") }),
+    getBranchHours,
+);
+branchDirectoryRouter.post(
+    "/:branchId/working-hours/initialize",
+    authenticate,
+    requireBranchModule,
+    requirePermissionOrRoles("branch.edit", "ADMIN", "SUPER_ADMIN"),
+    validate({ params: uuidParam("branchId") }),
+    initializeBranchHours,
+);
+branchDirectoryRouter.put(
+    "/:branchId/working-hours",
+    authenticate,
+    requireBranchModule,
+    requirePermissionOrRoles("branch.edit", "ADMIN", "SUPER_ADMIN"),
+    validate({ params: uuidParam("branchId"), body: branchWorkingHoursUpdateSchema }),
+    saveBranchHours,
+);
 
 /**
  * @swagger

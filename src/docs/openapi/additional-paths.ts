@@ -1,3 +1,5 @@
+import { reportDefinitions } from "../../modules/reports/reports.access";
+
 type Method = "get" | "post" | "put" | "patch" | "delete";
 
 type PathDefinition = [path: string, method: Method, summary: string, tag: string, body?: boolean];
@@ -158,6 +160,53 @@ additionalOpenapiPaths["/api/v1/languages"] = {
     responses: { "200": { description: "English, Hindi, and Hinglish language options" } },
   },
 };
+additionalOpenapiPaths["/api/v1/customer/salons/top-rated"] = {
+  get: {
+    summary: "List top-rated salons with active paid subscriptions",
+    description: "Returns active root salons with published reviews and active paid owner subscriptions. Search matches salon name, city, or street address; optional coordinates include salon distance.",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
+      { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 10 } },
+      { name: "search", in: "query", schema: { type: "string", maxLength: 120 }, description: "Matches salon name, city, or address line 1; blank values are ignored." },
+      { name: "categoryId", in: "query", schema: { type: "string", format: "uuid" } },
+      { name: "category", in: "query", schema: { type: "string", maxLength: 120 } },
+      { name: "latitude", in: "query", schema: { type: "number", minimum: -90, maximum: 90 } },
+      { name: "longitude", in: "query", schema: { type: "number", minimum: -180, maximum: 180 } },
+    ],
+    responses: {
+      "200": { description: "Paginated top-rated salons with optional distance." },
+      "400": { description: "Invalid search, coordinates, pagination, or service category filter." },
+      "401": { description: "Authentication required." },
+      "500": { description: "Unable to load top-rated salons." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customer/availability"] = {
+  get: {
+    summary: "Get available appointment slots for a salon or branch",
+    description: "Uses the selected local appointment date, applicable weekly operating hours, service duration, staff schedules, and existing bookings.",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { in: "query", name: "salonId", required: true, schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "appointmentDate", schema: { type: "string", format: "date" } },
+      { in: "query", name: "date", schema: { type: "string", format: "date", description: "Backward-compatible alias for appointmentDate" } },
+      { in: "query", name: "serviceIds", required: true, schema: { type: "string", example: "uuid1,uuid2" } },
+      { in: "query", name: "staffId", schema: { type: "string" } },
+    ],
+    responses: {
+      "200": { description: "Available and unavailable appointment slots with applicable operating hours." },
+      "400": { description: "Invalid salon, date, service, branch, or staff parameters." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Availability permission denied." },
+      "409": { description: "Operating hours are missing for the selected date." },
+    },
+  },
+};
 
 additionalOpenapiPaths["/api/v1/direct-booking-links/{salonId}"] = {
   get: {
@@ -195,7 +244,7 @@ additionalOpenapiPaths["/api/v1/public/booking/{slug}/staff"] = {
   get: { summary: "List public available staff", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", schema: { type: "string" } }], responses: { "200": { description: "Staff list including Any Available Staff" } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/{slug}/availability"] = {
-  get: { summary: "Get available direct-booking slots", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", required: true, schema: { type: "string" } }, { in: "query", name: "staffId", schema: { type: "string" } }, { in: "query", name: "date", required: true, schema: { type: "string", format: "date" } }], responses: { "200": { description: "Available and unavailable time slots" } } },
+  get: { summary: "Get available direct-booking slots", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", required: true, schema: { type: "string" } }, { in: "query", name: "staffId", schema: { type: "string" } }, { in: "query", name: "date", schema: { type: "string", format: "date" } }, { in: "query", name: "appointmentDate", schema: { type: "string", format: "date" } }], responses: { "200": { description: "Available and unavailable time slots, opening hours, duration, and configurable interval" } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/check-customer"] = {
   post: { summary: "Check whether a mobile number exists for a salon", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["mobile", "salonId"], properties: { mobile: { type: "string" }, salonId: { type: "string", format: "uuid" } } } } } }, responses: { "200": { description: "Boolean existence result without exposing customer details" } } },
@@ -258,6 +307,170 @@ additionalOpenapiPaths["/api/v1/reports/filters"] = {
     responses: { "200": { description: "Report filter options" }, "400": { description: "Validation error" }, "401": { description: "Unauthorized" }, "403": { description: "Forbidden" } },
   },
 };
+additionalOpenapiPaths["/api/v1/reports/available"] = {
+  get: {
+    summary: "Discover available reports from authorized salon data",
+    description: "Returns report types supported by the controlled report registry and visible to the authenticated user. Counts are scoped to authorized locations; empty reports remain available with dataAvailable=false. Export formats are omitted when reports.export is not granted.",
+    tags: ["Reports"],
+    security: [{ bearerAuth: [] }],
+    parameters: reportParameters,
+    responses: {
+      "200": { description: "Available reports with record counts, data availability, source, and permitted export formats." },
+      "400": { description: "Invalid location or date filters." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Reports permission, module entitlement, or location access denied." },
+    },
+  },
+};
+
+const reportApiParameters = [
+  ...reportParameters,
+  ...["staffId", "customerId", "serviceId", "productId", "categoryId", "bookingId", "invoiceId", "search", "status", "bookingStatus", "attendanceStatus", "paymentStatus", "transactionStatus", "paymentMethod", "bookingSource", "designation", "timezone"].map((name) => ({
+    name,
+    in: "query",
+    required: false,
+    schema: { type: "string" },
+  })),
+  { name: "period", in: "query", required: false, schema: { type: "string", enum: ["today", "yesterday", "last7days", "last30days", "thisWeek", "lastWeek", "thisMonth", "lastMonth", "custom"] } },
+  { name: "page", in: "query", required: false, schema: { type: "integer", minimum: 1, default: 1 } },
+  { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+];
+
+additionalOpenapiPaths["/api/v1/reports/whatsapp/status"] = {
+  get: {
+    summary: "Check report-sharing availability",
+    description: "Reports WhatsApp Web sharing is available for authorized users. Meta document delivery is available only when an authorized salon has a connected Meta WhatsApp Business phone number.",
+    tags: ["Reports"],
+    security: [{ bearerAuth: [] }],
+    parameters: reportParameters,
+    responses: {
+      "200": { description: "Web and Meta report-sharing configuration status." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Reports access or location access denied." },
+    },
+  },
+};
+
+for (const report of reportDefinitions) {
+  const path = `/api/v1/reports${report.path}`;
+  additionalOpenapiPaths[path] = {
+    get: {
+      summary: `Get ${report.label.toLowerCase()} report`,
+      description: `Requires the Reports module, ${report.reportPermission}, and ${report.modulePermission}. Results are salon/branch scoped and paginated where the report contains detailed records.`,
+      tags: ["Reports"],
+      security: [{ bearerAuth: [] }],
+      parameters: reportApiParameters,
+      responses: {
+        "200": { description: "Report data with actual database records and pagination metadata where applicable." },
+        "400": { description: "Invalid filters or date range." },
+        "401": { description: "Authentication required." },
+        "403": { description: "Report permission, module entitlement, or location access denied." },
+      },
+    },
+  };
+  additionalOpenapiPaths[`${path}/export`] = {
+    get: {
+      summary: `Export ${report.label.toLowerCase()} report`,
+      description: `Requires the same report permissions plus reports.export. Applies report filters and generates a downloadable file without exposing internal record IDs.`,
+      tags: ["Reports"],
+      security: [{ bearerAuth: [] }],
+      parameters: [
+        ...reportApiParameters,
+        { name: "format", in: "query", required: false, schema: { type: "string", enum: ["csv", "xlsx", "pdf", "html"], default: "csv" } },
+      ],
+      responses: {
+        "200": {
+          description: "Downloadable CSV, XLSX, PDF, or print-friendly HTML report.",
+          content: {
+            "text/csv": { schema: { type: "string", format: "binary" } },
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": { schema: { type: "string", format: "binary" } },
+            "application/pdf": { schema: { type: "string", format: "binary" } },
+            "text/html": { schema: { type: "string", format: "binary" } },
+          },
+        },
+        "400": { description: "Invalid filters or export format." },
+        "401": { description: "Authentication required." },
+        "403": { description: "Export permission, module entitlement, or location access denied." },
+      },
+    },
+  };
+  additionalOpenapiPaths[`${path}/whatsapp/share`] = {
+    get: {
+      summary: `Prepare ${report.label.toLowerCase()} for WhatsApp Web`,
+      description: "Returns a prefilled WhatsApp Web message and the authenticated export path. WhatsApp Web cannot attach a locally downloaded file automatically; download the report and attach it in the chat.",
+      tags: ["Reports"],
+      security: [{ bearerAuth: [] }],
+      parameters: [
+        ...reportApiParameters,
+        { name: "recipient", in: "query", required: false, schema: { type: "string", example: "+919876543210" } },
+        { name: "format", in: "query", required: false, schema: { type: "string", enum: ["csv", "xlsx", "pdf", "html"], default: "pdf" } },
+      ],
+      responses: {
+        "200": { description: "Prefilled WhatsApp Web URL, report summary, and authenticated download path." },
+        "400": { description: "Invalid recipient or report filters." },
+        "403": { description: "Report view, export, module, or location access denied." },
+      },
+    },
+  };
+  additionalOpenapiPaths[`${path}/whatsapp`] = {
+    post: {
+      summary: `Send ${report.label.toLowerCase()} through Meta WhatsApp`,
+      description: "Uploads a complete PDF or XLSX report to the configured Meta WhatsApp Cloud API and submits it as a document. Direct attachments are limited to 500 records and 15 MiB; larger reports remain available through the normal streaming export and WhatsApp Web workflow.",
+      tags: ["Reports"],
+      security: [{ bearerAuth: [] }],
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["recipient"],
+              properties: {
+                recipient: { type: "string", example: "+919876543210" },
+                format: { type: "string", enum: ["pdf", "xlsx"], default: "pdf" },
+                filters: { type: "object", description: "The same report filters accepted by the report preview endpoint." },
+                includeSummary: { type: "boolean", default: true },
+                templateId: { type: "string", format: "uuid", description: "Optional approved document-header template required outside Meta's 24-hour customer-care window." },
+                templateVariables: {
+                  oneOf: [
+                    { type: "array", items: { type: "string" } },
+                    { type: "object", additionalProperties: { type: "string" } },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": { description: "The report document was submitted to Meta; this is not a delivery confirmation." },
+        "400": { description: "Invalid recipient or WhatsApp is not configured." },
+        "403": { description: "Report, export, WhatsApp, module, or location access denied." },
+        "413": { description: "The report exceeds the WhatsApp attachment limit; use the streaming export and manual attachment workflow." },
+        "502": { description: "Meta rejected the upload or message submission." },
+      },
+    },
+  };
+  const summaryPath = `${path}/summary`;
+  const summaryConflict = reportDefinitions.some((candidate) => `/api/v1/reports${candidate.path}` === summaryPath);
+  if (!summaryConflict) {
+    additionalOpenapiPaths[summaryPath] = {
+      get: {
+        summary: `Get ${report.label.toLowerCase()} report summary`,
+        description: `Requires the same report permissions and location scope as ${path}. Returns aggregate summary fields and pagination totals without a detailed record page.`,
+        tags: ["Reports"],
+        security: [{ bearerAuth: [] }],
+        parameters: reportApiParameters,
+        responses: {
+          "200": { description: "Report aggregate summary and total record count." },
+          "400": { description: "Invalid filters or date range." },
+          "401": { description: "Authentication required." },
+          "403": { description: "Report permission, module entitlement, or location access denied." },
+        },
+      },
+    };
+  }
+}
 
 const financePaginationParameters = [
   { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
@@ -772,9 +985,8 @@ additionalOpenapiPaths["/api/v1/customer/salons/nearby"] = {
       { name: "latitude", in: "query", required: true, schema: { type: "number", minimum: -90, maximum: 90 }, example: 28.6139 },
       { name: "longitude", in: "query", required: true, schema: { type: "number", minimum: -180, maximum: 180 }, example: 77.209 },
       { name: "radius", in: "query", schema: { type: "number", minimum: 0, exclusiveMinimum: true, maximum: 100, default: 5 }, description: "Initial cumulative search radius in kilometres; later cursor pages expand automatically." },
-      { name: "page", in: "query", schema: { type: "integer", minimum: 1, maximum: 10000, default: 1 }, description: "Legacy offset pagination. Prefer cursor for infinite scrolling." },
       { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 50, default: 20 } },
-      { name: "cursor", in: "query", schema: { type: "string" }, description: "Opaque continuation token returned by the previous response." },
+      { name: "cursor", in: "query", schema: { type: "string", minLength: 1, maxLength: 4096 }, description: "Opaque continuation token returned by the previous response. Use this instead of page-based pagination." },
       { name: "search", in: "query", schema: { type: "string", maxLength: 120 }, description: "Match salon name, city, or street address." },
       { name: "city", in: "query", schema: { type: "string", maxLength: 120 }, description: "Filter to a city name." },
       { name: "categoryId", in: "query", schema: { type: "string", format: "uuid" }, description: "Filter to salons offering active services in this service category." },
@@ -797,7 +1009,7 @@ additionalOpenapiPaths["/api/v1/customer/salons/nearby"] = {
                 customerLocation: { latitude: 28.6139, longitude: 77.209 },
                 searchRadius: 5,
                 nextRadius: 10,
-                total: 1,
+                total: 40,
                 hasMore: true,
                 nextCursor: "opaque-cursor",
                 salons: [{

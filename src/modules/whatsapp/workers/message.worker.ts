@@ -45,6 +45,8 @@ export const processMessage = async (messageId: string, attempts = 0) => {
     const provider = await providerFor(message.connectionId);
     const result = message.messageType === "TEMPLATE" && message.template
       ? await provider.sendTemplateMessage(message.phoneNumber, message.template.name, message.template.language, message.templatePayload)
+      : message.messageType === "DOCUMENT" && message.templatePayload
+        ? await provider.sendMediaMessage(message.phoneNumber, "DOCUMENT", message.templatePayload, message.messageBody ?? undefined)
       : await provider.sendTextMessage(message.phoneNumber, message.messageBody ?? "");
     if (!result.providerMessageId) throw new Error("WHATSAPP_PROVIDER_MESSAGE_ID_MISSING");
     providerMessageId = result.providerMessageId;

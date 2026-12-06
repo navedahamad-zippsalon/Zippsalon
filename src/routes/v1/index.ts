@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { NextFunction, Request, Response, Router } from "express";
 import { prisma } from "../../infrastructure/database/prisma";
 import authRoutes from "../../modules/auth/auth.routes";
 import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
@@ -29,7 +29,11 @@ import { subscriptionRoutes, subscriptionAdminRoutes, subscriptionPlanEntitlemen
 import paymentGatewayRoutes, { vendorRazorpayRouter } from "../../modules/payment-gateway/razorpay.routes";
 import customerAuthRoutes from "../../modules/customer-auth/customer-auth.routes";
 import customerApiRoutes from "../../modules/customer/customer-api.routes";
-import { requireCompletedCustomerProfile } from "../../modules/customer/customer-profile.middleware";
+import {
+    requireCompletedCustomerProfile,
+    requireCompletedProfileExceptOnboarding,
+} from "../../modules/customer/customer-profile.middleware";
+import { availability as customerAvailability } from "../../modules/customer/customer-api.controller";
 import { audienceAdvertisements } from "../../modules/customer/customer-api.controller";
 import deliveryConfigRoutes from "../../modules/delivery/delivery-config.routes";
 import communicationConfigRoutes from "../../modules/config/communication-config.routes";
@@ -41,14 +45,56 @@ import expensesRoutes from "../../modules/expenses/expenses.routes";
 import { getLanguageCoverage, getMyLanguage, listLanguages, updateMyLanguage } from "../../modules/i18n/i18n.controller";
 import { languagePreferenceSchema } from "../../modules/i18n/i18n.validation";
 import { validate } from "../../common/middleware/validate.middleware";
+import { requireAnyPermissionOrRoles } from "../../common/middleware/permission.middleware";
+import { customerAvailabilityAliasQuerySchema } from "../../validators/customer-discovery";
+import { isPureCustomerUser } from "../../common/utils/role.util";
 import { directBookingOwnerRouter, directBookingPublicRouter } from "../../modules/direct-booking/direct-booking.routes";
 import { staffInvitationRouter, staffOnboardingPublicRouter } from "../../modules/staff/staff-onboarding.routes";
 
 const router = Router();
+const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunction) => {
+    const roles = ((req as any).user?.roles ?? []) as string[];
+    if (isPureCustomerUser(roles)) {
+        return requireCompletedProfileExceptOnboarding(req, res, next);
+    }
+    return requireAnyPermissionOrRoles(
+        ["bookings.view", "bookings.create"],
+        "ADMIN",
+        "SUPER_ADMIN",
+        "VENDOR",
+    )(req, res, next);
+};
 
 router.use("/auth", authRoutes);
 router.use("/tracking", trackingRoutes);
 router.use("/customer/auth", customerAuthRoutes);
+/**
+ * @swagger
+ * /api/v1/customer/availability:
+ *   get:
+ *     summary: Get available appointment slots for a salon
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: salonId, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: serviceIds, required: true, schema: { type: string, example: "uuid1,uuid2" } }
+ *       - { in: query, name: staffId, schema: { type: string, example: ANY_AVAILABLE } }
+ *       - { in: query, name: appointmentDate, schema: { type: string, format: date } }
+ *       - { in: query, name: date, schema: { type: string, format: date, description: Alias for appointmentDate } }
+ *     responses:
+ *       200: { description: Dynamic appointment slots and applicable operating hours }
+ *       400: { description: Invalid availability parameters }
+ *       401: { description: Authentication required }
+ *       403: { description: Booking availability permission required }
+ */
+router.get(
+    "/customer/availability",
+    authenticate,
+    customerAvailabilityAccess,
+    validate({ query: customerAvailabilityAliasQuerySchema }),
+    customerAvailability,
+);
 router.use("/customer", customerApiRoutes);
 router.use("/users", userRoutes);
 router.use("/leads", leadRoutes);

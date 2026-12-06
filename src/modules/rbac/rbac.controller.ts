@@ -6,6 +6,8 @@ import { ensureDefaultVendorSubscription, getSubscriptionPermissionActions, subs
 import type { SubscriptionAccessUserType } from "@prisma/client";
 import { addMenuTranslations } from "../i18n/i18n.translations";
 import { isVendorUser } from "../../common/utils/role.util";
+import { reportDefinitions, visibleReportMenuItems } from "../reports/reports.access";
+import { isModuleEnabledForActor } from "../subscription/module-access.middleware";
 
 export const getSidebarMenus = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -40,7 +42,31 @@ export const getSidebarMenus = async (req: Request, res: Response, next: NextFun
         const subscriptionPermissions = ownerId && userType ? await getSubscriptionPermissionActions(ownerId, userType) : undefined;
         const planMenuIds = ownerId && userType ? await subscriptionMenuIds(ownerId, userType) : undefined;
         const menus = await rbacService.getMenus(user.roles || [], permissions, fetchAll, sidebarOnly, subscriptionPermissions, planMenuIds);
-        const localizedMenus = menus.map((menu) => addMenuTranslations(menu, req.language ?? "en"));
+        const reportChildren = visibleReportMenuItems(user.roles ?? [], permissions);
+        const definitionsByMenuId = new Map(reportDefinitions.map((definition) => [
+            `reports-${definition.type}`,
+            definition,
+        ]));
+        const moduleKeys = [...new Set(reportChildren.flatMap((child) => {
+            const definition = definitionsByMenuId.get(child.id);
+            return definition ? [definition.moduleKey] : [];
+        }))];
+        const moduleAvailability = new Map(await Promise.all(moduleKeys.map(async (moduleKey) => [
+            moduleKey,
+            await isModuleEnabledForActor(moduleKey, user, salonId ?? user.salonId),
+        ] as const)));
+        const entitledReportChildren = reportChildren.filter((child) => {
+            const definition = definitionsByMenuId.get(child.id);
+            return definition && moduleAvailability.get(definition.moduleKey);
+        });
+        const visibleMenus = menus.map((menu) => menu.path === "/reports-analytics"
+            ? { ...menu, children: entitledReportChildren }
+            : menu);
+        const localizedMenus = visibleMenus.map((menu) => {
+            if (menu.path !== "/reports-analytics") return addMenuTranslations(menu, req.language ?? "en");
+            const children = menu.children;
+            return { ...addMenuTranslations({ ...menu, children: undefined }, req.language ?? "en"), children };
+        });
 
         res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
         res.setHeader("Vary", "Authorization, X-Language, Accept-Language, Cookie");

@@ -27,6 +27,7 @@ test("top-rated salon results include only ranked active-paid-plan rows and comp
     assert.equal(result.salons[0].reviewCount, 125);
     assert.equal(result.salons[0].subscriptionType, "Premium");
     assert.equal(typeof result.salons[0].distance, "number");
+    assert.ok(result.salons[0].distance > 0 && result.salons[0].distance < 5);
     assert.equal(result.salons[1].distance, null);
     assert.deepEqual(result.pagination, {
       page: 2,
@@ -40,6 +41,30 @@ test("top-rated salon results include only ranked active-paid-plan rows and comp
     assert.match(rankingQuery, /subscription\."amount" > 0/);
     assert.match(rankingQuery, /review\."status" = 'PUBLISHED'/);
     assert.match(rankingQuery, /ORDER BY rating DESC, review_count DESC/);
+  } finally {
+    prisma.$queryRaw = originalQueryRaw;
+    prisma.salon.findMany = originalSalonFindMany;
+  }
+});
+
+test("top-rated salon search uses the joined address alias and parameterized name, city, and street filters", async () => {
+  const originalQueryRaw = prisma.$queryRaw;
+  const originalSalonFindMany = prisma.salon.findMany;
+  const queries = [];
+  prisma.$queryRaw = async (query) => {
+    queries.push(query);
+    return query.sql.includes("COUNT(*)::integer AS total") ? [{ total: 0 }] : [];
+  };
+  prisma.salon.findMany = async () => [];
+  try {
+    await listTopRatedSalons({ page: 1, limit: 10, search: "Delhi" });
+    const rankingQuery = queries.find((query) => !query.sql.includes("COUNT(*)::integer AS total"));
+    assert.match(rankingQuery.sql, /s\."name" ILIKE/);
+    assert.match(rankingQuery.sql, /address\."city" ILIKE/);
+    assert.match(rankingQuery.sql, /address\."line1" ILIKE/);
+    assert.doesNotMatch(rankingQuery.sql, /(?:^|\s)a\."city"/);
+    assert.ok(rankingQuery.values.includes("%Delhi%"));
+    assert.match(rankingQuery.sql, /LEFT JOIN "Address" address ON address\."salonId" = s\."id"/);
   } finally {
     prisma.$queryRaw = originalQueryRaw;
     prisma.salon.findMany = originalSalonFindMany;

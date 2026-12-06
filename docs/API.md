@@ -284,7 +284,8 @@ These are returned by `GET /api/v1/rbac/permissions/me` for authenticated staff 
 
 1. **Get Available Services**: `GET /api/v1/services/salon/:salonId`
 2. **Get Salon Staff**: `GET /api/v1/staff?salonId=:salonId`
-3. **Create Booking**: `POST /api/v1/bookings/salon/:salonId`
+3. **Get Available Slots**: `GET /api/v1/customer/salons/:salonId/availability?appointmentDate=YYYY-MM-DD&serviceIds=<comma-separated-ids>&branchId=<optional>&staffId=<optional>`. `date` is still accepted as an alias. Slots use configured salon/branch hours and the `BOOKING_SLOT_INTERVAL_MINUTES` setting (default `30`); responses retain `slots` and also include `availableSlots`.
+4. **Create Booking**: `POST /api/v1/bookings/salon/:salonId`
 ```json
 {
   "customerData": {
@@ -311,8 +312,8 @@ These are returned by `GET /api/v1/rbac/permissions/me` for authenticated staff 
   "notes": "Prefers scissors only"
 }
 ```
-4. **Fetch Booking Details**: `GET /api/v1/bookings/:id`
-5. **Print GST Invoice**: `GET /api/v1/gst/print/:bookingId`
+5. **Fetch Booking Details**: `GET /api/v1/bookings/:id`
+6. **Print GST Invoice**: `GET /api/v1/gst/print/:bookingId`
 
 ## 7. Inventory Units, Service Products, and Consumption
 

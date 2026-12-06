@@ -2,11 +2,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const jwt = require("jsonwebtoken");
+const { randomUUID } = require("node:crypto");
 const { PrismaClient } = require("@prisma/client");
 const app = require("../dist/app").default;
 const { inventoryService } = require("../dist/modules/inventory/inventory.service");
 const { updateProductSchema } = require("../dist/modules/inventory/inventory.validation");
 const { getEffectivePermissions } = require("../dist/modules/rbac/rbac.service");
+const { hasFeature } = require("../dist/modules/subscription/subscription.service");
 
 const prisma = new PrismaClient();
 let server;
@@ -72,6 +74,96 @@ test("invalid pagination, sorting, stock status, and date ranges are rejected", 
   }
 });
 
+test("vendor product create converts opening stock and detail updates cannot overwrite stock", async (t) => {
+  const salon = await prisma.salon.findFirst({
+    where: { parentId: null },
+    select: { id: true, ownerId: true },
+  });
+  if (!salon) return t.skip("A vendor-owned salon is required for product create/update coverage");
+
+  const sku = `INV-${randomUUID()}`;
+  let productId;
+  try {
+    const created = await inventoryService.createVendorProduct(salon.ownerId, {
+      name: `Inventory API product ${randomUUID()}`,
+      salonId: salon.id,
+      productType: "BOTH",
+      status: "ACTIVE",
+      gstRate: 18,
+      vendorPrice: 80,
+      listingSellingPrice: 200,
+      listingStatus: "ACTIVE",
+      images: [{ url: `https://images.example.test/${randomUUID()}.jpg`, isPrimary: true }],
+      variants: [{
+        name: "1000 ml bottle",
+        sku,
+        costPrice: 80,
+        sellingPrice: 200,
+        unitCategory: "VOLUME",
+        baseUnit: "ML",
+        purchaseUnit: "BOTTLE",
+        stockUnit: "ML",
+        packageSize: 1000,
+        defaultConsumptionQuantity: 100,
+        defaultConsumptionUnit: "ML",
+        stock: 10,
+        reorderLevel: 1000,
+      }],
+    });
+    productId = created.productId;
+    const variant = created.product.variants[0];
+    assert.equal(created.product.images.length, 1);
+    const stock = await prisma.inventoryStock.findFirst({
+      where: { vendorProductId: created.id, variantId: variant.id },
+    });
+    assert.equal(Number(stock.quantity), 10_000);
+    const openingTransaction = await prisma.inventoryTransaction.findFirst({
+      where: { stockId: stock.id, type: "OPENING_STOCK" },
+    });
+    assert.equal(Number(openingTransaction.quantity), 10_000);
+
+    const updated = await inventoryService.updateVendorProduct(salon.ownerId, created.id, {
+      status: "INACTIVE",
+      gstRate: 5,
+      sellingPrice: 220,
+      variants: [{ id: variant.id, sellingPrice: 225 }],
+    });
+    assert.equal(updated.product.status, "INACTIVE");
+    assert.equal(updated.product.gstRate, 5);
+    assert.equal(updated.sellingPrice, 220);
+    assert.equal(updated.product.variants[0].sellingPrice, 225);
+    assert.equal(Number((await prisma.inventoryStock.findUnique({ where: { id: stock.id } })).quantity), 10_000);
+
+    await assert.rejects(
+      inventoryService.updateVendorProduct(salon.ownerId, created.id, {
+        variants: [{ id: variant.id, stock: 1 }],
+      }),
+      (error) => error.code === "STOCK_UPDATE_REQUIRES_INVENTORY_ENDPOINT" && error.status === 400,
+    );
+    assert.equal(Number((await prisma.inventoryStock.findUnique({ where: { id: stock.id } })).quantity), 10_000);
+
+    await assert.rejects(
+      inventoryService.createVendorProduct(salon.ownerId, {
+        name: `Duplicate SKU test ${randomUUID()}`,
+        salonId: salon.id,
+        variants: [{ sku, sellingPrice: 1 }],
+      }),
+      (error) => error.status === 409,
+    );
+    await assert.rejects(
+      inventoryService.createVendorProduct(salon.ownerId, {
+        name: `Invalid category test ${randomUUID()}`,
+        salonId: salon.id,
+        categoryId: randomUUID(),
+        variants: [{ sku: `INV-${randomUUID()}`, sellingPrice: 1 }],
+      }),
+      (error) => error.status === 400,
+    );
+  } finally {
+    if (productId) await prisma.product.delete({ where: { id: productId } });
+  }
+});
+
 test("category search, status, sorting, and pagination are applied together", async () => {
   const categories = await request("/api/v1/inventory/categories?status=ACTIVE&sortBy=name&sortOrder=asc&page=1&limit=1");
   assert.equal(categories.status, 200);
@@ -84,6 +176,21 @@ test("category search, status, sorting, and pagination are applied together", as
     const second = await request("/api/v1/inventory/categories?status=ACTIVE&sortBy=name&sortOrder=asc&page=2&limit=1");
     assert.notEqual(categories.body.data.items[0].id, second.body.data.items[0].id);
     assert.equal(second.body.data.pagination.hasPreviousPage, true);
+  }
+});
+
+test("consumption analytics returns grouped data without a raw SQL grouping error", async () => {
+  const startDate = new Date();
+  startDate.setUTCHours(0, 0, 0, 0);
+  const endDate = new Date(startDate);
+  endDate.setUTCHours(23, 59, 59, 999);
+  const path = `/api/v1/inventory/reports/consumption?startDate=${encodeURIComponent(startDate.toISOString())}&endDate=${encodeURIComponent(endDate.toISOString())}`;
+  const result = await request(path);
+
+  assert.equal(result.status, 200, result.body.message || "Consumption analytics should load");
+  assert.equal(result.body.success, true);
+  for (const key of ["daily", "weekly", "monthly", "products", "services", "branches", "staff", "customers"]) {
+    assert.ok(Array.isArray(result.body.data[key]), `${key} should be an array`);
   }
 });
 
@@ -168,6 +275,45 @@ test("stock listing filters and report summary return real paginated data", asyn
   assert.equal(emptyReport.body.data.pagination.hasPreviousPage, false);
 });
 
+test("vendor inventory report returns analytics scoped to the authenticated vendor", async (t) => {
+  const vendors = await prisma.user.findMany({
+    where: { roles: { some: { role: { name: "VENDOR" } } } },
+    select: { id: true },
+  });
+  let fixture;
+  for (const vendor of vendors) {
+    const permissions = await getEffectivePermissions(vendor.id);
+    if (!permissions.includes("inventory.view")) continue;
+    if (!(await hasFeature(vendor.id, "inventory_management"))) continue;
+    fixture = vendor;
+    break;
+  }
+  if (!fixture) return t.skip("No vendor with inventory access is available");
+
+  const token = jwt.sign({ userId: fixture.id, roles: ["VENDOR"] }, process.env.JWT_SECRET || "your-jwt-secret");
+  const response = await fetch(`${baseUrl}/api/v1/inventory/reports?page=1&limit=10`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.success, true);
+  assert.ok(body.data.totalVendors <= 1, "vendor analytics must not aggregate other vendors");
+  for (const item of body.data.items) {
+    assert.equal(item.vendorProduct.vendor.id, fixture.id, "report rows must belong to the authenticated vendor");
+  }
+
+  const consumptionResponse = await fetch(`${baseUrl}/api/v1/inventory/reports/consumption`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const consumptionBody = await consumptionResponse.json();
+  assert.equal(consumptionResponse.status, 200, JSON.stringify(consumptionBody));
+  assert.equal(consumptionBody.success, true);
+  for (const field of ["daily", "weekly", "monthly", "products", "services", "branches", "staff", "customers"]) {
+    assert.ok(Array.isArray(consumptionBody.data[field]), `${field} analytics should be an array`);
+  }
+});
+
 test("vendor stock adjustment route updates owned stock and rejects another vendor's stock", async (t) => {
   const vendors = await prisma.user.findMany({
     where: { roles: { some: { role: { name: "VENDOR" } } } },
@@ -192,8 +338,8 @@ test("vendor stock adjustment route updates owned stock and rejects another vend
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   const originalQuantity = fixture.stock.quantity;
   const originalReorderLevel = fixture.stock.reorderLevel;
-  const nextQuantity = Math.max(originalQuantity, fixture.stock.reservedQuantity) + 1;
-  const nextReorderLevel = originalReorderLevel + 1;
+  const nextQuantity = Math.max(Number(originalQuantity), Number(fixture.stock.reservedQuantity)) + 1;
+  const nextReorderLevel = Number(originalReorderLevel) + 1;
   try {
     const response = await fetch(`${baseUrl}/api/v1/inventory/vendor/stock/${fixture.stock.id}`, {
       method: "PUT",
@@ -202,8 +348,8 @@ test("vendor stock adjustment route updates owned stock and rejects another vend
     });
     const body = await response.json();
     assert.equal(response.status, 200, JSON.stringify(body));
-    assert.equal(body.data.quantity, nextQuantity);
-    assert.equal(body.data.reorderLevel, nextReorderLevel);
+    assert.equal(Number(body.data.quantity), nextQuantity);
+    assert.equal(Number(body.data.reorderLevel), nextReorderLevel);
 
     const otherVendorStock = await prisma.inventoryStock.findFirst({
       where: { vendorProduct: { vendorId: { not: fixture.vendor.id } } },

@@ -111,10 +111,11 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     });
 
     const staffA = await prisma.salonStaff.findFirst({ where: { userId: staffUser.id, salonId: salonA.id }, select: { id: true } });
+    const futureDate = (days) => new Date(Date.now() + days * 86_400_000).toISOString();
     const payload = (overrides = {}) => ({
       customerId: customer.id,
       staffId: staffA.id,
-      bookingDate: new Date(Date.now() + 86_400_000).toISOString(),
+      bookingDate: futureDate(1),
       items: [{ serviceId: service.id, name: "Scope Service", price: 100 }],
       ...overrides,
     });
@@ -157,15 +158,35 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
       (error) => error.code === "INVALID_SALON_BRANCH_RELATIONSHIP" && error.status === 400,
     );
 
+    const vendorBookingDate = futureDate(1);
     const vendorBooking = await bookingService.createBooking(
       salonA.id,
-      payload({ branchId: branchA.id, medium: "APP" }),
+      payload({ branchId: branchA.id, bookingDate: vendorBookingDate, medium: "APP" }),
       vendorActor,
     );
     bookingIds.push(vendorBooking.id);
+    assert.equal(vendorBooking.customerId, customer.id);
+    assert.equal(vendorBooking.salonId, salonA.id);
+    assert.equal(vendorBooking.branchId, branchA.id);
+    assert.equal(vendorBooking.paymentStatus, "PENDING");
+    assert.equal(vendorBooking.services[0].price, 100);
+    const sameSlotBookings = await prisma.booking.count({
+      where: { salonId: salonA.id, branchId: branchA.id, customerId: customer.id, bookingDate: new Date(vendorBookingDate) },
+    });
+    await assert.rejects(
+      bookingService.createBooking(
+        salonA.id,
+        payload({ branchId: branchA.id, bookingDate: vendorBookingDate, medium: "APP" }),
+        vendorActor,
+      ),
+      (error) => error.status === 409,
+    );
+    assert.equal(await prisma.booking.count({
+      where: { salonId: salonA.id, branchId: branchA.id, customerId: customer.id, bookingDate: new Date(vendorBookingDate) },
+    }), sameSlotBookings);
     const anyStaffBooking = await bookingService.createBooking(
       salonA.id,
-      payload({ staffId: "ANY_AVAILABLE", bookingDate: new Date(Date.now() + 2 * 86_400_000).toISOString() }),
+      payload({ staffId: "ANY_AVAILABLE", bookingDate: futureDate(2) }),
       vendorActor,
     );
     bookingIds.push(anyStaffBooking.id);
@@ -204,7 +225,7 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     assert.notEqual(vendorUpdatedBooking.finalAmount, beforeVendorBookingUpdate.finalAmount);
     const appBooking = await bookingService.createBooking(
       salonA.id,
-      payload({ branchId: branchA.id }),
+      payload({ branchId: branchA.id, bookingDate: futureDate(4) }),
       undefined,
       "APP",
     );
@@ -219,7 +240,7 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     try {
       const unassignedBooking = await bookingService.createBooking(
         salonA.id,
-        payload({ staffId: undefined, bookingDate: new Date(Date.now() + 3 * 86_400_000).toISOString() }),
+        payload({ staffId: undefined, bookingDate: futureDate(3) }),
         vendorActor,
       );
       bookingIds.push(unassignedBooking.id);
@@ -246,7 +267,7 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     );
     const branchBooking = await bookingService.createBooking(
       salonA.id,
-      payload({ branchId: branchWithSeparateOwner.id, items: [{ name: "Manual booking item", price: 100 }] }),
+      payload({ branchId: branchWithSeparateOwner.id, bookingDate: futureDate(5), items: [{ name: "Manual booking item", price: 100 }] }),
       vendorActor,
     );
     bookingIds.push(branchBooking.id);
@@ -285,6 +306,7 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
       salonA.id,
       payload({
         branchId: branchA.id,
+        bookingDate: futureDate(6),
         items: [{ serviceId: service.id, name: "Scope Service", price: 500 }],
         payment: { amount: 200, method: "CASH" },
       }),
@@ -490,7 +512,7 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
 
     const adminBooking = await bookingService.createBooking(
       salonA.id,
-      payload({ branchId: branchA.id, items: [{ name: "Manual booking item", price: 100 }] }),
+      payload({ branchId: branchA.id, bookingDate: futureDate(7), items: [{ name: "Manual booking item", price: 100 }] }),
       { userId: admin.id, roles: ["ADMIN"] },
     );
     bookingIds.push(adminBooking.id);

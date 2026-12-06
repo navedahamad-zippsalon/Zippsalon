@@ -5,6 +5,8 @@ import type { ReportsQuery } from "../../validators/reports";
 import { expenseListQuerySchema } from "../../validators/expenses";
 import { expensesService } from "../expenses/expenses.service";
 import { isBranchModuleEnabledForActor, isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
+import { reportDataService, type ReportActor } from "./reports.data.service";
+import type { ReportQuery } from "./reports.validation";
 
 type ReportUser = { userId: string; roles: string[] };
 
@@ -50,6 +52,10 @@ async function enrichBranches(rows: any[]) {
 }
 
 export const reportsService = {
+    async getReport(type: string, query: ReportQuery, user: ReportActor) {
+        return reportDataService.get(type, query, user);
+    },
+
     async analytics(query: ReportsQuery, user: ReportUser) {
         const { start, end } = reportDates(query);
         const previous = previousDates(start, end);

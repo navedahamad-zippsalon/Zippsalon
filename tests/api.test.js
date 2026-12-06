@@ -57,9 +57,26 @@ test("GET /api-docs.json returns valid OpenAPI 3.0 specification", async () => {
   assert.equal(res.status, 200);
   assert.equal(res.body.openapi, "3.0.0");
   assert.ok(res.body.paths["/api/v1/feed/posts"]);
+  assert.ok(res.body.paths["/api/v1/customer/availability"]);
   assert.ok(res.body.components.schemas.User);
   assert.ok(res.body.components.schemas.Booking);
   assert.ok(res.body.components.schemas.FeedPost);
+});
+
+test("customer availability alias is mounted and returns JSON authentication errors", async () => {
+  const res = await request(
+    "/api/v1/customer/availability?salonId=6ba7b810-9dad-11d1-80b4-00c04fd430c8&serviceIds=6ba7b811-9dad-11d1-80b4-00c04fd430c8&appointmentDate=2026-12-03",
+  );
+  assert.equal(res.status, 401);
+  assert.match(res.headers.get("content-type") || "", /application\/json/);
+  assert.equal(res.body.success, false);
+});
+
+test("unknown API routes return structured JSON instead of Express HTML", async () => {
+  const res = await request("/api/v1/no-such-resource");
+  assert.equal(res.status, 404);
+  assert.match(res.headers.get("content-type") || "", /application\/json/);
+  assert.equal(res.body.code, "API_ROUTE_NOT_FOUND");
 });
 
 // 2. Authentication & Validation Layer

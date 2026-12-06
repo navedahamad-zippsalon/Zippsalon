@@ -10,6 +10,16 @@ import { publicConfiguration } from "../payment-gateway/razorpay.service";
 import { decrypt } from "../whatsapp/utils/encryption";
 import { MetaWhatsAppProvider } from "../whatsapp/providers/meta-whatsapp.provider";
 import { findSalonCustomerByMobile, resolveSalonCustomer } from "../customer/customer.service";
+import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import {
+  getLocalDateBounds,
+  getLocalWeekday,
+  getApplicableWorkingHoursForDay,
+  getWorkingHoursViolation,
+  localDateTimeToUtc,
+  normalizeWorkingTime,
+} from "../salon/branch-working-hours";
+import { findAvailablePublicStaff, generateWorkingTimeSlots } from "./public-booking-scheduling";
 
 type Actor = { userId: string; roles: string[] };
 
@@ -125,6 +135,7 @@ async function publicStaff(staffIds: string[]) {
           workingSchedule: {
             select: { workingDays: true, weeklyOffDays: true, shiftStartTime: true, shiftEndTime: true, breakStartTime: true, breakEndTime: true, appointmentAvailability: true, isActive: true, maximumDailyBookings: true },
           },
+          employmentStatus: true,
           serviceAssignments: { select: { serviceId: true } },
         },
       },
@@ -286,7 +297,7 @@ export const directBookingService = {
     const unique = new Map<string, any>();
     for (const staff of staffRows) {
       const assignments = staff.staffProfile?.serviceAssignments.map((item) => item.serviceId) ?? [];
-      if (serviceIds.length && assignments.length && !serviceIds.some((id) => assignments.includes(id))) continue;
+      if (serviceIds.length && assignments.length && !serviceIds.every((id) => assignments.includes(id))) continue;
       const schedule = staff.staffProfile?.workingSchedule;
       if (schedule && (!schedule.isActive || schedule.appointmentAvailability === false)) continue;
       unique.set(staff.id, { id: staff.id, name: fullName(staff.user), designation: staff.role, appointmentAvailable: true });
@@ -301,51 +312,106 @@ export const directBookingService = {
     const locationServices = await getLocationServices(link, location);
     const services = locationServices.filter((service) => serviceIds.includes(service.id));
     if (!services.length || services.length !== new Set(serviceIds).size) fail(400, "INVALID_DIRECT_BOOKING_SERVICES", "One or more selected services are unavailable.");
-    const duration = services.reduce((sum, service) => sum + service.baseDuration, 0);
-    const date = String(params.date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(400, "INVALID_BOOKING_DATE", "Date must use YYYY-MM-DD.");
-    const dayName = new Date(`${date}T12:00:00.000Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" }).toLowerCase();
+    const durationByService = new Map(services.map((service) => [service.id, service.baseDuration]));
+    const duration = serviceIds.reduce((sum, id) => sum + (durationByService.get(id) ?? 0), 0);
+    const date = String(params.appointmentDate ?? params.date);
+    const timeZone = customerDiscoveryConfig.timeZone;
+    const { start: dayStart, end: dayEnd } = getLocalDateBounds(date, timeZone);
+    const weekday = getLocalWeekday(date, timeZone);
+    const dayName = weekday.toLowerCase();
 
-    const venue = location.branchId ? await prisma.salon.findUnique({ where: { id: location.branchId }, select: { timings: true } }) : link.salon;
-    const timings = (venue?.timings as any) ?? {};
-    const dayTiming = timings[dayName];
-    if (!dayTiming || dayTiming.isOpen === false) return { branchId: location.branchId, date, durationMinutes: duration, slots: [] };
+    const venue = location.branchId
+      ? await prisma.salon.findUnique({ where: { id: location.branchId }, select: { id: true, name: true, timings: true } })
+      : link.salon;
+    const dayTiming = getApplicableWorkingHoursForDay(
+      link.salon.timings,
+      location.branchId ? venue?.timings : undefined,
+      weekday,
+    );
+    if (!dayTiming) {
+      throw { status: 409, code: "WORKING_HOURS_NOT_CONFIGURED", message: "Working hours are not configured for this salon or branch." };
+    }
+    if (!dayTiming.isOpen) {
+      return {
+        branchId: location.branchId,
+        branch: location.branchId && venue ? { id: venue.id, name: venue.name } : null,
+        date,
+        appointmentDate: date,
+        openingTime: dayTiming.openTime,
+        closingTime: dayTiming.closeTime,
+        durationMinutes: duration,
+        slotIntervalMinutes: customerDiscoveryConfig.bookingSlotIntervalMinutes,
+        availableSlots: [],
+        slots: [],
+      };
+    }
+    const workOpen = dayTiming.openTime;
+    const workClose = dayTiming.closeTime;
+    if (!workOpen || !workClose || workClose <= workOpen) {
+      throw { status: 409, code: "WORKING_HOURS_NOT_CONFIGURED", message: "Working hours are not configured correctly for this salon or branch." };
+    }
 
+    const requestedStaffId = typeof params.staffId === "string" ? params.staffId.trim() : "";
+    const selectedStaffId = requestedStaffId && !["ANY_AVAILABLE", "ANY"].includes(requestedStaffId.toUpperCase())
+      ? requestedStaffId
+      : undefined;
     let staffFilter: any = { salonId: { in: location.salonIds }, isActive: true };
-    if (params.staffId && params.staffId !== "ANY_AVAILABLE") staffFilter.id = params.staffId;
+    if (selectedStaffId) staffFilter.id = selectedStaffId;
     const staffRows = await publicStaff(await (async () => (await prisma.salonStaff.findMany({ where: staffFilter, select: { id: true } })).map((item) => item.id))());
-    let eligible = staffRows.filter((staff) => {
-      const assignments = staff.staffProfile?.serviceAssignments.map((item) => item.serviceId) ?? [];
-      return !serviceIds.length || !assignments.length || serviceIds.some((id) => assignments.includes(id));
-    });
+    const eligible = staffRows;
 
-    const workOpen = dayTiming.open ?? "09:00";
-    const workClose = dayTiming.close ?? "21:00";
+    const eligibleStaffIds = eligible.map((staff) => staff.id);
+    const bookings = eligibleStaffIds.length
+      ? await prisma.booking.findMany({
+        where: {
+          staffId: { in: eligibleStaffIds },
+          bookingDate: { gte: new Date(dayStart.getTime() - 24 * 60 * 60_000), lt: dayEnd },
+          status: { notIn: ["CANCELLED", "NO_SHOW"] },
+        },
+        include: { services: { include: { service: true, combo: true } } },
+      })
+      : [];
+    const now = Date.now();
     const slots: Array<{ start: string; end: string; available: boolean }> = [];
-    for (let minutes = parseInt(workOpen.slice(0, 2)) * 60 + parseInt(workOpen.slice(3)); minutes + duration <= parseInt(workClose.slice(0, 2)) * 60 + parseInt(workClose.slice(3)); minutes += 30) {
-      const start = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-      const endMinutes = minutes + duration;
-      const end = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
-      const startAt = new Date(`${date}T${start}:00.000Z`);
-      const endAt = new Date(`${date}T${end}:00.000Z`);
-      let available = false;
-      for (const staff of eligible) {
-        const schedule = staff.staffProfile?.workingSchedule;
-        if (schedule?.weeklyOffDays.includes(dayName.toUpperCase()) || (schedule?.workingDays.length && !schedule.workingDays.includes(dayName.toUpperCase()))) continue;
-        if (schedule?.shiftStartTime && start < schedule.shiftStartTime) continue;
-        if (schedule?.shiftEndTime && end > schedule.shiftEndTime) continue;
-        if (schedule?.breakStartTime && schedule?.breakEndTime && start < schedule.breakEndTime && end > schedule.breakStartTime) continue;
-        const bookings = await prisma.booking.findMany({ where: { staffId: staff.id, bookingDate: { gte: new Date(`${date}T00:00:00.000Z`), lt: new Date(`${date}T23:59:59.999Z`) }, status: { notIn: ["CANCELLED", "NO_SHOW"] } }, include: { services: { include: { service: true, combo: true } } } });
-        const conflict = bookings.some((booking) => {
-          const length = booking.services.reduce((sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 30), 0);
-          const bookingEnd = booking.bookingDate.getTime() + length * 60000;
-          return startAt.getTime() < bookingEnd && endAt.getTime() > booking.bookingDate.getTime();
-        });
-        if (!conflict) { available = true; break; }
+    for (const { start, end } of generateWorkingTimeSlots(
+      workOpen,
+      workClose,
+      duration,
+      customerDiscoveryConfig.bookingSlotIntervalMinutes,
+    )) {
+      const startAt = localDateTimeToUtc(date, start, timeZone);
+      const endAt = localDateTimeToUtc(date, end, timeZone);
+      const hoursViolation = getWorkingHoursViolation(dayTiming, startAt, duration, timeZone);
+      if (hoursViolation) {
+        slots.push({ start, end, available: false });
+        continue;
       }
+      const available = startAt.getTime() >= now && !hoursViolation && Boolean(findAvailablePublicStaff(
+        eligible,
+        serviceIds,
+        dayName,
+        startAt,
+        endAt,
+        bookings,
+        start,
+        end,
+        dayStart,
+        dayEnd,
+      ));
       slots.push({ start, end, available });
     }
-    return { branchId: location.branchId, date, durationMinutes: duration, slots };
+    return {
+      branchId: location.branchId,
+      branch: location.branchId && venue ? { id: venue.id, name: venue.name } : null,
+      date,
+      appointmentDate: date,
+      openingTime: workOpen,
+      closingTime: workClose,
+      durationMinutes: duration,
+      slotIntervalMinutes: customerDiscoveryConfig.bookingSlotIntervalMinutes,
+      availableSlots: slots.filter((slot) => slot.available).map(({ start, end }) => ({ startTime: start, endTime: end, available: true })),
+      slots,
+    };
   },
 
   async checkCustomer(slugOrSalonId: string, payload: any) {
@@ -361,54 +427,206 @@ export const directBookingService = {
     const location = await resolvePublicLocation(link, payload.branchId ?? undefined);
     const branchId = location.branchId;
 
-    const serviceIds = payload.services.map((item: any) => item.serviceId);
+    const serviceIds: string[] = payload.services.map((item: any) => item.serviceId);
     const locationServices = await getLocationServices(link, location);
     const services = locationServices.filter((service) => serviceIds.includes(service.id));
     if (services.length !== new Set(serviceIds).size) fail(400, "INVALID_DIRECT_BOOKING_SERVICES", "One or more selected services are unavailable.");
+    const requestedStaffId = typeof payload.staffId === "string" ? payload.staffId.trim() : "";
+    const selectedStaffId = requestedStaffId && !["ANY_AVAILABLE", "ANY"].includes(requestedStaffId.toUpperCase())
+      ? requestedStaffId
+      : undefined;
 
     const staffRows = await prisma.salonStaff.findMany({
-      where: { salonId: { in: location.salonIds }, isActive: true },
-      select: { id: true, salonId: true, staffProfile: { select: { serviceAssignments: { select: { serviceId: true } } } } },
+      where: {
+        salonId: { in: location.salonIds },
+        isActive: true,
+        ...(selectedStaffId ? { id: selectedStaffId } : {}),
+      },
+      orderBy: { createdAt: "asc" },
+      select: {
+        id: true,
+        salonId: true,
+        staffProfile: {
+          select: {
+            serviceAssignments: { select: { serviceId: true } },
+            employmentStatus: true,
+            workingSchedule: {
+              select: {
+                workingDays: true,
+                weeklyOffDays: true,
+                shiftStartTime: true,
+                shiftEndTime: true,
+                breakStartTime: true,
+                breakEndTime: true,
+                appointmentAvailability: true,
+                isActive: true,
+              },
+            },
+          },
+        },
+      },
     });
-    let staff = payload.staffId && payload.staffId !== "ANY_AVAILABLE"
-      ? staffRows.find((item) => item.id === payload.staffId)
-      : staffRows[0];
-    if (staff) {
-      const assignments = staff.staffProfile?.serviceAssignments.map((item: any) => item.serviceId) ?? [];
-      if (assignments.length && !serviceIds.every((id: string) => assignments.includes(id))) {
-        staff = payload.staffId && payload.staffId !== "ANY_AVAILABLE"
-          ? undefined
-          : staffRows.find((item) => {
-              const assigned = item.staffProfile?.serviceAssignments.map((assignment: any) => assignment.serviceId) ?? [];
-              return !assigned.length || serviceIds.every((id: string) => assigned.includes(id));
-            });
-      }
-    }
-    if (!staff) throw { status: 400, code: "NO_AVAILABLE_STAFF", message: "No active staff is available for this booking." };
 
-    const bookingDateTime = new Date(`${payload.bookingDate}T${payload.startTime}:00.000Z`);
+    const timeZone = customerDiscoveryConfig.timeZone;
+    const startTime = normalizeWorkingTime(payload.startTime);
+    if (!startTime) throw { status: 400, code: "INVALID_BOOKING_TIME", message: "The selected date and time are invalid." };
+    const bookingDateTime = localDateTimeToUtc(payload.bookingDate, startTime, timeZone);
     if (Number.isNaN(bookingDateTime.getTime()) || bookingDateTime <= new Date()) fail(400, "INVALID_BOOKING_SLOT", "The selected date and time are invalid.");
-    const duration = services.reduce((sum, service) => sum + service.baseDuration, 0);
+    const durationByService = new Map(services.map((service) => [service.id, service.baseDuration]));
+    const duration = serviceIds.reduce((sum, id) => sum + (durationByService.get(id) ?? 0), 0);
     const endTime = new Date(bookingDateTime.getTime() + duration * 60000);
+    const endMinutes = Number(startTime.slice(0, 2)) * 60 + Number(startTime.slice(3)) + duration;
+    const localEndTime = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
+    const venue = branchId
+      ? link.salon.branches.find((branch: any) => branch.id === branchId)
+      : link.salon;
+    if (!venue) {
+      throw { status: 409, code: "WORKING_HOURS_NOT_CONFIGURED", message: "Working hours are not configured for this salon or branch." };
+    }
+    const weekday = getLocalWeekday(payload.bookingDate, timeZone);
+    const dayTiming = getApplicableWorkingHoursForDay(
+      link.salon.timings,
+      branchId ? venue.timings : undefined,
+      weekday,
+    );
+    const hoursViolation = getWorkingHoursViolation(dayTiming, bookingDateTime, duration, timeZone);
+    if (hoursViolation === "SALON_CLOSED") {
+      fail(400, "SALON_CLOSED", "The salon is closed on the selected date.");
+    }
+    if (hoursViolation === "WORKING_HOURS_NOT_CONFIGURED") {
+      fail(409, "WORKING_HOURS_NOT_CONFIGURED", "Working hours are not configured for this salon or branch.");
+    }
+    if (hoursViolation) {
+      fail(400, "BOOKING_OUTSIDE_SALON_HOURS", "Selected appointment time is outside working hours.");
+    }
 
-    const lockKey = `lock:booking:staff:${staff.id}:date:${bookingDateTime.toISOString().slice(0, 10)}`;
+    const candidateStaffIds = staffRows.map(({ id }) => id);
+    const candidateBookings = candidateStaffIds.length
+      ? await prisma.booking.findMany({
+        where: {
+          staffId: { in: candidateStaffIds },
+          bookingDate: {
+            gte: new Date(bookingDateTime.getTime() - 24 * 60 * 60_000),
+            lt: new Date(bookingDateTime.getTime() + 24 * 60 * 60_000),
+          },
+          status: { notIn: ["CANCELLED", "NO_SHOW"] },
+        },
+        include: { services: { include: { service: true, combo: true } } },
+      })
+      : [];
+    const weekdayName = weekday.toLowerCase();
+    const { start: dayStart, end: dayEnd } = getLocalDateBounds(payload.bookingDate, timeZone);
+    const staff = findAvailablePublicStaff(
+      staffRows,
+      serviceIds,
+      weekdayName,
+      bookingDateTime,
+      endTime,
+      candidateBookings,
+      startTime,
+      localEndTime,
+      dayStart,
+      dayEnd,
+    );
+    if (!staff) {
+      if (selectedStaffId) {
+        throw { status: 409, code: "STAFF_UNAVAILABLE", message: "The selected staff member is not available for all selected services at this time." };
+      }
+      throw { status: 409, code: "NO_AVAILABLE_STAFF", message: "No active staff member is available for all selected services at this time." };
+    }
+
+    const lockKey = `lock:booking:staff:${staff.id}:date:${payload.bookingDate}`;
     const locked = await acquireLock(lockKey, 15000);
     if (!locked) fail(409, "BOOKING_SLOT_LOCKED", "This slot is currently being booked. Please try again.");
     const mobile = normalizeMobile(payload.customer.mobile);
 
     try {
       const result = await prisma.$transaction(async (tx) => {
-        const conflicts = await tx.booking.findMany({
-          where: { staffId: staff!.id, bookingDate: { gte: new Date(bookingDateTime.getTime() - 24 * 60 * 60000), lt: new Date(bookingDateTime.getTime() + 24 * 60 * 60000) }, status: { notIn: ["CANCELLED", "NO_SHOW"] } },
-          include: { services: { include: { service: true, combo: true } } },
-        });
-        for (const booking of conflicts) {
-          const bookingDuration = booking.services.reduce((sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 30), 0);
-          const bookingEnd = booking.bookingDate.getTime() + bookingDuration * 60000;
-          if (bookingDateTime.getTime() < bookingEnd && endTime.getTime() > booking.bookingDate.getTime()) {
-            fail(409, "BOOKING_SLOT_UNAVAILABLE", "The selected slot is no longer available.");
-          }
+        const [currentVenue, currentSalon, currentStaff, currentServices, conflicts] = await Promise.all([
+          tx.salon.findUnique({
+            where: { id: branchId ?? link.salonId },
+            select: { id: true, isActive: true, timings: true },
+          }),
+          branchId
+            ? tx.salon.findUnique({ where: { id: link.salonId }, select: { timings: true } })
+            : Promise.resolve(null),
+          tx.salonStaff.findUnique({
+            where: { id: staff!.id },
+            select: {
+              id: true,
+              isActive: true,
+              staffProfile: {
+                select: {
+                  employmentStatus: true,
+                  serviceAssignments: { select: { serviceId: true } },
+                  workingSchedule: {
+                    select: {
+                      workingDays: true,
+                      weeklyOffDays: true,
+                      shiftStartTime: true,
+                      shiftEndTime: true,
+                      breakStartTime: true,
+                      breakEndTime: true,
+                      appointmentAvailability: true,
+                      isActive: true,
+                      maximumDailyBookings: true,
+                    },
+                  },
+                },
+              },
+            },
+          }),
+          tx.service.findMany({
+            where: { id: { in: [...new Set(serviceIds)] }, isActive: true },
+            select: { id: true, name: true, basePrice: true, baseDuration: true },
+          }),
+          tx.booking.findMany({
+            where: {
+              staffId: staff!.id,
+              bookingDate: {
+                gte: new Date(dayStart.getTime() - 24 * 60 * 60_000),
+                lt: dayEnd,
+              },
+              status: { notIn: ["CANCELLED", "NO_SHOW"] },
+            },
+            include: { services: { include: { service: true, combo: true } } },
+          }),
+        ]);
+        if (!currentVenue || !currentVenue.isActive || !currentStaff
+          || currentServices.length !== new Set(serviceIds).size) {
+          throw { status: 409, code: "BOOKING_AVAILABILITY_CHANGED", message: "Booking details changed while saving. Refresh availability and try again." };
         }
+        const currentDurationByService = new Map(currentServices.map((service) => [service.id, service.baseDuration]));
+        const currentDuration = Math.max(1, serviceIds.reduce((sum, id) => sum + (currentDurationByService.get(id) ?? 0), 0));
+        const currentEndTime = new Date(bookingDateTime.getTime() + currentDuration * 60_000);
+        const currentEndMinutes = Number(startTime.slice(0, 2)) * 60 + Number(startTime.slice(3)) + currentDuration;
+        const currentLocalEndTime = `${String(Math.floor(currentEndMinutes / 60)).padStart(2, "0")}:${String(currentEndMinutes % 60).padStart(2, "0")}`;
+        const currentDayTiming = getApplicableWorkingHoursForDay(
+          currentSalon?.timings ?? (branchId ? link.salon.timings : currentVenue.timings),
+          branchId ? currentVenue.timings : undefined,
+          weekday,
+        );
+        const currentHoursViolation = getWorkingHoursViolation(currentDayTiming, bookingDateTime, currentDuration, timeZone);
+        const currentWeekday = getLocalWeekday(payload.bookingDate, timeZone).toLowerCase();
+        const finalStaff = currentStaff.isActive
+          ? findAvailablePublicStaff(
+            [currentStaff],
+            serviceIds,
+            currentWeekday,
+            bookingDateTime,
+            currentEndTime,
+            conflicts,
+            startTime,
+            currentLocalEndTime,
+            dayStart,
+            dayEnd,
+          )
+          : undefined;
+        if (currentHoursViolation || !finalStaff) {
+          throw { status: 409, code: "BOOKING_SLOT_UNAVAILABLE", message: "The selected slot is no longer available." };
+        }
+        const currentServiceById = new Map(currentServices.map((service) => [service.id, service]));
+        const totalAmount = serviceIds.reduce((sum, id) => sum + (currentServiceById.get(id)?.basePrice ?? 0), 0);
         if (payload.idempotencyKey) {
           const duplicate = await tx.booking.findFirst({
             where: {
@@ -430,9 +648,19 @@ export const directBookingService = {
           dob: dobFromAge(payload.customer.age),
         });
 
-        const totalAmount = services.reduce((sum, service) => sum + service.basePrice, 0);
         const gstConfig = await gstService.getOrCreateGSTConfig(link.salonId);
-        const gstCalculation = gstService.applyGSTToBooking(totalAmount, 0, gstConfig.cgstRate, gstConfig.sgstRate, gstConfig.igstRate, "CGST_SGST", gstConfig.isActive);
+        const gstCalculation = gstService.applyGSTToBooking(
+          totalAmount,
+          0,
+          gstConfig.cgstRate,
+          gstConfig.sgstRate,
+          gstConfig.igstRate,
+          "CGST_SGST",
+          gstConfig.isActive && Boolean(gstConfig.gstin),
+          gstConfig.pricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE",
+          gstConfig.gstin,
+          gstConfig.placeOfSupplyStateCode,
+        );
         const bookingNumber = `ZP-${new Date().getUTCFullYear()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
         const source = payload.source === "WHATSAPP" ? "WHATSAPP" : "DIRECT_LINK";
 
@@ -443,7 +671,7 @@ export const directBookingService = {
             salonId: link.salonId,
             branchId,
             customerId: customer.id,
-            staffId: staff!.id,
+            staffId: finalStaff.id,
             gstConfigurationId: gstConfig.id,
             bookingDate: bookingDateTime,
             status: BookingStatus.PENDING,
@@ -469,12 +697,15 @@ export const directBookingService = {
               ip,
             },
             services: {
-              create: services.map((service) => ({
-                serviceId: service.id,
-                name: service.name,
-                price: service.basePrice,
-                quantity: 1,
-              })),
+              create: serviceIds.map((serviceId) => {
+                const service = currentServiceById.get(serviceId)!;
+                return {
+                  serviceId: service.id,
+                  name: service.name,
+                  price: service.basePrice,
+                  quantity: 1,
+                };
+              }),
             },
           },
         });

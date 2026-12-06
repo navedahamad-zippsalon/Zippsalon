@@ -1,0 +1,106 @@
+import { normalizeWorkingTime } from "../salon/branch-working-hours";
+
+type PublicBookingStaff = {
+  id: string;
+  staffProfile?: {
+    employmentStatus?: string;
+    serviceAssignments?: Array<{ serviceId: string }>;
+    workingSchedule?: {
+      isActive?: boolean;
+      appointmentAvailability?: boolean;
+      workingDays?: string[];
+      weeklyOffDays?: string[];
+      shiftStartTime?: string | null;
+      shiftEndTime?: string | null;
+      breakStartTime?: string | null;
+      breakEndTime?: string | null;
+      maximumDailyBookings?: number | null;
+    } | null;
+  } | null;
+};
+
+type PublicBookingConflict = {
+  staffId: string | null;
+  bookingDate: Date;
+  services: Array<{
+    quantity?: number;
+    service?: { baseDuration?: number | null } | null;
+    combo?: { duration?: number | null } | null;
+  }>;
+};
+
+export type AvailableTimeSlot = { start: string; end: string };
+
+export function generateWorkingTimeSlots(
+  openingTime: string,
+  closingTime: string,
+  durationMinutes: number,
+  intervalMinutes: number,
+): AvailableTimeSlot[] {
+  const toMinutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+  const openMinutes = toMinutes(openingTime);
+  const closeMinutes = toMinutes(closingTime);
+  if (!Number.isInteger(durationMinutes) || durationMinutes < 1
+    || !Number.isInteger(intervalMinutes) || intervalMinutes < 1
+    || closeMinutes <= openMinutes) return [];
+
+  const slots: AvailableTimeSlot[] = [];
+  for (let minutes = openMinutes; minutes + durationMinutes <= closeMinutes; minutes += intervalMinutes) {
+    const endMinutes = minutes + durationMinutes;
+    slots.push({
+      start: `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`,
+      end: `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`,
+    });
+  }
+  return slots;
+}
+
+export function findAvailablePublicStaff<T extends PublicBookingStaff>(
+  candidates: T[],
+  serviceIds: string[],
+  weekday: string,
+  start: Date,
+  end: Date,
+  bookings: PublicBookingConflict[],
+  localStartTime: string,
+  localEndTime: string,
+  dayStart?: Date,
+  dayEnd?: Date,
+): T | undefined {
+  const day = weekday.toUpperCase();
+  return candidates.find((staff) => {
+    if (staff.staffProfile && staff.staffProfile.employmentStatus !== undefined
+      && staff.staffProfile.employmentStatus !== "ACTIVE") return false;
+    const assignments = staff.staffProfile?.serviceAssignments?.map(({ serviceId }) => serviceId) ?? [];
+    if (assignments.length && !serviceIds.every((serviceId) => assignments.includes(serviceId))) return false;
+
+    const schedule = staff.staffProfile?.workingSchedule;
+    if (schedule?.isActive === false || schedule?.appointmentAvailability === false) return false;
+    if (schedule?.weeklyOffDays?.some((workingDay) => workingDay.toUpperCase() === day)) return false;
+    if (schedule?.workingDays?.length
+      && !schedule.workingDays.some((workingDay) => workingDay.toUpperCase() === day)) return false;
+    const shiftStart = schedule?.shiftStartTime ? normalizeWorkingTime(schedule.shiftStartTime) : undefined;
+    const shiftEnd = schedule?.shiftEndTime ? normalizeWorkingTime(schedule.shiftEndTime) : undefined;
+    const breakStart = schedule?.breakStartTime ? normalizeWorkingTime(schedule.breakStartTime) : undefined;
+    const breakEnd = schedule?.breakEndTime ? normalizeWorkingTime(schedule.breakEndTime) : undefined;
+    if ((shiftStart && localStartTime < shiftStart) || (shiftEnd && localEndTime > shiftEnd)) return false;
+    if (breakStart && breakEnd && localStartTime < breakEnd && localEndTime > breakStart) return false;
+
+    if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined
+      && dayStart && dayEnd
+      && bookings.filter((booking) => booking.staffId === staff.id
+        && booking.bookingDate >= dayStart && booking.bookingDate < dayEnd).length >= schedule.maximumDailyBookings) {
+      return false;
+    }
+
+    return !bookings.some((booking) => {
+      if (booking.staffId !== staff.id) return false;
+      const duration = booking.services.reduce(
+        (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 30) * (item.quantity ?? 1),
+        0,
+      );
+      const bookingEnd = booking.bookingDate.getTime() + duration * 60_000;
+      return start.getTime() < bookingEnd && end.getTime() > booking.bookingDate.getTime();
+    });
+  });
+}

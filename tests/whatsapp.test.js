@@ -11,6 +11,7 @@ const { encrypt, decrypt } = require("../dist/modules/whatsapp/utils/encryption"
 const { MockWhatsAppProvider } = require("../dist/modules/whatsapp/providers/mock-whatsapp.provider");
 const { retryDelay, enqueue, dequeue } = require("../dist/modules/whatsapp/workers/queue");
 const { categoryFor } = require("../dist/modules/whatsapp/whatsapp.types");
+const { sendSchema } = require("../dist/modules/whatsapp/whatsapp.validation");
 const { calculateWhatsAppCharge } = require("../dist/modules/whatsapp/utils/billing");
 const { calculateWhatsAppFinancials, pricingRates } = require("../dist/modules/whatsapp/utils/pricing");
 const redis = require("../dist/infrastructure/redis/redis").default;
@@ -39,6 +40,17 @@ test("message categories default to service and template utility", () => {
   assert.equal(categoryFor("TEXT"), "SERVICE");
   assert.equal(categoryFor("TEMPLATE"), "UTILITY");
   assert.equal(categoryFor("TEMPLATE", "MARKETING"), "MARKETING");
+});
+
+test("WhatsApp document messages require a valid downloadable media link", () => {
+  const base = {
+    connectionId: crypto.randomUUID(),
+    contactId: crypto.randomUUID(),
+    messageType: "DOCUMENT",
+  };
+  assert.equal(sendSchema.safeParse(base).success, false);
+  assert.equal(sendSchema.safeParse({ ...base, media: { link: "not-a-url" } }).success, false);
+  assert.equal(sendSchema.parse({ ...base, media: { link: "https://example.test/invoice.pdf", filename: "invoice.pdf" } }).media.filename, "invoice.pdf");
 });
 
 test("WhatsApp estimates add a campaign charge once and charge only billable messages", () => {

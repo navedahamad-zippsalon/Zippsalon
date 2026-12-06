@@ -34,6 +34,7 @@
     "seed:tracking-demo": "ts-node --transpile-only scripts/seed-tracking-demo.ts",
     "repair:vendor-permissions": "ts-node scripts/repair-vendor-permissions.ts",
     "backfill:vendor-onboarding": "ts-node scripts/backfill-vendor-onboarding.ts",
+    "backfill:salon-working-hours": "ts-node scripts/backfill-salon-working-hours.ts",
     "seed:staff": "ts-node scripts/seed-staff-demo.ts",
     "seed:staff:reset": "ts-node scripts/reset-staff-demo.ts"
   },
@@ -70,6 +71,7 @@
     "country-state-city": "^3.2.1",
     "date-fns": "^4.1.0",
     "dotenv": "^17.4.2",
+    "exceljs": "^4.4.0",
     "express": "^5.2.1",
     "form-data": "^4.0.5",
     "ioredis": "^5.10.1",

@@ -10,6 +10,10 @@ const numberFromEnv = (name: string, fallback: number) => {
 
 const maximumRadiusKm = numberFromEnv("CUSTOMER_NEARBY_MAX_RADIUS_KM", 100);
 const initialRadiusKm = numberFromEnv("CUSTOMER_NEARBY_INITIAL_RADIUS_KM", 5);
+const bookingSlotIntervalMinutes = Number(process.env.BOOKING_SLOT_INTERVAL_MINUTES ?? 30);
+if (!Number.isInteger(bookingSlotIntervalMinutes) || bookingSlotIntervalMinutes < 1 || bookingSlotIntervalMinutes > 1440) {
+  throw new Error("BOOKING_SLOT_INTERVAL_MINUTES must be an integer between 1 and 1440");
+}
 const configuredSteps = process.env.CUSTOMER_NEARBY_RADIUS_STEPS_KM
   ?.split(",")
   .map((step) => Number(step.trim()));
@@ -37,4 +41,5 @@ export const customerDiscoveryConfig = Object.freeze({
   maximumLimit: 50,
   autoExpand: process.env.CUSTOMER_NEARBY_AUTO_EXPAND !== "false",
   timeZone: process.env.CUSTOMER_NEARBY_TIME_ZONE || "Asia/Kolkata",
+  bookingSlotIntervalMinutes,
 });

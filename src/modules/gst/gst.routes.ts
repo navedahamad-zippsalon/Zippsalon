@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { gstController } from "./gst.controller";
-import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
+import { authenticate } from "../../common/middleware/auth.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import { updateGSTConfigSchema } from "../../validators/gst";
@@ -15,7 +15,7 @@ router.use(authenticate);
  * @swagger
  * /api/v1/gst/config/{salonId}:
  *   get:
- *     summary: Get GST configuration for a salon
+ *     summary: Get salon-scoped GST and pricing configuration
  *     tags: [GST]
  *     parameters:
  *       - in: path
@@ -33,7 +33,7 @@ router.get("/config/:salonId", validate({ params: uuidParam("salonId") }), gstCo
  * @swagger
  * /api/v1/gst/config/{salonId}:
  *   put:
- *     summary: Update GST configuration (Admin only)
+ *     summary: Update vendor-specific GST configuration and pricing mode
  *     tags: [GST]
  *     parameters:
  *       - in: path
@@ -56,6 +56,16 @@ router.get("/config/:salonId", validate({ params: uuidParam("salonId") }), gstCo
  *                 nullable: true
  *                 maxLength: 15
  *                 description: Salon GST identification number
+ *               placeOfSupplyStateCode:
+ *                 type: string
+ *                 pattern: '^\\d{2}$'
+ *                 nullable: true
+ *                 description: Two-digit Indian GST state code for the service location
+ *               pricingMode:
+ *                 type: string
+ *                 enum: [INCLUSIVE, EXCLUSIVE]
+ *                 default: EXCLUSIVE
+ *                 description: Whether configured prices already include GST
  *               sgstRate:
  *                 type: number
  *                 description: State GST rate (0-100)
@@ -70,7 +80,7 @@ router.get("/config/:salonId", validate({ params: uuidParam("salonId") }), gstCo
  */
 router.put(
   "/config/:salonId",
-  authorizeRoles("ADMIN", "SUPER_ADMIN"),
+  requirePermissionOrRoles("billing.invoice.edit", "ADMIN", "SUPER_ADMIN"),
   validate({ params: uuidParam("salonId"), body: updateGSTConfigSchema }),
   gstController.updateGSTConfig
 );

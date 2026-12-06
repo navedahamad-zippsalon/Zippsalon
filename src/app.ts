@@ -58,6 +58,14 @@ app.post("/webhooks/razorpay", webhook);
 app.use("/api/v1", languageMiddleware);
 app.use("/api/v1", v1Routes);
 
+app.use("/api", (req, res) => {
+    res.status(404).json({
+        success: false,
+        code: "API_ROUTE_NOT_FOUND",
+        message: "API endpoint not found.",
+    });
+});
+
 app.use(errorHandler);
 
 app.get("/health", (req, res) => {

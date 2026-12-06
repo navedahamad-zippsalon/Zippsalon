@@ -5,6 +5,13 @@ import { Prisma } from "@prisma/client";
 import { JsonWebTokenError, TokenExpiredError } from "jsonwebtoken";
 import { createTranslator } from "../../modules/i18n/i18n.translations";
 
+type RequestWithBillingContext = Request & {
+    user?: { userId: string; roles: string[]; salonId?: string };
+};
+
+const stringField = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value.trim() : undefined;
+
 export const errorHandler = (
     err: any,
     req: Request,
@@ -12,12 +19,41 @@ export const errorHandler = (
     next: NextFunction
 ) => {
     const t = req.t ?? createTranslator(req.language ?? "en");
+    const requestWithContext = req as RequestWithBillingContext;
+    const body = typeof req.body === "object" && req.body !== null
+        ? req.body as Record<string, unknown>
+        : {};
+    const payment = typeof body.payment === "object" && body.payment !== null
+        ? body.payment as Record<string, unknown>
+        : {};
+    const requestPath = (typeof req.originalUrl === "string" ? req.originalUrl : req.path).split("?")[0];
+    const isBillingRequest = requestPath.startsWith("/api/v1/billing");
+    const isInvoicePaymentRequest = isBillingRequest
+        && req.method === "POST"
+        && /\/invoices\/[^/]+\/payments$/.test(requestPath);
+    const prismaCode = err instanceof Prisma.PrismaClientKnownRequestError ? err.code : undefined;
     logger.error("request_error", {
         requestId: res.getHeader("X-Request-ID"),
         path: req.path,
         method: req.method,
         errorName: err?.name,
         errorMessage: err?.message,
+        ...(prismaCode ? { prismaCode } : {}),
+        ...(process.env.NODE_ENV === "development" && err?.stack ? { stack: err.stack } : {}),
+        ...(isBillingRequest ? {
+            actorId: requestWithContext.user?.userId,
+            vendorId: requestWithContext.user?.roles.includes("VENDOR")
+                ? requestWithContext.user.userId
+                : undefined,
+            salonId: requestWithContext.user?.salonId ?? stringField(body.salonId),
+            branchId: stringField(body.branchId) ?? stringField(req.query?.branchId) ?? null,
+            billId: stringField(req.params?.id)
+                ?? stringField(body.invoiceId)
+                ?? stringField(body.billId),
+            paymentMethod: stringField(body.method)
+                ?? stringField(body.paymentMethod)
+                ?? stringField(payment.method),
+        } : {}),
     });
 
     if (err instanceof ZodError) {
@@ -89,7 +125,20 @@ export const errorHandler = (
         if (err.code === "P2002") return res.status(409).json({ success: false, message: t("errors.record_conflict"), messageKey: "errors.record_conflict" });
         if (err.code === "P2025") return res.status(404).json({ success: false, message: t("errors.not_found"), messageKey: "errors.not_found" });
         if (err.code === "P2003") return res.status(400).json({ success: false, message: t("errors.invalid_related_record"), messageKey: "errors.invalid_related_record" });
-        return res.status(500).json({ success: false, message: t("errors.database_error"), messageKey: "errors.database_error" });
+        if (err.code === "P2021" || err.code === "P2022") {
+            return res.status(503).json({
+                success: false,
+                code: "DATABASE_SCHEMA_OUT_OF_SYNC",
+                message: t("errors.database_error"),
+                messageKey: "errors.database_error",
+            });
+        }
+        return res.status(500).json({
+            success: false,
+            ...(isInvoicePaymentRequest ? { code: "PAYMENT_PROCESSING_FAILED" } : {}),
+            message: t("errors.database_error"),
+            messageKey: "errors.database_error",
+        });
     }
 
     const status = Number.isInteger(err?.status) ? err.status : 500;
@@ -104,12 +153,19 @@ export const errorHandler = (
                     : status >= 500
                         ? "errors.server_error"
                         : "errors.request_failed";
+    const safeBillingMessage = isBillingRequest && status < 500 && typeof err?.code === "string"
+        ? stringField(err?.message)
+        : undefined;
 
     res.status(status).json({
         success: false,
         ...(status === 403 ? { statusCode: 403 } : {}),
-        ...(err?.code ? { code: err.code } : {}),
-        message: t(messageKey),
+        ...(err?.code
+            ? { code: err.code }
+            : isInvoicePaymentRequest && status >= 500
+                ? { code: "PAYMENT_PROCESSING_FAILED" }
+                : {}),
+        message: safeBillingMessage ?? t(messageKey),
         messageKey,
     });
 };

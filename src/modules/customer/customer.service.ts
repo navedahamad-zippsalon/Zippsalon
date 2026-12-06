@@ -28,6 +28,7 @@ const customerSelect = {
   phone: true,
   countryCode: true,
   gender: true,
+  dob: true,
   address: true,
 } as const;
 
@@ -51,7 +52,9 @@ const normalizeMobile = (mobile: string, countryCode = '+91') => {
 
 export async function findSalonCustomerByMobile(salonId: string, mobile: string, countryCode?: string) {
   const normalized = normalizeMobile(mobile, countryCode);
-  const matches = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+  let matches: Array<{ id: string }>;
+  try {
+    matches = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT u."id"
     FROM "SalonCustomer" sc
     JOIN "User" u ON u."id" = sc."userId"
@@ -65,7 +68,17 @@ export async function findSalonCustomerByMobile(salonId: string, mobile: string,
         END
       ) = ${normalized.digits}
     LIMIT 1
-  `);
+    `);
+  } catch (error) {
+    logger.error('salon_customer_lookup_failed', {
+      salonId,
+      location: 'customer.service.findSalonCustomerByMobile',
+      errorName: error instanceof Error ? error.name : undefined,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      databaseCode: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined,
+    });
+    throw error;
+  }
   if (!matches[0]) return null;
   return prisma.user.findUnique({ where: { id: matches[0].id }, select: customerSelect });
 }
@@ -88,6 +101,41 @@ const customerDetails = (input?: CustomerInput) => ({
   dob: input?.dob,
 });
 
+async function ensureSalonCustomerMapping(
+  tx: Prisma.TransactionClient,
+  salonId: string,
+  userId: string,
+  context: { requestId?: string; source?: 'BOOKING' | 'WALK_IN' | 'ONLINE' | 'WHATSAPP' },
+) {
+  try {
+    const mapping = await tx.salonCustomer.upsert({
+      where: { salonId_userId: { salonId, userId } },
+      update: {},
+      create: {
+        salonId,
+        userId,
+        ...(context.source ? { source: context.source } : {}),
+      },
+      include: { user: true },
+    });
+    if (!mapping.source && context.source) {
+      await tx.salonCustomer.update({ where: { id: mapping.id }, data: { source: context.source } });
+    }
+    return mapping;
+  } catch (error) {
+    logger.error('salon_customer_mapping_failed', {
+      requestId: context.requestId,
+      salonId,
+      userId,
+      location: 'customer.service.ensureSalonCustomerMapping',
+      errorName: error instanceof Error ? error.name : undefined,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      databaseCode: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined,
+    });
+    throw error;
+  }
+}
+
 const assertSalonAccess = async (salonId: string, actor: { userId: string; roles: string[] }) => {
   const salon = await prisma.salon.findUnique({
     where: { id: salonId },
@@ -107,16 +155,34 @@ export async function resolveSalonCustomer(
   salonId: string,
   input: CustomerInput = {},
   existingCustomerId?: string,
-  context: { requestId?: string } = {},
+  context: {
+    requestId?: string;
+    source?: 'BOOKING' | 'WALK_IN' | 'ONLINE' | 'WHATSAPP';
+  } = {},
 ) {
   const mobile = input.mobile ?? input.phone;
   const details = customerDetails(input);
 
   if (existingCustomerId) {
-    const [user, salon] = await Promise.all([
-      tx.user.findUnique({ where: { id: existingCustomerId } }),
-      tx.salon.findFirst({ where: { id: salonId, isActive: true }, select: { id: true } }),
-    ]);
+    let user;
+    let salon;
+    try {
+      [user, salon] = await Promise.all([
+        tx.user.findUnique({ where: { id: existingCustomerId } }),
+        tx.salon.findFirst({ where: { id: salonId, isActive: true }, select: { id: true } }),
+      ]);
+    } catch (error) {
+      logger.error('salon_customer_lookup_failed', {
+        requestId: context.requestId,
+        salonId,
+        customerId: existingCustomerId,
+        location: 'customer.service.resolveSalonCustomer.existingCustomer',
+        errorName: error instanceof Error ? error.name : undefined,
+        errorMessage: error instanceof Error ? error.message : String(error),
+        databaseCode: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined,
+      });
+      throw error;
+    }
     if (!user) {
       throw Object.assign(new Error('Customer not found'), { status: 404, code: 'CUSTOMER_NOT_FOUND' });
     }
@@ -126,12 +192,7 @@ export async function resolveSalonCustomer(
     if (mobile && normalizeMobile(user.phone, user.countryCode).normalizedMobile !== normalizeMobile(mobile, input.countryCode).normalizedMobile) {
       throw Object.assign(new Error('Customer ID does not match the supplied mobile number'), { status: 400, code: 'CUSTOMER_MOBILE_MISMATCH' });
     }
-    const mapping = await tx.salonCustomer.upsert({
-      where: { salonId_userId: { salonId, userId: existingCustomerId } },
-      update: {},
-      create: { salonId, userId: existingCustomerId },
-      include: { user: true },
-    });
+    const mapping = await ensureSalonCustomerMapping(tx, salonId, existingCustomerId, context);
     return { customer: await updateCustomerDetails(tx, mapping.user, details), created: false };
   }
 
@@ -142,7 +203,7 @@ export async function resolveSalonCustomer(
 
   try {
     await tx.$queryRaw<Array<{ lockResult: string }>>(Prisma.sql`
-      SELECT pg_advisory_xact_lock(hashtext(${`salon-customer:${salonId}:${normalized.digits}`})::bigint)::text AS "lockResult"
+      SELECT pg_advisory_xact_lock(hashtext(${`customer-mobile:${normalized.digits}`})::bigint)::text AS "lockResult"
     `);
   } catch (error) {
     logger.error('salon_customer_advisory_lock_failed', {
@@ -154,12 +215,12 @@ export async function resolveSalonCustomer(
     throw error;
   }
 
-  const matches = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+  let matches: Array<{ id: string }>;
+  try {
+    matches = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT u."id"
-    FROM "SalonCustomer" sc
-    JOIN "User" u ON u."id" = sc."userId"
-    WHERE sc."salonId" = ${salonId}
-      AND (
+    FROM "User" u
+    WHERE (
         CASE
           WHEN left(u."phone", 1) = '+'
             THEN regexp_replace(u."phone", '[^0-9]', '', 'g')
@@ -167,12 +228,38 @@ export async function resolveSalonCustomer(
             || regexp_replace(regexp_replace(u."phone", '[^0-9]', '', 'g'), '^0+', '', 'g')
         END
       ) = ${normalized.digits}
+      AND (
+        u."source"::text = 'CUSTOMER'
+        OR EXISTS (SELECT 1 FROM "SalonCustomer" sc WHERE sc."userId" = u."id")
+        OR EXISTS (
+          SELECT 1
+          FROM "UserRole" ur
+          JOIN "Role" r ON r."id" = ur."roleId"
+          WHERE ur."userId" = u."id" AND r."name" = 'CUSTOMER'
+        )
+      )
+    ORDER BY CASE WHEN EXISTS (
+      SELECT 1 FROM "SalonCustomer" local_sc
+      WHERE local_sc."salonId" = ${salonId} AND local_sc."userId" = u."id"
+    ) THEN 0 ELSE 1 END, u."createdAt" ASC
     LIMIT 1
-  `);
+    `);
+  } catch (error) {
+    logger.error('salon_customer_lookup_failed', {
+      requestId: context.requestId,
+      salonId,
+      location: 'customer.service.resolveSalonCustomer.mobile',
+      errorName: error instanceof Error ? error.name : undefined,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      databaseCode: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined,
+    });
+    throw error;
+  }
 
   if (matches[0]) {
     const user = await tx.user.findUniqueOrThrow({ where: { id: matches[0].id } });
-    return { customer: await updateCustomerDetails(tx, user, details), created: false };
+    const mapping = await ensureSalonCustomerMapping(tx, salonId, user.id, context);
+    return { customer: await updateCustomerDetails(tx, mapping.user, details), created: false };
   }
 
   if (details.email) {
@@ -182,22 +269,35 @@ export async function resolveSalonCustomer(
     }
   }
 
-  const customer = await tx.user.create({
-    data: {
-      firstName: details.firstName || 'Guest',
-      lastName: details.lastName || null,
-      email: details.email || `guest-${crypto.randomUUID()}@guest.zippsalon.local`,
-      phone: normalized.phone,
-      countryCode: normalized.countryCode,
-      password: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12),
-      passwordConfigured: false,
-      source: 'CUSTOMER',
-      gender: details.gender,
-      address: details.address || null,
-      dob: details.dob,
-    },
-  });
-  await tx.salonCustomer.create({ data: { salonId, userId: customer.id } });
+  let customer;
+  try {
+    customer = await tx.user.create({
+      data: {
+        firstName: details.firstName || 'Guest',
+        lastName: details.lastName || null,
+        email: details.email || `guest-${crypto.randomUUID()}@guest.zippsalon.local`,
+        phone: normalized.phone,
+        countryCode: normalized.countryCode,
+        password: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12),
+        passwordConfigured: false,
+        source: 'CUSTOMER',
+        gender: details.gender,
+        address: details.address || null,
+        dob: details.dob,
+      },
+    });
+  } catch (error) {
+    logger.error('salon_customer_creation_failed', {
+      requestId: context.requestId,
+      salonId,
+      location: 'customer.service.resolveSalonCustomer.createUser',
+      errorName: error instanceof Error ? error.name : undefined,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      databaseCode: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined,
+    });
+    throw error;
+  }
+  await ensureSalonCustomerMapping(tx, salonId, customer.id, context);
   const role = await tx.role.upsert({ where: { name: 'CUSTOMER' }, update: {}, create: { name: 'CUSTOMER' } });
   await tx.userRole.create({ data: { userId: customer.id, roleId: role.id } });
   return { customer, created: true };

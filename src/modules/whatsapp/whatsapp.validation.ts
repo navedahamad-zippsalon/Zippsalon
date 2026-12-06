@@ -15,4 +15,19 @@ export const campaignSchema = scopeSchema.extend({ vendorId: z.string().uuid().o
   }
 });
 export const campaignPreviewSchema = scopeSchema.extend({ templateId: z.string().uuid(), connectionId: z.string().uuid(), audienceType: z.enum(["ALL", "OPTED_IN", "TAGGED", "CUSTOM"]).default("ALL"), contactIds: z.array(z.string().uuid()).optional(), variables: z.any().optional() });
-export const sendSchema = z.object({ connectionId: z.string().uuid(), contactId: z.string().uuid(), templateId: z.string().uuid().optional(), variables: z.any().optional(), messageType: z.enum(["TEXT", "TEMPLATE", "IMAGE", "VIDEO", "DOCUMENT", "AUDIO", "INTERACTIVE"]), messageBody: z.string().optional() });
+export const sendSchema = z.object({
+  connectionId: z.string().uuid(),
+  contactId: z.string().uuid(),
+  templateId: z.string().uuid().optional(),
+  variables: z.any().optional(),
+  media: z.object({
+    link: z.string().url(),
+    filename: z.string().trim().min(1).max(255).optional(),
+  }).optional(),
+  messageType: z.enum(["TEXT", "TEMPLATE", "IMAGE", "VIDEO", "DOCUMENT", "AUDIO", "INTERACTIVE"]),
+  messageBody: z.string().max(4096).optional(),
+}).superRefine((message, context) => {
+  if (message.messageType === "DOCUMENT" && !message.media) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["media"], message: "A document link is required for document messages." });
+  }
+});

@@ -18183,6 +18183,59 @@ Object.assign(openapiPaths, {
   "/api/v1/branches": {
     get: { tags: ["Salons"], summary: "Search branches by salon or vendor", security: bearer, parameters: [{ name: "vendorId", in: "query", schema: { type: "string", format: "uuid" } }, { name: "salonId", in: "query", schema: { type: "string", format: "uuid" } }, { name: "search", in: "query", schema: { type: "string" } }, { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } }], responses: { "200": ok, ...errors } },
   },
+  "/api/v1/branches/{branchId}/working-hours": {
+    get: {
+      tags: ["Salons"],
+      summary: "Get or initialize a branch's weekly working hours",
+      security: bearer,
+      parameters: [{ name: "branchId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+      responses: { "200": ok, ...errors },
+    },
+    put: {
+      tags: ["Salons"],
+      summary: "Save a branch's complete weekly working hours",
+      security: bearer,
+      parameters: [{ name: "branchId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["workingHours"],
+              properties: {
+                workingHours: {
+                  type: "array",
+                  minItems: 7,
+                  maxItems: 7,
+                  items: {
+                    type: "object",
+                    required: ["dayOfWeek", "isOpen"],
+                    properties: {
+                      dayOfWeek: { type: "string", enum: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"] },
+                      isOpen: { type: "boolean" },
+                      openTime: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
+                      closeTime: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      responses: { "200": ok, ...errors },
+    },
+  },
+  "/api/v1/branches/{branchId}/working-hours/initialize": {
+    post: {
+      tags: ["Salons"],
+      summary: "Initialize missing branch working hours without overwriting existing days",
+      security: bearer,
+      parameters: [{ name: "branchId", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+      responses: { "200": ok, ...errors },
+    },
+  },
 });
 
 Object.assign(openapiSchemas, {

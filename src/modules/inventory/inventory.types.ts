@@ -24,6 +24,7 @@ export type InventoryQuery = {
   staffId?: string;
   serviceId?: string;
   type?: string;
+  transactionTypes?: string[];
   stockStatus?: string;
   sortBy?: string;
   sortOrder?: string;

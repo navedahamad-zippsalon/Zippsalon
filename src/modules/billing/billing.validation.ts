@@ -1,4 +1,4 @@
-import { BillingInvoiceStatus, BillingPaymentStatus, PaymentMethod } from "@prisma/client";
+import { BillingInvoiceStatus, BillingPaymentStatus, BookingStatus, PaymentMethod } from "@prisma/client";
 import { z } from "zod";
 
 const dateValue = z.string().datetime({ offset: true });
@@ -27,7 +27,14 @@ const invoicePayment = z.object({
   idempotencyKey: z.string().trim().min(8).max(120).optional(),
 });
 
+export const invoiceWhatsAppShareSchema = z.object({
+  templateId: z.string().uuid().optional(),
+  variables: z.any().optional(),
+  idempotencyKey: z.string().trim().min(8).max(120).optional(),
+});
+
 export const invoiceIdParamsSchema = z.object({ id: z.string().uuid() });
+export const invoiceShareTokenParamsSchema = z.object({ token: z.string().min(100).max(200) });
 export const bookingIdParamsSchema = z.object({ bookingId: z.string().uuid() });
 export const bookingSearchQuerySchema = z.preprocess((value) => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
@@ -49,7 +56,61 @@ export const bookingSearchQuerySchema = z.preprocess((value) => {
 }).refine((value) => Boolean(value.bookingNumber || value.search || value.mobile || value.appointmentDate), {
   message: "bookingNumber, search, mobile, or appointmentDate is required",
 }));
-export const customerSearchQuerySchema = z.object({
+export const billingBookingsQuerySchema = z.object({
+  search: z.string().trim().min(1).max(160).optional(),
+  customerId: z.string().uuid().optional(),
+  bookingId: z.string().trim().min(1).max(100).optional(),
+  bookingNumber: z.string().trim().min(1).max(100).optional(),
+  phone: z.string().trim().min(5).max(30)
+    .refine((value) => value.replace(/\D/g, "").length >= 5, "Enter at least five digits for a mobile number.")
+    .optional(),
+  mobile: z.string().trim().min(5).max(30)
+    .refine((value) => value.replace(/\D/g, "").length >= 5, "Enter at least five digits for a mobile number.")
+    .optional(),
+  name: z.string().trim().min(1).max(160).optional(),
+  customerName: z.string().trim().min(1).max(160).optional(),
+  bookingDate: invoiceDateFilter.optional(),
+  startDate: invoiceDateFilter.optional(),
+  endDate: invoiceDateFilter.optional(),
+  status: z.nativeEnum(BookingStatus).optional(),
+  bookingStatus: z.nativeEnum(BookingStatus).optional(),
+  paymentStatus: z.enum(["UNPAID", "PARTIALLY_PAID", "PAID", "REFUNDED", "PARTIALLY_REFUNDED"]).optional(),
+  invoiceStatus: z.nativeEnum(BillingInvoiceStatus).optional(),
+  unbilledOnly: z.coerce.boolean().optional(),
+  salonId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+}).refine((value) => !value.status || !value.bookingStatus || value.status === value.bookingStatus, {
+  message: "status and bookingStatus must match when both are supplied.",
+}).refine((value) => !value.startDate || !value.endDate || new Date(value.startDate) <= new Date(value.endDate), {
+  message: "startDate must not be after endDate.",
+});
+export const bookingBillingSearchQuerySchema = billingBookingsQuerySchema.refine((value) =>
+  Boolean(value.search || value.phone || value.mobile || value.name || value.customerName || value.bookingId || value.bookingNumber || value.customerId), {
+  message: "Provide a customer name, mobile number, booking number, or customer ID to search.",
+});
+export const pendingBookingsQuerySchema = z.object({
+  search: z.string().trim().min(1).max(160).optional(),
+  mobile: z.string().trim().min(5).max(30).optional(),
+  appointmentDate: invoiceDateFilter.optional(),
+  startDate: invoiceDateFilter.optional(),
+  endDate: invoiceDateFilter.optional(),
+  salonId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+}).refine((value) => !value.startDate || !value.endDate || new Date(value.startDate) <= new Date(value.endDate), {
+  message: "startDate must not be after endDate.",
+});
+export const customerSearchQuerySchema = z.preprocess((value) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const input = value as Record<string, unknown>;
+  return input.search === undefined && typeof input.q === "string"
+    ? { ...input, search: input.q }
+    : input;
+}, z.object({
+  customerId: z.string().uuid().optional(),
   search: z.string().trim().min(1).max(160).optional(),
   name: z.string().trim().min(1).max(160).optional(),
   mobile: z.string().trim().min(5).max(30)
@@ -59,8 +120,20 @@ export const customerSearchQuerySchema = z.object({
   branchId: z.string().uuid().optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-}).refine((value) => Boolean(value.search || value.name || value.mobile), {
-  message: "search, name, or mobile is required",
+}).refine((value) => Boolean(value.customerId || value.search || value.name || value.mobile), {
+  message: "customerId, search, name, or mobile is required",
+}));
+export const couponValidationSchema = z.object({
+  code: z.string().trim().min(1).max(100),
+  customerId: z.string().uuid(),
+  items: z.array(z.object({
+    serviceId: z.string().uuid().optional(),
+    variantId: z.string().uuid().optional(),
+    quantity: z.number().int().positive().max(10000).default(1),
+  }).refine((item) => Boolean(item.serviceId || item.variantId) && !(item.serviceId && item.variantId), {
+    message: "Each coupon item must reference one service or product variant.",
+  })).min(1).max(100),
+  branchId: z.string().uuid().optional(),
 });
 
 export const customerHistoryQuerySchema = z.object({
@@ -74,53 +147,133 @@ export const customerHistoryQuerySchema = z.object({
   message: "startDate must not be after endDate.",
 });
 
+export const customerBookingsQuerySchema = z.object({
+  salonId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
+  startDate: invoiceDateFilter.optional(),
+  endDate: invoiceDateFilter.optional(),
+  status: z.nativeEnum(BookingStatus).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+}).refine((value) => !value.startDate || !value.endDate || new Date(value.startDate) <= new Date(value.endDate), {
+  message: "startDate must not be after endDate.",
+});
+
 export const customerIdParamsSchema = z.object({ customerId: z.string().uuid() });
 
 const bookingInvoiceSchema = z.object({
   source: z.literal("BOOKING"),
   bookingId: z.string().uuid(),
   discountAmount: monetaryAmount.optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
   couponCode: z.string().trim().min(1).max(100).optional(),
   notes: z.string().trim().max(1000).optional(),
-  taxType: z.enum(["CGST_SGST", "IGST"]).default("CGST_SGST"),
+  taxType: z.enum(["CGST_SGST", "IGST"]).optional(),
   applyGst: z.boolean().optional(),
+  finalize: z.boolean().optional(),
+  payment: invoicePayment.optional(),
+  additionalServices: z.array(z.object({
+    serviceId: z.string().uuid(),
+    quantity: z.number().int().positive().max(10000),
+    staffId: z.string().uuid().optional(),
+    discountAmount: monetaryAmount.optional(),
+    discountPercent: z.number().min(0).max(100).optional(),
+  }).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+    message: "Specify either a flat line discount or a percentage discount, not both.",
+  })).max(100).default([]),
   additionalProducts: z.array(z.object({
     variantId: z.string().uuid(),
     quantity: z.number().int().positive().max(10000),
+    staffId: z.string().uuid().optional(),
+    discountAmount: monetaryAmount.optional(),
+    discountPercent: z.number().min(0).max(100).optional(),
+  }).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+    message: "Specify either a flat line discount or a percentage discount, not both.",
   })).max(100).default([]),
+}).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+  message: "Specify either a flat invoice discount or a percentage discount, not both.",
+}).superRefine((value, context) => {
+  const serviceIds = value.additionalServices.map(({ serviceId }) => serviceId);
+  if (new Set(serviceIds).size !== serviceIds.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["additionalServices"],
+      message: "Each additional service may only appear once; use quantity for multiple units.",
+    });
+  }
 });
 
 const independentInvoiceSchema = z.object({
   source: z.literal("INDEPENDENT"),
   customer: z.object({
-    name: z.string().trim().min(1).max(160),
-    mobile: z.string().trim().min(5).max(30),
+    customerId: z.string().uuid().optional(),
+    name: z.string().trim().min(1).max(160).optional(),
+    mobile: z.string().trim().min(5).max(30).optional(),
     email: z.string().trim().email().max(254).optional(),
     address: z.string().trim().max(500).optional(),
+  }).refine((value) => Boolean(value.customerId || (value.name && value.mobile)), {
+    message: "Select an existing customer or provide their name and mobile number.",
   }),
   items: z.array(z.object({
-    name: z.string().trim().min(1).max(200),
+    name: z.string().trim().min(1).max(200).optional(),
     category: z.string().trim().max(120).optional(),
     itemType: z.enum(["SERVICE", "PRODUCT"]).optional().default("SERVICE"),
+    serviceId: z.string().uuid().optional(),
     productId: z.string().uuid().optional(),
     variantId: z.string().uuid().optional(),
     staffId: z.string().uuid().optional(),
     sku: z.string().trim().max(100).optional(),
     quantity: z.number().int().positive().max(10000).default(1),
-    unitPrice: monetaryAmount,
+    unitPrice: monetaryAmount.optional(),
+    discountAmount: monetaryAmount.optional(),
+    discountPercent: z.number().min(0).max(100).optional(),
+  }).refine((value) => Boolean(value.name || value.serviceId || value.variantId)
+    && (value.unitPrice !== undefined || value.serviceId !== undefined || value.variantId !== undefined)
+    && !(value.discountAmount !== undefined && value.discountPercent !== undefined)
+    && !(value.serviceId && value.variantId)
+    && (!value.serviceId || value.itemType !== "PRODUCT")
+    && (!value.variantId || value.itemType === "PRODUCT"), {
+    message: "Each line needs a name or catalogue item and either a unit price or a catalogue reference; specify only one discount type.",
   })).min(1).max(100),
   discountAmount: monetaryAmount.optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
+  couponCode: z.string().trim().min(1).max(100).optional(),
   notes: z.string().trim().max(1000).optional(),
-  taxType: z.enum(["CGST_SGST", "IGST"]).default("CGST_SGST"),
+  taxType: z.enum(["CGST_SGST", "IGST"]).optional(),
   applyGst: z.boolean().optional(),
+  finalize: z.boolean().optional(),
   payment: invoicePayment.optional(),
+}).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+  message: "Specify either a flat invoice discount or a percentage discount, not both.",
+}).superRefine((value, context) => {
+  for (const reference of ["serviceId", "variantId"] as const) {
+    const seen = new Set<string>();
+    value.items.forEach((item, index) => {
+      const id = item[reference];
+      if (!id) return;
+      if (seen.has(id)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["items", index, reference],
+          message: "A catalogue item may only appear once; use quantity for multiple units.",
+        });
+      }
+      seen.add(id);
+    });
+  }
 });
 
 export const createInvoiceSchema = z.preprocess((value) => {
-  if (typeof value === "object" && value !== null && "source" in value === false && "bookingId" in value) {
-    return { ...value, source: "BOOKING" };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const input = value as Record<string, unknown>;
+  const normalized = { ...input };
+  if (input.gstEnabled !== undefined) {
+    normalized.applyGst = input.applyGst === undefined || input.applyGst === input.gstEnabled
+      ? input.gstEnabled
+      : "__conflicting_gst_toggle__";
   }
-  return value;
+  if (input.source === undefined && "bookingId" in input) normalized.source = "BOOKING";
+  return normalized;
 }, z.discriminatedUnion("source", [bookingInvoiceSchema, independentInvoiceSchema]));
 
 export const invoiceListQuerySchema = z.object({
@@ -130,11 +283,13 @@ export const invoiceListQuerySchema = z.object({
   salonId: z.string().uuid().optional(),
   branchId: z.string().uuid().optional(),
   status: z.nativeEnum(BillingInvoiceStatus).optional(),
+  invoiceStatus: z.nativeEnum(BillingInvoiceStatus).optional(),
   paymentStatus: z.preprocess(
     (value) => value === "PARTIAL" ? BillingPaymentStatus.PARTIALLY_PAID : value,
     z.nativeEnum(BillingPaymentStatus).optional(),
   ),
   bookingId: z.string().trim().max(100).optional(),
+  customerId: z.string().uuid().optional(),
   customerName: z.string().trim().max(160).optional(),
   mobile: z.string().trim().max(30).optional(),
   paymentMethod: z.preprocess(
@@ -143,6 +298,8 @@ export const invoiceListQuerySchema = z.object({
   ),
   startDate: invoiceDateFilter.optional(),
   endDate: invoiceDateFilter.optional(),
+}).refine((value) => !value.status || !value.invoiceStatus || value.status === value.invoiceStatus, {
+  message: "status and invoiceStatus must match when both are supplied.",
 });
 
 export const billingDashboardQuerySchema = z.object({
@@ -181,11 +338,19 @@ const invoiceRevisionChangeSchema = z.discriminatedUnion("action", [
     staffId: z.string().uuid().optional(),
     unitPrice: monetaryAmount.optional(),
     discountAmount: monetaryAmount.optional(),
+    discountPercent: z.number().min(0).max(100).optional(),
+  }).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+    message: "Specify either a flat line discount or a percentage discount, not both.",
   }),
   z.object({
     action: z.literal("ADD_PRODUCT"),
     variantId: z.string().uuid(),
     quantity: z.number().int().positive().max(10000).default(1),
+    staffId: z.string().uuid().optional(),
+    discountAmount: monetaryAmount.optional(),
+    discountPercent: z.number().min(0).max(100).optional(),
+  }).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+    message: "Specify either a flat line discount or a percentage discount, not both.",
   }),
   z.object({
     action: z.literal("UPDATE"),
@@ -194,19 +359,36 @@ const invoiceRevisionChangeSchema = z.discriminatedUnion("action", [
     staffId: z.string().uuid().nullable().optional(),
     unitPrice: monetaryAmount.optional(),
     discountAmount: monetaryAmount.optional(),
-  }).refine((value) => Object.keys(value).some((key) => key !== "action" && key !== "itemId"), "Provide at least one invoice item field to update."),
+    discountPercent: z.number().min(0).max(100).optional(),
+  }).refine((value) => Object.keys(value).some((key) => key !== "action" && key !== "itemId")
+    && (value.discountAmount === undefined || value.discountPercent === undefined), "Provide valid item changes and only one discount type."),
   z.object({ action: z.literal("REMOVE"), itemId: z.string().uuid() }),
 ]);
 
-export const invoiceRevisionSchema = z.object({
+export const invoiceRevisionSchema = z.preprocess((value) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const input = value as Record<string, unknown>;
+  if (input.gstEnabled === undefined) return value;
+  return {
+    ...input,
+    applyGst: input.applyGst === undefined || input.applyGst === input.gstEnabled
+      ? input.gstEnabled
+      : "__conflicting_gst_toggle__",
+  };
+}, z.object({
   reason: z.string().trim().min(3).max(500),
-  changes: z.array(invoiceRevisionChangeSchema).min(1).max(100),
+  changes: z.array(invoiceRevisionChangeSchema).max(100).default([]),
+  applyGst: z.boolean().optional(),
+  taxType: z.enum(["CGST_SGST", "IGST"]).optional(),
+  couponCode: z.string().trim().min(1).max(100).nullable().optional(),
+}).refine((value) => value.changes.length > 0 || value.applyGst !== undefined || value.couponCode !== undefined, {
+  message: "Add at least one invoice item change or update the GST or coupon setting.",
 }).refine((value) => {
   const itemIds = value.changes
     .filter((change) => change.action === "UPDATE" || change.action === "REMOVE")
     .map((change) => change.itemId);
   return new Set(itemIds).size === itemIds.length;
-}, "Each existing invoice item may only be changed once per revision.");
+}, "Each existing invoice item may only be changed once per revision."));
 
 export const createInvoicePaymentSchema = z.object({
   amount: positiveMonetaryAmount,
@@ -226,9 +408,23 @@ export const invoicePaymentQuerySchema = z.object({
 
 export const invoiceRefundSchema = z.object({
   paymentId: z.string().uuid(),
-  amount: z.number().positive().or(z.string().regex(/^\d+(\.\d{1,2})?$/)).optional(),
+  amount: positiveMonetaryAmount.optional(),
   reason: z.string().trim().min(3).max(500),
   idempotencyKey: z.string().trim().min(8).max(120),
+});
+
+export const invoiceCreditNoteSchema = z.object({
+  amount: positiveMonetaryAmount.optional(),
+  reason: z.string().trim().min(3).max(500),
+  items: z.array(z.object({
+    invoiceItemId: z.string().uuid(),
+    quantity: z.number().int().positive().max(10000),
+  })).max(100).optional(),
+  idempotencyKey: z.string().trim().min(8).max(120),
+}).refine((value) => !value.items || new Set(value.items.map((item) => item.invoiceItemId)).size === value.items.length, {
+  message: "Each invoice item may only appear once in a credit note.",
+}).refine((value) => value.amount !== undefined || Boolean(value.items?.length), {
+  message: "Provide a credit amount or credited invoice items.",
 });
 
 export const upsellServicesQuerySchema = z.object({ bookingId: z.string().uuid() });
@@ -238,7 +434,10 @@ const upsellServiceItems = z.array(z.object({
   quantity: z.number().int().positive().max(100).default(1),
   unitPrice: monetaryAmount.optional(),
   discountAmount: monetaryAmount.optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
   staffId: z.string().uuid().optional(),
+}).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+  message: "Specify either a flat line discount or a percentage discount, not both.",
 })).min(1).max(50);
 
 export const addUpsellServicesSchema = z.preprocess((value) => {
@@ -250,6 +449,42 @@ export const addUpsellServicesSchema = z.preprocess((value) => {
 }, z.object({
   items: upsellServiceItems,
 }));
+const invoiceServiceAdditionItems = z.array(z.object({
+  serviceId: z.string().uuid(),
+  quantity: z.number().int().positive().max(10000).default(1),
+  staffId: z.string().uuid().optional(),
+})).min(1).max(100);
+const invoiceProductAdditionItems = z.array(z.object({
+  variantId: z.string().uuid(),
+  quantity: z.number().int().positive().max(10000).default(1),
+  staffId: z.string().uuid().optional(),
+})).min(1).max(100);
+function rejectDuplicateInvoiceAdditions<T extends { serviceId?: string; variantId?: string }>(
+  value: { items: T[] },
+  context: z.RefinementCtx,
+) {
+  for (const reference of ["serviceId", "variantId"] as const) {
+    const seen = new Set<string>();
+    value.items.forEach((item, index) => {
+      const id = item[reference];
+      if (!id) return;
+      if (seen.has(id)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["items", index, reference],
+          message: "A catalogue item may only appear once; use quantity for multiple units.",
+        });
+      }
+      seen.add(id);
+    });
+  }
+}
+export const addInvoiceServicesSchema = z.object({
+  items: invoiceServiceAdditionItems,
+}).superRefine(rejectDuplicateInvoiceAdditions);
+export const addInvoiceProductsSchema = z.object({
+  items: invoiceProductAdditionItems,
+}).superRefine(rejectDuplicateInvoiceAdditions);
 export const upsellInvoiceItemParamsSchema = z.object({ id: z.string().uuid(), itemId: z.string().uuid() });
 export const upsellRecommendationsSchema = z.object({
   salonId: z.string().uuid(),

@@ -8,6 +8,7 @@ const {
 const { createBookingSchema } = require("../dist/validators/bookings");
 const { customerBookingCreateSchema, customerBookingCancellationSchema } = require("../dist/validators/bookings");
 const { loginSchema } = require("../dist/modules/auth/auth.validation");
+const { customerSearchQuerySchema } = require("../dist/modules/billing/billing.validation");
 const { resolveSalonCustomer } = require("../dist/modules/customer/customer.service");
 const { customerService } = require("../dist/modules/customer/customer.service");
 const { customerController } = require("../dist/modules/customer/customer.controller");
@@ -96,6 +97,9 @@ test("guest booking customer resolution casts the advisory lock's void result be
     user: {
       findUniqueOrThrow: async () => customer,
     },
+    salonCustomer: {
+      upsert: async () => ({ id: "salon-customer", source: "BOOKING", user: customer }),
+    },
   };
 
   const result = await resolveSalonCustomer(tx, salonId, { mobile: "9876543210" });
@@ -104,6 +108,54 @@ test("guest booking customer resolution casts the advisory lock's void result be
   assert.equal(result.created, false);
   assert.equal(rawQueries.length, 2);
   assert.match(rawQueries[0].sql, /pg_advisory_xact_lock[\s\S]*::text/);
+});
+
+test("booking reuses a customer from another salon and creates only the missing salon mapping", async () => {
+  const otherSalonId = "6ba7b812-9dad-11d1-80b4-00c04fd430c8";
+  const customer = {
+    id: staffId,
+    firstName: "Asha",
+    lastName: "Sharma",
+    email: "asha@example.com",
+    phone: "9876543210",
+    countryCode: "+91",
+    gender: null,
+    address: null,
+    dob: null,
+  };
+  const rawQueries = [];
+  let mappingArgs;
+  const tx = {
+    $queryRaw: async (query) => {
+      rawQueries.push(query);
+      return query.sql.includes("pg_advisory_xact_lock")
+        ? [{ lockResult: "" }]
+        : [{ id: customer.id }];
+    },
+    user: { findUniqueOrThrow: async () => customer },
+    salonCustomer: {
+      upsert: async (args) => {
+        mappingArgs = args;
+        return { id: "new-salon-customer", source: "BOOKING", user: customer };
+      },
+    },
+  };
+
+  const result = await resolveSalonCustomer(
+    tx,
+    otherSalonId,
+    { mobile: "9876543210", countryCode: "+91" },
+    undefined,
+    { source: "BOOKING" },
+  );
+
+  assert.equal(result.customer.id, customer.id);
+  assert.equal(result.created, false);
+  assert.deepEqual(mappingArgs.where.salonId_userId, { salonId: otherSalonId, userId: customer.id });
+  assert.equal(rawQueries.length, 2);
+  assert.match(rawQueries[1].sql, /FROM "User" u/);
+  assert.match(rawQueries[1].sql, /FROM "SalonCustomer" sc/);
+  assert.ok(rawQueries[0].values.some((value) => String(value).startsWith("customer-mobile:")));
 });
 
 test("existing customers get a unique salon mapping on first booking", async () => {
@@ -139,6 +191,39 @@ test("existing customers get a unique salon mapping on first booking", async () 
   assert.equal(result.created, false);
   assert.deepEqual(upsertArgs.where.salonId_userId, { salonId, userId: user.id });
   assert.deepEqual(upsertArgs.create, { salonId, userId: user.id });
+});
+
+test("booking source is retained on an existing salon-customer relationship", async () => {
+  const user = {
+    id: staffId,
+    firstName: "Asha",
+    lastName: null,
+    email: "asha@example.com",
+    phone: "9876543210",
+    countryCode: "+91",
+    gender: null,
+    address: null,
+    dob: null,
+  };
+  let updateArgs;
+  const tx = {
+    user: {
+      findUnique: async () => user,
+      findUniqueOrThrow: async () => user,
+    },
+    salon: { findFirst: async () => ({ id: salonId }) },
+    salonCustomer: {
+      upsert: async () => ({ id: "salon-customer", source: null, user }),
+      update: async (args) => { updateArgs = args; },
+    },
+  };
+
+  await resolveSalonCustomer(tx, salonId, {}, user.id, { source: "BOOKING" });
+
+  assert.deepEqual(updateArgs, {
+    where: { id: "salon-customer" },
+    data: { source: "BOOKING" },
+  });
 });
 
 test("customer creation sanitizes Prisma errors and returns the request ID", async () => {
@@ -219,6 +304,43 @@ test("booking creation sanitizes Prisma errors and returns the request ID", asyn
   assert.doesNotMatch(JSON.stringify(responseBody), /Prisma|deserialize|P2010/i);
 });
 
+test("booking constraint conflicts return an actionable safe response", async () => {
+  const originalCreateBooking = bookingService.createBooking;
+  let statusCode;
+  let responseBody;
+  bookingService.createBooking = async () => {
+    throw Object.assign(new Error("Unique constraint failed on SalonCustomer"), { code: "P2002" });
+  };
+  const req = {
+    params: { salonId },
+    body: {},
+    user: { userId: staffId, roles: ["VENDOR"] },
+    header: () => undefined,
+  };
+  const res = {
+    getHeader: () => undefined,
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    json(body) {
+      responseBody = body;
+      return this;
+    },
+  };
+
+  try {
+    await bookingController.createBooking(req, res);
+  } finally {
+    bookingService.createBooking = originalCreateBooking;
+  }
+
+  assert.equal(statusCode, 409);
+  assert.equal(responseBody.code, "BOOKING_CONFLICT");
+  assert.match(responseBody.message, /Refresh availability and try again/);
+  assert.doesNotMatch(JSON.stringify(responseBody), /Prisma|SalonCustomer|P2002/i);
+});
+
 test("booking accepts existing customer IDs and backward-compatible customerData payloads", () => {
   const base = {
     staffId,
@@ -227,7 +349,7 @@ test("booking accepts existing customer IDs and backward-compatible customerData
   };
   assert.equal(createBookingSchema.parse({
     ...base,
-    customer: { mobile: "9876543210" },
+    customer: { mobile: "9876543210", fullName: "Ada Lovelace", age: 36 },
   }).customer.mobile, "9876543210");
   assert.equal(createBookingSchema.parse({
     ...base,
@@ -235,6 +357,21 @@ test("booking accepts existing customer IDs and backward-compatible customerData
     customerData: { phone: "9876543210" },
   }).customerId, staffId);
   assert.throws(() => createBookingSchema.parse(base));
+  assert.throws(() => createBookingSchema.parse({
+    ...base,
+    customer: { mobile: "9876543210", dob: "2026-02-31" },
+  }));
+  assert.equal(createBookingSchema.parse({
+    ...base,
+    customer: { mobile: "9876543210", dob: "1990-06-18" },
+  }).customer.dob, "1990-06-18");
+});
+
+test("billing customer search accepts an explicit customer ID", () => {
+  assert.equal(customerSearchQuerySchema.parse({
+    customerId: salonId,
+  }).customerId, salonId);
+  assert.throws(() => customerSearchQuerySchema.parse({ page: 1 }));
 });
 
 test("booking staff is optional and available-staff sentinels are normalized", () => {

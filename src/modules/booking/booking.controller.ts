@@ -202,10 +202,32 @@ export const bookingController = {
       const result = await bookingService.createBooking(salonId, req.body, req.user, undefined, requestId || undefined);
       res.status(201).json({ success: true, data: result });
     } catch (error: any) {
+      const databaseFailures: Record<string, { status: number; code: string; message: string }> = {
+        P2002: {
+          status: 409,
+          code: 'BOOKING_CONFLICT',
+          message: 'A booking or customer record conflicts with another request. Refresh availability and try again.',
+        },
+        P2003: {
+          status: 400,
+          code: 'INVALID_BOOKING_REFERENCE',
+          message: 'A selected salon, branch, customer, staff member, or service is no longer available.',
+        },
+        P2025: {
+          status: 404,
+          code: 'BOOKING_REFERENCE_NOT_FOUND',
+          message: 'A selected booking or customer record could not be found. Refresh and try again.',
+        },
+        P2034: {
+          status: 409,
+          code: 'BOOKING_SLOT_CONFLICT',
+          message: 'Booking availability changed while saving. Refresh availability and try again.',
+        },
+      };
+      const databaseFailure = databaseFailures[error?.code];
       const status = error?.status
-        ?? (error?.code === 'P2002' || error?.code === 'P2034' ? 409
-          : error?.code === 'P2025' ? 404
-            : error?.code === 'P2003' ? 400 : 500);
+        ?? databaseFailure?.status
+        ?? 500;
       logger.error('booking_creation_failed', {
         requestId: requestId || undefined,
         salonId: req.params.salonId,
@@ -213,11 +235,12 @@ export const bookingController = {
         location: 'booking.service.createBooking',
         errorName: error?.name,
         errorCode: error?.code,
+        errorMessage: error instanceof Error ? error.message : String(error),
       });
       res.status(status).json({
         success: false,
-        code: status >= 500 ? 'BOOKING_CREATE_FAILED' : error?.code,
-        message: status >= 500 ? 'Unable to save booking right now.' : error?.message ?? 'Invalid booking information.',
+        code: status >= 500 ? 'BOOKING_CREATE_FAILED' : databaseFailure?.code ?? error?.code,
+        message: status >= 500 ? 'Unable to save booking right now.' : databaseFailure?.message ?? error?.message ?? 'Invalid booking information.',
         ...(requestId ? { requestId } : {}),
       });
     }

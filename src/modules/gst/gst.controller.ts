@@ -11,10 +11,11 @@ export const gstController = {
   async getGSTConfig(req: AuthRequest, res: Response) {
     try {
       const salonId = req.params.salonId as string;
-
-      const isAdmin = req.user?.roles.includes("ADMIN") || req.user?.roles.includes("SUPER_ADMIN");
-
-      const config = await gstService.getOrCreateGSTConfig(salonId);
+      if (!req.user) return res.status(401).json({ success: false, message: "Unauthorized" });
+      const config = await gstService.getOrCreateGSTConfig(salonId, {
+        userId: req.user.userId,
+        roles: req.user.roles,
+      });
       res.json({ success: true, data: config });
     } catch (error: any) {
       res.status(error.status || 500).json({ success: false, message: error.message });
@@ -27,13 +28,11 @@ export const gstController = {
   async updateGSTConfig(req: AuthRequest, res: Response) {
     try {
       const salonId = req.params.salonId as string;
-      const isAdmin = req.user?.roles.includes("ADMIN") || req.user?.roles.includes("SUPER_ADMIN");
-
-      if (!isAdmin) {
-        return res.status(403).json({ success: false, message: "Admin access required" });
-      }
-
-      const config = await gstService.updateGSTConfig(salonId, req.body);
+      if (!req.user) return res.status(401).json({ success: false, message: "Unauthorized" });
+      const config = await gstService.updateGSTConfig(salonId, req.body, {
+        userId: req.user.userId,
+        roles: req.user.roles,
+      });
       res.json({ success: true, data: config });
     } catch (error: any) {
       res.status(error.status || 500).json({ success: false, message: error.message });

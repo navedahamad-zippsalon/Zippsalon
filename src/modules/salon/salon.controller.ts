@@ -3,6 +3,11 @@ import { createSalonService, createBranchService, getMySalonsService, getSalonBy
 import { createSalonSchema } from "./salon.validation";
 import { adminCreateSalonSchema } from "../admin/admin.validation";
 import { AuthRequest } from "../../common/middleware/auth.middleware";
+import {
+    getBranchWorkingHours,
+    initializeBranchWorkingHours,
+    updateBranchWorkingHours,
+} from "./branch-working-hours.service";
 
 interface GetSalonParams {
     id: string;
@@ -108,5 +113,36 @@ export const searchBranches = async (req: AuthRequest, res: Response, next: Next
         res.status(200).json({ success: true, data: result.branches, pagination: result.pagination });
     } catch (err) {
         next(err);
+    }
+};
+
+export const getBranchHours = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const data = await getBranchWorkingHours(String(req.params.branchId), req.user!);
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const initializeBranchHours = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const data = await initializeBranchWorkingHours(String(req.params.branchId), req.user!);
+        res.status(200).json({ success: true, message: "Branch working hours initialized.", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const saveBranchHours = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const data = await updateBranchWorkingHours(
+            String(req.params.branchId),
+            req.body.workingHours,
+            req.user!,
+        );
+        res.status(200).json({ success: true, message: "Branch working hours saved.", data });
+    } catch (error) {
+        next(error);
     }
 };
