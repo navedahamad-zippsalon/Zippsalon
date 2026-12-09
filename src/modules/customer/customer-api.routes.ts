@@ -11,7 +11,12 @@ import {
 } from "../../validators/customer-discovery";
 import { nearbySalons } from "./customer-discovery.controller";
 import { uuidParam } from "../../validators/common";
-import { customerBookingCancellationSchema, customerBookingCreateSchema } from "../../validators/bookings";
+import {
+  customerBookingCancellationSchema,
+  customerBookingCreateSchema,
+  customerBookingPaymentInitiateSchema,
+  customerBookingPaymentVerifySchema,
+} from "../../validators/bookings";
 import { isPureCustomerUser } from "../../common/utils/role.util";
 
 const router = Router();
@@ -36,14 +41,23 @@ const bookingDetailPermission = (req: import("express").Request, res: import("ex
  *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
  *     responses:
  *       200:
- *         description: Booking, salon, customer, services, staff, payments, and only the authenticated customer's published review (or null).
+ *         description: Booking, salon, customer, services, staff, payment totals, and only the authenticated customer's published review (or null).
  *         content:
  *           application/json:
  *             example:
  *               success: true
  *               data:
  *                 id: "BOOKING_ID"
- *                 status: "DONE"
+ *                 status: "CONFIRMED"
+ *                 subtotal: 1000
+ *                 discount: 100
+ *                 gstAmount: 162
+ *                 finalAmount: 1062
+ *                 totalPaid: 300
+ *                 walletPaid: 300
+ *                 razorpayPaid: 0
+ *                 remainingAmount: 762
+ *                 paymentStatus: "PARTIALLY_PAID"
  *                 review: { id: "REVIEW_ID", rating: 5, comment: "Excellent service!", createdAt: "2026-12-01T10:00:00.000Z" }
  *       401: { description: Authentication required }
  *       400: { description: Invalid booking ID }
@@ -291,14 +305,146 @@ router.get("/products", requirePermission("customer.products.view"), c.products)
  *       500: { description: Unable to load customer bookings }
  */
 router.get("/bookings", requirePermission("customer.bookings.view"), c.bookings);
-/** @swagger /api/v1/customer/bookings: { post: { summary: Create a booking from the customer app, description: "medium is assigned server-side as APP; client-supplied values are ignored. Booking date and time must be in the future.", tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { "application/json": { schema: { type: object, required: [salonId, bookingDate, items], properties: { salonId: { type: string, format: uuid }, bookingDate: { type: string, format: date-time, example: "2026-12-02T15:00:00.000Z" }, items: { type: array, items: { type: object } } } } } } }, responses: { 201: { description: "Booking created with medium APP." }, 400: { description: "Invalid or past booking date/time." }, 401: { description: "Authentication required." }, 500: { description: "Unable to create the booking." } } } } */
+/**
+ * @swagger
+ * /api/v1/customer/bookings:
+ *   post:
+ *     summary: Create a booking from the customer app
+ *     description: Booking medium and customer identity are assigned server-side. Payment amounts submitted by clients are ignored; all pricing is recalculated from salon services, coupon eligibility, and GST configuration.
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           example:
+ *             salonId: "SALON_UUID"
+ *             bookingDate: "2026-12-02T15:00:00.000Z"
+ *             items: [{ serviceId: "SERVICE_UUID", quantity: 1 }]
+ *             couponCode: "SAVE10"
+ *           schema:
+ *             type: object
+ *             required: [salonId, bookingDate, items]
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               branchId: { type: string, format: uuid, nullable: true }
+ *               bookingDate: { type: string, format: date-time }
+ *               items: { type: array, items: { type: object, properties: { serviceId: { type: string, format: uuid }, comboId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 } } } }
+ *               couponCode: { type: string }
+ *     responses:
+ *       201:
+ *         description: Booking created with authoritative pricing and payment totals.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 bookingId: "BOOKING_UUID"
+ *                 subtotal: 1000
+ *                 discount: 100
+ *                 gstAmount: 162
+ *                 finalAmount: 1062
+ *                 totalPaid: 0
+ *                 walletPaid: 0
+ *                 razorpayPaid: 0
+ *                 remainingAmount: 1062
+ *                 paymentStatus: "PENDING"
+ *       400: { description: Invalid booking input, coupon, or past booking time }
+ *       401: { description: Authentication required }
+ *       403: { description: Customer is not authorized to create a booking }
+ *       404: { description: Salon or service not found }
+ *       500: { description: Unable to create the booking }
+ *     x-note: A client-supplied payment object is ignored and cannot mark the booking as paid.
+ */
 router.post("/bookings", requirePermission("customer.bookings.create"), validate({ body: customerBookingCreateSchema }), c.createBooking);
+/**
+ * @swagger
+ * /api/v1/customer/bookings/{id}/payments:
+ *   post:
+ *     summary: Initiate payment for the authenticated customer's booking
+ *     description: Calculates the outstanding balance server-side and optionally applies available ZippCash before creating or reusing a Razorpay order.
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           example: { useWallet: true }
+ *           schema:
+ *             type: object
+ *             properties: { useWallet: { type: boolean, default: false } }
+ *     responses:
+ *       200:
+ *         description: Payment and booking balance, wallet deduction, and Razorpay checkout details.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 bookingId: "BOOKING_UUID"
+ *                 finalAmount: 1062
+ *                 totalPaid: 300
+ *                 walletDeducted: 300
+ *                 walletPaid: 300
+ *                 razorpayPaid: 0
+ *                 remainingAmount: 762
+ *                 paymentStatus: "PARTIALLY_PAID"
+ *                 checkout: { keyId: "rzp_test_xxxxx", orderId: "order_xxxxx", amount: 76200, currency: "INR" }
+ *       400: { description: Invalid payment request }
+ *       401: { description: Authentication required }
+ *       403: { description: Forbidden }
+ *       404: { description: Booking not found or not owned by the customer }
+ *       409: { description: Booking cancelled, fully paid, or wallet balance changed concurrently }
+ *       502: { description: Razorpay order creation failed; the wallet deduction is rolled back }
+ */
+router.post("/bookings/:id/payments", requirePermission("customer.bookings.view"), validate({ params: uuidParam(), body: customerBookingPaymentInitiateSchema }), c.initiateBookingPayment);
+/**
+ * @swagger
+ * /api/v1/customer/bookings/{id}/payments/verify:
+ *   post:
+ *     summary: Verify Razorpay payment for the authenticated customer's booking
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           example: { razorpayOrderId: "order_xxxxx", razorpayPaymentId: "pay_xxxxx", razorpaySignature: "64-character-hex-signature" }
+ *           schema:
+ *             type: object
+ *             required: [razorpayOrderId, razorpayPaymentId, razorpaySignature]
+ *             properties:
+ *               razorpayOrderId: { type: string }
+ *               razorpayPaymentId: { type: string }
+ *               razorpaySignature: { type: string, pattern: "^[a-fA-F0-9]{64}$" }
+ *     responses:
+ *       200:
+ *         description: Verified payment and latest booking payment totals.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 payment: { id: "PAYMENT_UUID", method: "RAZORPAY", status: "COMPLETED", transactionId: "pay_xxxxx", amount: 762 }
+ *                 booking: { id: "BOOKING_UUID", finalAmount: 1062, totalPaid: 1062, remainingAmount: 0, paymentStatus: "COMPLETED", status: "CONFIRMED" }
+ *       400: { description: Invalid or mismatched Razorpay signature }
+ *       401: { description: Authentication required }
+ *       403: { description: Forbidden }
+ *       404: { description: Booking or payment not found }
+ *       409: { description: Booking is cancelled }
+ *       500: { description: Unable to verify Razorpay payment }
+ */
+router.post("/bookings/:id/payments/verify", requirePermission("customer.bookings.view"), validate({ params: uuidParam(), body: customerBookingPaymentVerifySchema }), c.verifyBookingPayment);
 /**
  * @swagger
  * /api/v1/customer/bookings/{id}/cancel:
  *   post:
  *     summary: Cancel the authenticated customer's booking
- *     description: Cancellation reason is optional and is saved without replacing existing booking notes.
+ *     description: Cancellation reason is optional and is saved without replacing existing booking notes. Completed Razorpay payments are refunded to the original source; wallet payments are returned to ZippCash.
  *     tags: [Customer]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
@@ -312,10 +458,22 @@ router.post("/bookings", requirePermission("customer.bookings.create"), validate
  *             type: object
  *             properties: { reason: { type: string, minLength: 1, maxLength: 500 } }
  *     responses:
- *       200: { description: Booking cancelled with saved cancellation reason }
+ *       200:
+ *         description: Booking cancelled with refund destination and status details.
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 status: "CANCELLED"
+ *                 refundStatus: "PENDING"
+ *                 refundExpectedBusinessDays: "5-7"
+ *                 refunds: [{ method: "RAZORPAY", destination: "Original payment source", amount: 700, status: "PENDING" }, { method: "WALLET", destination: "ZippCash", amount: 300, status: "PROCESSED" }]
  *       400: { description: Invalid cancellation reason }
  *       401: { description: Authentication required }
+ *       403: { description: Customer is not authorized to cancel this booking }
  *       404: { description: Booking not found or not owned by the customer }
+ *       409: { description: Booking cannot be cancelled in its current state }
  *       500: { description: Unable to cancel booking }
  */
 router.post("/bookings/:id/cancel", requirePermission("customer.bookings.cancel"), validate({ params: uuidParam(), body: customerBookingCancellationSchema }), c.cancelBooking);

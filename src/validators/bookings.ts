@@ -91,6 +91,16 @@ export const customerBookingCancellationSchema = z.object({
     reason: z.string().trim().min(1).max(500).optional(),
 }).strict();
 
+export const customerBookingPaymentInitiateSchema = z.object({
+    useWallet: z.boolean().default(false),
+}).strict();
+
+export const customerBookingPaymentVerifySchema = z.object({
+    razorpayOrderId: z.string().trim().min(1).max(255),
+    razorpayPaymentId: z.string().trim().min(1).max(255),
+    razorpaySignature: z.string().regex(/^[a-f\d]{64}$/i, "Invalid Razorpay signature"),
+}).strict();
+
 export const updateBookingSchema = z.object({
     status: z.nativeEnum(BookingStatus).optional(),
     bookingDate: bookingDateTimeSchema.optional(),

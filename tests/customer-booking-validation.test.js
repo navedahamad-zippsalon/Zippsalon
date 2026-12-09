@@ -6,7 +6,12 @@ const {
   customerLookupSchema,
 } = require("../dist/validators/customers");
 const { createBookingSchema } = require("../dist/validators/bookings");
-const { customerBookingCreateSchema, customerBookingCancellationSchema } = require("../dist/validators/bookings");
+const {
+  customerBookingCreateSchema,
+  customerBookingCancellationSchema,
+  customerBookingPaymentInitiateSchema,
+  customerBookingPaymentVerifySchema,
+} = require("../dist/validators/bookings");
 const { loginSchema } = require("../dist/modules/auth/auth.validation");
 const { customerSearchQuerySchema } = require("../dist/modules/billing/billing.validation");
 const { resolveSalonCustomer } = require("../dist/modules/customer/customer.service");
@@ -15,14 +20,421 @@ const { customerController } = require("../dist/modules/customer/customer.contro
 const { bookingService } = require("../dist/modules/booking/booking.service");
 const { validateFutureBookingDate } = require("../dist/modules/booking/booking.service");
 const { bookingController } = require("../dist/modules/booking/booking.controller");
+const { prisma } = require("../dist/infrastructure/database/prisma");
+const razorpayService = require("../dist/modules/payment-gateway/razorpay.service");
+const bookingFinanceService = require("../dist/modules/booking/booking-finance.service");
+const inventoryConsumptionService = require("../dist/modules/inventory/service-consumption.service");
+const paymentRefundService = require("../dist/modules/booking/payment-refund.service");
 
 const salonId = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 const staffId = "6ba7b811-9dad-11d1-80b4-00c04fd430c8";
+
+async function withPaymentMocks(options, callback) {
+  const originalTransaction = prisma.$transaction;
+  const originalPaymentFindFirst = prisma.payment.findFirst;
+  const originalCreateClient = razorpayService.createClient;
+  const completedPayments = [];
+  const pendingPayments = options.pendingPayments ?? [];
+  const state = {
+    walletBalance: options.walletBalance ?? 0,
+    totalPaid: Number(options.booking?.totalPaid ?? 0),
+    booking: {
+      id: salonId,
+      customerId: staffId,
+      salonId: "6ba7b812-9dad-11d1-80b4-00c04fd430c8",
+      status: "CONFIRMED",
+      totalAmount: 1000,
+      discountAmount: 0,
+      totalTaxAmount: 0,
+      finalAmount: 1000,
+      ...options.booking,
+    },
+    walletPayment: options.walletPayment ?? null,
+    payment: options.payment ?? null,
+  };
+  let orderCreateCalls = 0;
+  const tx = {
+    $queryRaw: async () => [{ id: state.booking.id }],
+    $executeRaw: async () => 1,
+    booking: {
+      findUnique: async () => ({
+        ...state.booking,
+        totalPaid: state.totalPaid,
+        salon: { id: state.booking.salonId, ownerId: staffId },
+        staff: null,
+        services: [],
+        payments: completedPayments,
+      }),
+      update: async ({ data }) => {
+        if (typeof data.totalPaid === "number") state.totalPaid = data.totalPaid;
+        else if (data.totalPaid?.increment !== undefined) state.totalPaid += data.totalPaid.increment;
+        return { ...state.booking, totalPaid: state.totalPaid };
+      },
+    },
+    payment: {
+      findFirst: async () => state.payment,
+      findUnique: async () => state.walletPayment,
+      findMany: async ({ where }) => where.status === "PENDING" ? pendingPayments : completedPayments,
+      update: async ({ data }) => {
+        state.payment = { ...state.payment, ...data };
+        if (state.payment.status === "COMPLETED" && !completedPayments.some(({ id }) => id === state.payment.id)) {
+          completedPayments.push(state.payment);
+        }
+        return state.payment;
+      },
+      create: async ({ data }) => {
+        const payment = { id: `payment-${data.method}`, createdAt: new Date(), ...data };
+        if (data.status === "COMPLETED") completedPayments.push(payment);
+        else pendingPayments.push(payment);
+        return payment;
+      },
+    },
+    customerWallet: {
+      findUnique: async () => state.walletBalance > 0 ? { id: "wallet-id", balance: state.walletBalance } : null,
+      updateMany: async ({ where, data }) => {
+        if (state.walletBalance < where.balance.gte) return { count: 0 };
+        state.walletBalance -= data.balance.decrement;
+        return { count: 1 };
+      },
+    },
+    walletTransaction: {
+      create: async ({ data }) => ({ id: "wallet-transaction-id", ...data }),
+      findMany: async () => [],
+    },
+    bookingFinancialTransaction: { findUnique: async () => null },
+    bookingCommissionRule: { findFirst: async () => null },
+  };
+  prisma.$transaction = async (operation) => operation(tx);
+  prisma.payment.findFirst = async () => state.payment;
+  razorpayService.createClient = async () => ({
+    client: {
+      orders: {
+        create: async ({ amount }) => {
+          orderCreateCalls += 1;
+          return { id: "order_created", amount, currency: "INR" };
+        },
+      },
+    },
+    config: { keyId: "rzp_test_key", keySecret: "test-secret", environment: "TEST" },
+  });
+  try {
+    return await callback({ state, completedPayments, pendingPayments, getOrderCreateCalls: () => orderCreateCalls });
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.payment.findFirst = originalPaymentFindFirst;
+    razorpayService.createClient = originalCreateClient;
+  }
+}
 
 test("customer lookup requires a valid mobile and salon", () => {
   const parsed = customerLookupSchema.parse({ mobile: "9876543210", salonId });
   assert.equal(parsed.mobile, "9876543210");
   assert.throws(() => customerLookupSchema.parse({ mobile: "123", salonId }));
+});
+
+test("customer booking payment inputs allow wallet preference but reject client amounts and malformed signatures", () => {
+  assert.deepEqual(customerBookingPaymentInitiateSchema.parse({}), { useWallet: false });
+  assert.deepEqual(customerBookingPaymentInitiateSchema.parse({ useWallet: true }), { useWallet: true });
+  assert.equal(customerBookingPaymentInitiateSchema.safeParse({ useWallet: true, amount: 1 }).success, false);
+  assert.equal(customerBookingPaymentVerifySchema.safeParse({
+    razorpayOrderId: "order_1",
+    razorpayPaymentId: "pay_1",
+    razorpaySignature: "a".repeat(64),
+  }).success, true);
+  assert.equal(customerBookingPaymentVerifySchema.safeParse({
+    razorpayOrderId: "order_1",
+    razorpayPaymentId: "pay_1",
+    razorpaySignature: "invalid",
+  }).success, false);
+});
+
+test("customer payment uses partial wallet balance and creates Razorpay order for only the remainder", async () => {
+  await withPaymentMocks({ walletBalance: 300, booking: { finalAmount: 1000, totalAmount: 900, discountAmount: 0, totalTaxAmount: 100 } }, async (mocks) => {
+    const result = await bookingService.initiateCustomerBookingPayment(salonId, staffId, true);
+    assert.equal(result.walletDeducted, 300);
+    assert.equal(result.walletPaid, 300);
+    assert.equal(result.razorpayPayment.amount, 700);
+    assert.equal(result.checkout.amount, 70000);
+    assert.equal(result.remainingAmount, 700);
+    assert.equal(mocks.state.walletBalance, 0);
+    assert.equal(mocks.getOrderCreateCalls(), 1);
+  });
+});
+
+test("customer payment fully covered by wallet creates no Razorpay order", async (t) => {
+  await withPaymentMocks({ walletBalance: 1200, booking: { finalAmount: 700 } }, async (mocks) => {
+    const result = await bookingService.initiateCustomerBookingPayment(salonId, staffId, true);
+    assert.equal(result.walletDeducted, 700);
+    assert.equal(result.remainingAmount, 0);
+    assert.equal(result.checkout, undefined);
+    assert.equal(mocks.getOrderCreateCalls(), 0);
+    assert.equal(mocks.state.walletBalance, 500);
+  });
+});
+
+test("customer payment reuses a live Razorpay order for the same outstanding amount", async () => {
+  await withPaymentMocks({
+    booking: { finalAmount: 1000 },
+    pendingPayments: [{
+      id: "existing-pending",
+      bookingId: salonId,
+      amount: 1000,
+      method: "RAZORPAY",
+      status: "PENDING",
+      transactionId: "order_existing",
+      createdAt: new Date(),
+    }],
+  }, async (mocks) => {
+    const result = await bookingService.initiateCustomerBookingPayment(salonId, staffId, false);
+    assert.equal(result.razorpayPayment.id, "existing-pending");
+    assert.equal(result.checkout.orderId, "order_existing");
+    assert.equal(mocks.getOrderCreateCalls(), 0);
+  });
+});
+
+test("customer payment hides bookings owned by another customer", async () => {
+  await withPaymentMocks({ booking: { customerId: salonId } }, async (mocks) => {
+    await assert.rejects(
+      bookingService.initiateCustomerBookingPayment(salonId, staffId, false),
+      { code: "BOOKING_NOT_FOUND" },
+    );
+    assert.equal(mocks.getOrderCreateCalls(), 0);
+  });
+});
+
+test("customer payment rejects cancelled and already paid bookings", async () => {
+  await withPaymentMocks({ booking: { status: "CANCELLED" } }, async (mocks) => {
+    await assert.rejects(
+      bookingService.initiateCustomerBookingPayment(salonId, staffId, false),
+      { code: "BOOKING_NOT_PAYABLE" },
+    );
+    assert.equal(mocks.getOrderCreateCalls(), 0);
+  });
+  await withPaymentMocks({ booking: { totalPaid: 1000, finalAmount: 1000 } }, async (mocks) => {
+    await assert.rejects(
+      bookingService.initiateCustomerBookingPayment(salonId, staffId, false),
+      { code: "BOOKING_ALREADY_PAID" },
+    );
+    assert.equal(mocks.getOrderCreateCalls(), 0);
+  });
+});
+
+test("Razorpay completion accepts the payment ID after webhook-first processing and is idempotent", async () => {
+  await withPaymentMocks({
+    booking: { finalAmount: 2000, totalPaid: 0 },
+    payment: {
+      id: "razorpay-payment",
+      bookingId: salonId,
+      amount: 1000,
+      method: "RAZORPAY",
+      status: "PENDING",
+      transactionId: "order_existing",
+    },
+  }, async (mocks) => {
+    const first = await bookingService.completeRazorpayOrder("order_existing", "pay_captured");
+    const second = await bookingService.completeRazorpayOrder("order_existing", "pay_captured");
+    assert.equal(first.payment.status, "COMPLETED");
+    assert.equal(second.payment.transactionId, "pay_captured");
+    assert.equal(mocks.state.totalPaid, 1000);
+  });
+});
+
+test("unpaid online settlement cancels only eligible bookings after fifteen minutes", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalPaymentFindMany = prisma.payment.findMany;
+  const originalCancelFinance = bookingFinanceService.cancelBookingFinance;
+  const originalSyncInventory = inventoryConsumptionService.syncBookingInventoryConsumption;
+  const now = new Date("2026-12-09T12:00:00.000Z");
+  const state = {
+    booking: { id: salonId, customerId: staffId, status: "CONFIRMED", totalPaid: 0, notes: null },
+    paymentStatus: "PENDING",
+    candidateQuery: null,
+  };
+  const tx = {
+    $queryRaw: async () => [{ id: salonId }],
+    booking: {
+      findUnique: async () => state.booking,
+      update: async ({ data }) => {
+        state.booking = { ...state.booking, ...data };
+        return state.booking;
+      },
+    },
+    payment: {
+      count: async () => 0,
+      findFirst: async () => ({ id: "expired-razorpay-payment" }),
+      updateMany: async ({ data }) => {
+        state.paymentStatus = data.status;
+        return { count: 1 };
+      },
+    },
+  };
+  prisma.$transaction = async (operation) => operation(tx);
+  prisma.payment.findMany = async (query) => {
+    state.candidateQuery = query;
+    return [{ bookingId: salonId, createdAt: new Date("2026-12-09T11:40:00.000Z") }];
+  };
+  bookingFinanceService.cancelBookingFinance = async () => null;
+  inventoryConsumptionService.syncBookingInventoryConsumption = async () => undefined;
+  try {
+    const result = await bookingService.cancelExpiredUnpaidOnlineBookings(now);
+    assert.equal(result.cancelled, 1);
+    assert.equal(state.booking.status, "CANCELLED");
+    assert.match(state.booking.notes, /Online payment not completed within 15 minutes/);
+    assert.equal(state.paymentStatus, "FAILED");
+    assert.equal(state.candidateQuery.where.method, "RAZORPAY");
+    assert.equal(state.candidateQuery.where.createdAt.lt.toISOString(), "2026-12-09T11:45:00.000Z");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.payment.findMany = originalPaymentFindMany;
+    bookingFinanceService.cancelBookingFinance = originalCancelFinance;
+    inventoryConsumptionService.syncBookingInventoryConsumption = originalSyncInventory;
+  }
+});
+
+test("unpaid online settlement keeps a booking active while a newer Razorpay order is pending", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalPaymentFindMany = prisma.payment.findMany;
+  const originalCancelFinance = bookingFinanceService.cancelBookingFinance;
+  const originalSyncInventory = inventoryConsumptionService.syncBookingInventoryConsumption;
+  const now = new Date("2026-12-09T12:00:00.000Z");
+  const state = {
+    booking: { id: salonId, customerId: staffId, status: "CONFIRMED", totalPaid: 0, notes: null },
+    paymentStatuses: ["PENDING", "PENDING"],
+  };
+  const tx = {
+    $queryRaw: async () => [{ id: salonId }],
+    booking: {
+      findUnique: async () => state.booking,
+      update: async ({ data }) => {
+        state.booking = { ...state.booking, ...data };
+        return state.booking;
+      },
+    },
+    payment: {
+      count: async ({ where }) => {
+        if (where.status === "COMPLETED") return 0;
+        if (where.method?.not) return 0;
+        if (where.createdAt?.gte) return state.paymentStatuses.filter((status) => status === "PENDING").length;
+        return 0;
+      },
+      findFirst: async () => ({ id: "expired-razorpay-payment" }),
+      updateMany: async ({ where, data }) => {
+        state.paymentStatuses[0] = data.status;
+        return { count: where.createdAt.lt ? 1 : 0 };
+      },
+    },
+  };
+  prisma.$transaction = async (operation) => operation(tx);
+  prisma.payment.findMany = async () => [{ bookingId: salonId, createdAt: new Date("2026-12-09T11:40:00.000Z") }];
+  bookingFinanceService.cancelBookingFinance = async () => null;
+  inventoryConsumptionService.syncBookingInventoryConsumption = async () => undefined;
+  try {
+    const result = await bookingService.cancelExpiredUnpaidOnlineBookings(now);
+    assert.equal(result.cancelled, 0);
+    assert.equal(state.booking.status, "CONFIRMED");
+    assert.equal(state.paymentStatuses[0], "FAILED");
+    assert.equal(state.paymentStatuses[1], "PENDING");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.payment.findMany = originalPaymentFindMany;
+    bookingFinanceService.cancelBookingFinance = originalCancelFinance;
+    inventoryConsumptionService.syncBookingInventoryConsumption = originalSyncInventory;
+  }
+});
+
+test("booking cancellation refunds wallet and Razorpay amounts to their correct destinations idempotently", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalBookingFindUnique = prisma.booking.findUnique;
+  const originalPaymentFindMany = prisma.payment.findMany;
+  const originalWalletTransactionFindFirst = prisma.walletTransaction.findFirst;
+  const originalCancelFinance = bookingFinanceService.cancelBookingFinance;
+  const originalSyncInventory = inventoryConsumptionService.syncBookingInventoryConsumption;
+  const originalCreateRefund = paymentRefundService.createRazorpayRefund;
+  const state = {
+    booking: { id: salonId, customerId: staffId, status: "CONFIRMED", totalPaid: 1000, notes: null },
+    walletBalance: 0,
+    walletTransaction: null,
+    walletRefundCreateCalls: 0,
+    razorpayRefundCalls: 0,
+    payments: [
+      { id: "wallet-payment", bookingId: salonId, customerId: staffId, amount: 300, method: "WALLET", status: "COMPLETED", transactionId: "wallet-transaction" },
+      { id: "razorpay-payment", bookingId: salonId, amount: 700, method: "RAZORPAY", status: "COMPLETED", transactionId: "pay_captured", refunds: [] },
+    ],
+  };
+  const tx = {
+    $queryRaw: async () => [{ id: salonId }],
+    $executeRaw: async (query) => {
+      state.booking.totalPaid = Math.max(0, state.booking.totalPaid - query.values.find((value) => typeof value === "number"));
+      return 1;
+    },
+    booking: {
+      findUnique: async () => state.booking,
+      update: async ({ data }) => {
+        state.booking = { ...state.booking, ...data };
+        return state.booking;
+      },
+    },
+    payment: {
+      updateMany: async () => ({ count: 0 }),
+      findUnique: async ({ where }) => state.payments.find((payment) => payment.id === where.id),
+      update: async ({ where, data }) => {
+        const payment = state.payments.find((item) => item.id === where.id);
+        Object.assign(payment, data);
+        return payment;
+      },
+    },
+    customerWallet: {
+      upsert: async ({ update, create }) => {
+        const amount = update.balance.increment ?? create.balance;
+        state.walletBalance += amount;
+        return { id: "customer-wallet" };
+      },
+    },
+    walletTransaction: {
+      findFirst: async () => state.walletTransaction,
+      create: async ({ data }) => {
+        state.walletRefundCreateCalls += 1;
+        state.walletTransaction = { id: "wallet-refund", ...data };
+        return state.walletTransaction;
+      },
+    },
+  };
+  const refundedByKey = new Map();
+  prisma.$transaction = async (operation) => operation(tx);
+  prisma.booking.findUnique = async () => state.booking;
+  prisma.payment.findMany = async () => state.payments;
+  prisma.walletTransaction.findFirst = async () => state.walletTransaction;
+  bookingFinanceService.cancelBookingFinance = async () => null;
+  inventoryConsumptionService.syncBookingInventoryConsumption = async () => undefined;
+  paymentRefundService.createRazorpayRefund = async (input) => {
+    if (refundedByKey.has(input.idempotencyKey)) return refundedByKey.get(input.idempotencyKey);
+    state.razorpayRefundCalls += 1;
+    state.booking.totalPaid = Math.max(0, state.booking.totalPaid - input.amount);
+    const result = { id: "razorpay-refund", refundAmount: input.amount, status: "PROCESSED" };
+    refundedByKey.set(input.idempotencyKey, result);
+    return result;
+  };
+  try {
+    const first = await bookingService.cancelBooking(salonId, "Change of plans");
+    const second = await bookingService.cancelBooking(salonId, "Change of plans");
+    assert.equal(first.status, "CANCELLED");
+    assert.equal(first.refundStatus, "PROCESSED");
+    assert.equal(first.refunds.find((refund) => refund.method === "WALLET").destination, "ZippCash");
+    assert.equal(first.refunds.find((refund) => refund.method === "RAZORPAY").destination, "Original payment source");
+    assert.equal(second.refundStatus, "PROCESSED");
+    assert.equal(state.walletBalance, 300);
+    assert.equal(state.walletRefundCreateCalls, 1);
+    assert.equal(state.razorpayRefundCalls, 1);
+    assert.equal(state.booking.totalPaid, 0);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.booking.findUnique = originalBookingFindUnique;
+    prisma.payment.findMany = originalPaymentFindMany;
+    prisma.walletTransaction.findFirst = originalWalletTransactionFindFirst;
+    bookingFinanceService.cancelBookingFinance = originalCancelFinance;
+    inventoryConsumptionService.syncBookingInventoryConsumption = originalSyncInventory;
+    paymentRefundService.createRazorpayRefund = originalCreateRefund;
+  }
 });
 
 test("login accepts a common email-or-phone identifier and the legacy email field", () => {

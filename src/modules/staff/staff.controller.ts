@@ -58,7 +58,18 @@ import {
     markMyNotificationReadService,
     markAllMyNotificationsReadService
 } from "./staff.service";
+import {
+    checkInStaffService,
+    checkOutStaffService,
+    getStaffAvailabilityService,
+    getStaffAvailabilitySlotsService,
+    getStaffLiveDashboardService,
+    getStaffScheduleViewService,
+    setStaffAvailabilityService,
+    updateStaffSlotService,
+} from "./staff-live.service";
 import { AuthRequest } from "../../common/middleware/auth.middleware";
+import { bookingService } from "../booking/booking.service";
 import { sendCsv } from "../../common/utils/csv.util";
 import {
     staffAttendanceQuerySchema,
@@ -67,6 +78,14 @@ import {
     staffSalarySchema,
     staffScheduleSchema,
     staffStatusSchema,
+    staffAttendanceSessionSchema,
+    staffAvailabilityUpdateSchema,
+    staffScheduleQuerySchema,
+    staffLiveQuerySchema,
+    staffDashboardQuerySchema,
+    staffSlotParamsSchema,
+    staffServiceCompletionSchema,
+    staffSlotUpdateSchema,
 } from "../../validators/staff";
 
 export const addStaff = async (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -755,6 +774,111 @@ export const updateStaffStatus = async (req: AuthRequest, res: Response, next: N
         const { status } = staffStatusSchema.parse(req.body);
         const data = await updateStaffEmploymentStatusService(req.params.id as string, actor.userId, actor.roles, status);
         res.status(200).json({ success: true, message: "Staff status updated successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const checkIn = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { branchId } = staffAttendanceSessionSchema.parse(req.body ?? {});
+        const data = await checkInStaffService(staffActor(req), branchId);
+        res.status(201).json({ success: true, message: "Successfully checked in", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const checkOut = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { branchId } = staffAttendanceSessionSchema.parse(req.body ?? {});
+        const data = await checkOutStaffService(staffActor(req), branchId);
+        res.status(200).json({ success: true, message: "Successfully checked out", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getAvailability = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const query = staffLiveQuerySchema.parse(req.query);
+        const data = await getStaffAvailabilityService(staffActor(req), query);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const updateAvailability = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const query = staffLiveQuerySchema.parse(req.query);
+        const { status } = staffAvailabilityUpdateSchema.parse(req.body);
+        const data = await setStaffAvailabilityService(staffActor(req), status, query);
+        res.status(200).json({ success: true, message: "Staff availability updated successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffScheduleView = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const query = staffScheduleQuerySchema.parse(req.query);
+        const data = await getStaffScheduleViewService(staffActor(req), query);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getAvailabilitySlots = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const query = staffScheduleQuerySchema.parse(req.query);
+        const data = await getStaffAvailabilitySlotsService(staffActor(req), query);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const updateAvailabilitySlot = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const params = staffSlotParamsSchema.parse(req.params);
+        const input = staffSlotUpdateSchema.parse(req.body);
+        const data = await updateStaffSlotService(staffActor(req), params.slotId, input);
+        res.status(200).json({ success: true, message: "Open slot updated successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getStaffLiveDashboard = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { branchId } = staffDashboardQuerySchema.parse(req.query);
+        const data = await getStaffLiveDashboardService(staffActor(req), branchId);
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const startAssignedService = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const data = await bookingService.startStaffService(String(req.params.bookingId), staffActor(req));
+        res.status(200).json({ success: true, message: "Service started successfully", data });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const completeAssignedService = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { notes } = staffServiceCompletionSchema.parse(req.body ?? {});
+        const data = await bookingService.completeStaffService(String(req.params.bookingId), staffActor(req), notes);
+        res.status(200).json({ success: true, message: "Service completed successfully", data });
     } catch (error) {
         next(error);
     }

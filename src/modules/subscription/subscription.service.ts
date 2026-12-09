@@ -6,6 +6,7 @@ import { createClient as createRazorpayClient, webhookSecret as getWebhookSecret
 import { cacheInvalidate } from "../../infrastructure/redis/cache";
 import { DEFAULT_PLAN_ENABLED_FEATURE_KEYS, SUBSCRIPTION_FEATURE_DEFINITIONS } from "./subscription-features";
 import type { SubscriptionAccessUserType } from "@prisma/client";
+import { bookingService } from "../booking/booking.service";
 
 const planInclude = { permissions: { include: { permission: true } }, features: { include: { feature: { include: { permissions: { include: { permission: true } } } } }, orderBy: { sortOrder: "asc" as const } } };
 const safeUser = { id: true, firstName: true, lastName: true, email: true, phone: true } as const;
@@ -1077,9 +1078,32 @@ export async function processWebhook(rawBody: Buffer, signature: string | undefi
   const orderId = paymentEntity?.order_id;
   const paymentId = paymentEntity?.id;
   if (orderId) {
-    const payment = await prisma.subscriptionPayment.findUnique({ where: { razorpayOrderId: orderId } });
-    if (payment && payload.event === "payment.captured" && payment.status !== "SUCCESS") { const config = await createRazorpayClient("PLATFORM"); await verifyPayment(payment.vendorId, { razorpayOrderId: orderId, razorpayPaymentId: paymentId, razorpaySignature: crypto.createHmac("sha256", config.config.keySecret).update(`${orderId}|${paymentId}`).digest("hex") }); }
-    if (payment && payload.event === "payment.failed") await prisma.subscriptionPayment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: paymentEntity?.error_description ?? "Payment failed" } });
+    const subscriptionPayment = await prisma.subscriptionPayment.findUnique({ where: { razorpayOrderId: orderId } });
+    if (subscriptionPayment && payload.event === "payment.captured" && subscriptionPayment.status !== "SUCCESS" && paymentId) {
+      const config = await createRazorpayClient("PLATFORM");
+      await verifyPayment(subscriptionPayment.vendorId, {
+        razorpayOrderId: orderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: crypto.createHmac("sha256", config.config.keySecret).update(`${orderId}|${paymentId}`).digest("hex"),
+      });
+    }
+    if (subscriptionPayment && payload.event === "payment.failed") {
+      await prisma.subscriptionPayment.update({
+        where: { id: subscriptionPayment.id },
+        data: { status: "FAILED", failureReason: paymentEntity?.error_description ?? "Payment failed" },
+      });
+    }
+    if (!subscriptionPayment && payload.event === "payment.captured" && paymentId) {
+      const bookingPayment = await prisma.payment.findFirst({
+        where: {
+          method: "RAZORPAY",
+          bookingId: { not: null },
+          transactionId: { in: [orderId, paymentId] },
+        },
+        select: { id: true },
+      });
+      if (bookingPayment) await bookingService.completeRazorpayOrder(orderId, paymentId);
+    }
   }
   await prisma.subscriptionWebhookEvent.update({ where: { eventId: id }, data: { processed: true, processedAt: new Date(), error: null } });
   return { processed: true, eventId: id };

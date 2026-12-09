@@ -19,6 +19,16 @@ import {
     getMyEarnings,
     getMyCommissions,
     getMySchedule,
+    checkIn,
+    checkOut,
+    getAvailability,
+    updateAvailability,
+    getStaffScheduleView,
+    getAvailabilitySlots,
+    updateAvailabilitySlot,
+    getStaffLiveDashboard,
+    startAssignedService,
+    completeAssignedService,
     getMyReviews,
     getMyPosts,
     createMyPost,
@@ -72,6 +82,14 @@ import {
     staffSalarySchema,
     staffScheduleSchema,
     staffStatusSchema,
+    staffAttendanceSessionSchema,
+    staffAvailabilityUpdateSchema,
+    staffLiveQuerySchema,
+    staffDashboardQuerySchema,
+    staffScheduleQuerySchema,
+    staffSlotParamsSchema,
+    staffSlotUpdateSchema,
+    staffServiceCompletionSchema,
 } from "../../validators/staff";
 import { uuidParam } from "../../validators/common";
 import { staffBankDetailsSchema } from "../../validators/staff-bank-details";
@@ -97,6 +115,8 @@ const staffStoryPermissions = {
     update: requirePermissionOrRoles("feed.stories.update_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
     delete: requirePermissionOrRoles("feed.stories.delete_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
 };
+const staffLiveRoles = authorizeRoles(APP_CONSTANTS.ROLES.STAFF, APP_CONSTANTS.ROLES.VENDOR, APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN");
+const staffSelfRole = authorizeRoles(APP_CONSTANTS.ROLES.STAFF);
 
 /**
  * @swagger
@@ -123,6 +143,182 @@ router.post("/", staffModule, requirePermissionOrRoles("staff.create", APP_CONST
 router.get("/", staffModule, requirePermissionOrRoles("staff.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ query: staffListQuerySchema }), getAllStaff);
 router.get("/filter-options", staffModule, requirePermissionOrRoles("staff.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), getStaffFilterOptions);
 router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ query: staffAttendanceQuerySchema }), getSalonAttendance);
+
+/**
+ * @swagger
+ * /api/v1/staff/attendance/check-in:
+ *   post:
+ *     summary: Check in the authenticated staff member for today's assigned shift
+ *     tags: [Staff Attendance]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema: { type: object, properties: { branchId: { type: string, format: uuid } } }
+ *     responses:
+ *       200: { description: Attendance session, shift, availability and today's schedule }
+ *       400: { description: Invalid branch identifier }
+ *       401: { description: Authentication required }
+ *       403: { description: Staff role required }
+ *       409: { description: No assigned shift, duplicate check-in, or attendance already closed }
+ * /api/v1/staff/attendance/check-out:
+ *   post:
+ *     summary: Check out after resolving active and upcoming appointments
+ *     tags: [Staff Attendance]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema: { type: object, properties: { branchId: { type: string, format: uuid } } }
+ *     responses:
+ *       200: { description: Attendance with calculated working duration and OFFLINE availability }
+ *       400: { description: Invalid branch identifier }
+ *       401: { description: Authentication required }
+ *       403: { description: Staff role required }
+ *       409: { description: No active attendance, service in progress, or remaining bookings }
+ * /api/v1/staff/availability:
+ *   get:
+ *     summary: Get the authenticated or authorized staff member's live availability
+ *     tags: [Staff Availability]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Vendor/admin target only }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Availability status, attendance and status history }
+ *       400: { description: Invalid availability query }
+ *       401: { description: Authentication required }
+ *       403: { description: Staff, vendor or admin authorization required }
+ *       404: { description: Staff membership not found }
+ *   put:
+ *     summary: Change staff booking availability without changing attendance or existing bookings
+ *     tags: [Staff Availability]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Vendor/admin target only }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties: { status: { type: string, enum: [ACTIVE, INACTIVE, BUSY, OFFLINE] } }
+ *     responses:
+ *       200: { description: Updated availability and history }
+ *       400: { description: Invalid availability status }
+ *       401: { description: Authentication required }
+ *       403: { description: Unauthorized staff scope }
+ *       409: { description: Conflicting active service or checkout requirement }
+ * /api/v1/staff/schedule:
+ *   get:
+ *     summary: Get a staff shift and live appointment/open-slot timeline
+ *     tags: [Staff Schedule]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: date, schema: { type: string, format: date } }
+ *       - { in: query, name: startDate, schema: { type: string, format: date } }
+ *       - { in: query, name: endDate, schema: { type: string, format: date } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Vendor/admin target only }
+ *     responses:
+ *       200: { description: Shift, live availability, actual booking totals, earnings and slots }
+ *       400: { description: Invalid date or date range }
+ *       401: { description: Authentication required }
+ *       403: { description: Unauthorized staff, vendor or branch scope }
+ * /api/v1/staff/availability/slots:
+ *   get:
+ *     summary: Generate staff open slots from the configured shift, breaks, bookings and slot overrides
+ *     tags: [Staff Slot Management]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: date, required: true, schema: { type: string, format: date } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Vendor/admin target only }
+ *     responses:
+ *       200: { description: Booking timeline and currently bookable open slots }
+ *       400: { description: Invalid or missing date }
+ *       401: { description: Authentication required }
+ *       403: { description: Unauthorized staff scope }
+ * /api/v1/staff/availability/slots/{slotId}:
+ *   patch:
+ *     summary: Enable or disable a generated open slot without changing existing bookings
+ *     tags: [Staff Slot Management]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: slotId, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [isEnabled]
+ *             properties: { isEnabled: { type: boolean }, reason: { type: string, maxLength: 500 } }
+ *     responses:
+ *       200: { description: Updated open-slot state }
+ *       400: { description: Invalid slot ID or request body }
+ *       401: { description: Authentication required }
+ *       403: { description: Staff does not own the slot and has no management permission }
+ *       409: { description: Slot is booked, past, outside shift, or changed after checkout }
+ * /api/v1/staff/bookings/{bookingId}/start-service:
+ *   post:
+ *     summary: Start an assigned confirmed booking after staff check-in
+ *     tags: [Staff Service Management]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: bookingId, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Booking marked CHECKED_IN and staff marked BUSY }
+ *       401: { description: Authentication required }
+ *       403: { description: Booking is assigned to another staff member }
+ *       404: { description: Booking not found }
+ *       409: { description: Staff is not checked in or booking cannot be started }
+ * /api/v1/staff/bookings/{bookingId}/complete-service:
+ *   post:
+ *     summary: Complete an in-service booking and synchronize existing inventory and commission workflows
+ *     tags: [Staff Service Management]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: bookingId, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema: { type: object, properties: { notes: { type: string, maxLength: 1000 } } }
+ *     responses:
+ *       200: { description: Booking marked DONE, completion notes saved, and live occupancy released }
+ *       400: { description: Invalid completion notes }
+ *       401: { description: Authentication required }
+ *       403: { description: Booking is assigned to another staff member }
+ *       404: { description: Booking not found }
+ *       409: { description: Booking is not IN_SERVICE }
+ * /api/v1/staff/dashboard:
+ *   get:
+ *     summary: Get live staff dashboard, attendance, active service and remaining slots
+ *     tags: [Staff]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Current staff profile, shift, attendance, availability, service and eligible slots }
+ *       401: { description: Authentication required }
+ *       403: { description: Staff role required }
+ *       404: { description: Staff membership not found }
+ */
+router.post("/attendance/check-in", staffSelfRole, validate({ body: staffAttendanceSessionSchema }), checkIn);
+router.post("/attendance/check-out", staffSelfRole, validate({ body: staffAttendanceSessionSchema }), checkOut);
+router.get("/availability", staffLiveRoles, validate({ query: staffLiveQuerySchema }), getAvailability);
+router.put("/availability", staffLiveRoles, validate({ query: staffLiveQuerySchema, body: staffAvailabilityUpdateSchema }), updateAvailability);
+router.get("/schedule", staffLiveRoles, validate({ query: staffScheduleQuerySchema }), getStaffScheduleView);
+router.get("/availability/slots", staffLiveRoles, validate({ query: staffScheduleQuerySchema }), getAvailabilitySlots);
+router.patch("/availability/slots/:slotId", staffLiveRoles, validate({ params: staffSlotParamsSchema, body: staffSlotUpdateSchema }), updateAvailabilitySlot);
+router.get("/dashboard", staffSelfRole, validate({ query: staffDashboardQuerySchema }), getStaffLiveDashboard);
+router.post("/bookings/:bookingId/start-service", bookingModule, staffSelfRole, validate({ params: uuidParam("bookingId") }), startAssignedService);
+router.post("/bookings/:bookingId/complete-service", bookingModule, staffSelfRole, validate({ params: uuidParam("bookingId"), body: staffServiceCompletionSchema }), completeAssignedService);
 /**
  * @swagger
  * /api/v1/staff/{id}:

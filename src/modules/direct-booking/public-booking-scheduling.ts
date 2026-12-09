@@ -1,7 +1,13 @@
 import { normalizeWorkingTime } from "../salon/branch-working-hours";
+import { customerDiscoveryConfig } from "../../config/customer-discovery";
 
 type PublicBookingStaff = {
   id: string;
+  isActive?: boolean;
+  availabilityStatus?: string;
+  availabilityStatusBeforeBusy?: string | null;
+  slotBlocks?: Array<{ startTime: string; endTime: string }>;
+  attendance?: Array<{ status: string; checkOutTime: Date | null }>;
   staffProfile?: {
     employmentStatus?: string;
     serviceAssignments?: Array<{ serviceId: string }>;
@@ -69,6 +75,13 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
 ): T | undefined {
   const day = weekday.toUpperCase();
   return candidates.find((staff) => {
+    if (staff.isActive === false
+      || staff.availabilityStatus === "INACTIVE"
+      || staff.availabilityStatus === "OFFLINE"
+      || (staff.availabilityStatus === "BUSY"
+        && ["INACTIVE", "OFFLINE"].includes(staff.availabilityStatusBeforeBusy ?? ""))) return false;
+    const attendance = staff.attendance?.[0];
+    if (attendance?.status === "ABSENT" || attendance?.checkOutTime) return false;
     if (staff.staffProfile && staff.staffProfile.employmentStatus !== undefined
       && staff.staffProfile.employmentStatus !== "ACTIVE") return false;
     const assignments = staff.staffProfile?.serviceAssignments?.map(({ serviceId }) => serviceId) ?? [];
@@ -85,6 +98,7 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
     const breakEnd = schedule?.breakEndTime ? normalizeWorkingTime(schedule.breakEndTime) : undefined;
     if ((shiftStart && localStartTime < shiftStart) || (shiftEnd && localEndTime > shiftEnd)) return false;
     if (breakStart && breakEnd && localStartTime < breakEnd && localEndTime > breakStart) return false;
+    if (staff.slotBlocks?.some((slot) => localStartTime < slot.endTime && localEndTime > slot.startTime)) return false;
 
     if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined
       && dayStart && dayEnd
@@ -96,7 +110,7 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
     return !bookings.some((booking) => {
       if (booking.staffId !== staff.id) return false;
       const duration = booking.services.reduce(
-        (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 30) * (item.quantity ?? 1),
+        (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes) * (item.quantity ?? 1),
         0,
       );
       const bookingEnd = booking.bookingDate.getTime() + duration * 60_000;

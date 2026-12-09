@@ -60,6 +60,7 @@ enum PaymentMethod {
   BANK_TRANSFER
   OTHER
   RAZORPAY
+  WALLET
 }
 
 enum ExpensePaymentMethod {
@@ -747,6 +748,8 @@ model User {
   inventoryTransactionsAsCustomer      InventoryTransaction[]          @relation("InventoryTransactionCustomer")
   inventoryNotificationSettingsUpdated InventoryNotificationSettings[] @relation("InventoryNotificationSettingsUpdater")
   inventoryExtraConsumptionsAdded      InventoryExtraConsumption[]     @relation("InventoryExtraConsumptionAddedBy")
+  staffAvailabilityChanges              StaffAvailabilityHistory[]       @relation("StaffAvailabilityChangedBy")
+  staffSlotBlocksCreated                StaffSlotBlock[]                 @relation("StaffSlotBlockCreatedBy")
 
   @@index([phone])
   @@index([firstName, lastName])
@@ -1847,6 +1850,9 @@ model SalonStaff {
   staffProfileId String?
 
   isActive Boolean @default(true)
+  availabilityStatus          StaffAvailabilityStatus @default(ACTIVE)
+  availabilityStatusBeforeBusy StaffAvailabilityStatus?
+  availabilityUpdatedAt       DateTime                @default(now())
 
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   salon        Salon         @relation(fields: [salonId], references: [id], onDelete: Cascade)
@@ -1863,6 +1869,8 @@ model SalonStaff {
   updatedBy User? @relation("StaffUpdatedBy", fields: [updatedById], references: [id])
 
   attendances                Attendance[]
+  availabilityHistory        StaffAvailabilityHistory[]
+  slotBlocks                 StaffSlotBlock[]
   bookings                   Booking[]
   bookingServices            BookingService[]
   feedPosts                  FeedPost[]                    @relation("FeedPostStaff")
@@ -2215,6 +2223,13 @@ enum AttendanceStatus {
   ABSENT
 }
 
+enum StaffAvailabilityStatus {
+  ACTIVE
+  INACTIVE
+  BUSY
+  OFFLINE
+}
+
 enum StaffBankAccountType {
   SAVINGS
   CURRENT
@@ -2249,6 +2264,9 @@ model Attendance {
   date       DateTime         @db.Date
   status     AttendanceStatus
   markedById String
+  checkInTime          DateTime?
+  checkOutTime         DateTime?
+  totalWorkingMinutes  Int?
 
   staff    SalonStaff @relation(fields: [staffId], references: [id], onDelete: Cascade)
   markedBy User       @relation(fields: [markedById], references: [id])
@@ -2257,6 +2275,40 @@ model Attendance {
   updatedAt DateTime @updatedAt
 
   @@unique([staffId, date])
+}
+
+model StaffAvailabilityHistory {
+  id            String                  @id @default(uuid())
+  staffId       String
+  previousStatus StaffAvailabilityStatus?
+  status        StaffAvailabilityStatus
+  effectiveFrom DateTime                @default(now())
+  changedById   String?
+  createdAt     DateTime                @default(now())
+
+  staff     SalonStaff @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  changedBy User?      @relation("StaffAvailabilityChangedBy", fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([staffId, effectiveFrom])
+  @@index([changedById])
+}
+
+model StaffSlotBlock {
+  id          String   @id @default(uuid())
+  staffId     String
+  date        DateTime @db.Date
+  startTime   String
+  endTime     String
+  reason      String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  staff     SalonStaff @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  createdBy User?      @relation("StaffSlotBlockCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([staffId, date, startTime, endTime])
+  @@index([staffId, date])
 }
 
 model ServiceCategory {
@@ -2976,6 +3028,7 @@ model Payment {
   @@index([method, status, createdAt])
   @@index([transactionId])
   @@index([bookingId, status])
+  @@index([bookingId, method, status])
   @@index([invoiceId, status])
   @@index([confirmedById])
 }

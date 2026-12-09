@@ -398,6 +398,10 @@ export async function createRazorpayRefund(input: {
     const processed = gatewayRefund.status === "processed";
     const failed = gatewayRefund.status === "failed";
     const updated = await prisma.$transaction(async (tx) => {
+      const previousRefund = await tx.paymentRefund.findUnique({
+        where: { id: refund.id },
+        select: { status: true },
+      });
       const saved = await tx.paymentRefund.update({
         where: { id: refund.id },
         data: {
@@ -413,6 +417,13 @@ export async function createRazorpayRefund(input: {
           where: { paymentId: payment.id, status: RefundStatus.PROCESSED },
           _sum: { amount: true },
         });
+        if (previousRefund?.status !== RefundStatus.PROCESSED && payment.bookingId) {
+          await tx.$executeRaw(Prisma.sql`
+            UPDATE "Booking"
+            SET "totalPaid" = GREATEST(0, "totalPaid" - ${amount})
+            WHERE "id" = ${payment.bookingId}
+          `);
+        }
         if (payment.bookingId) {
           await tx.staffCommissionTransaction.updateMany({
             where: { bookingId: payment.bookingId },

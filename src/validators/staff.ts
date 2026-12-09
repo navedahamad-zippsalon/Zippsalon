@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AttendanceStatus } from "@prisma/client";
+import { AttendanceStatus, StaffAvailabilityStatus } from "@prisma/client";
 import { staffBankDetailsSchema } from "./staff-bank-details";
 
 const staffProfileInputSchema = z.object({
@@ -142,6 +142,53 @@ export const markAttendanceSchema = z.object({
     date: z.string().min(1, "Date is required"),
     status: z.nativeEnum(AttendanceStatus),
 }).passthrough();
+
+const staffDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const staffLiveQuerySchema = z.object({
+    staffId: z.string().uuid().optional(),
+    branchId: z.string().uuid().optional(),
+});
+
+export const staffDashboardQuerySchema = z.object({
+    branchId: z.string().uuid().optional(),
+});
+
+export const staffScheduleQuerySchema = z.object({
+    date: staffDateSchema.optional(),
+    startDate: staffDateSchema.optional(),
+    endDate: staffDateSchema.optional(),
+    branchId: z.string().uuid().optional(),
+    staffId: z.string().uuid().optional(),
+}).superRefine((query, context) => {
+    if (query.date && (query.startDate || query.endDate)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ["date"], message: "Use either date or a startDate/endDate range." });
+    }
+    if (Boolean(query.startDate) !== Boolean(query.endDate)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ["endDate"], message: "startDate and endDate must be provided together." });
+    }
+});
+
+export const staffAvailabilityUpdateSchema = z.object({
+    status: z.nativeEnum(StaffAvailabilityStatus),
+});
+
+export const staffAttendanceSessionSchema = z.object({
+    branchId: z.string().uuid().optional(),
+}).default({});
+
+export const staffSlotParamsSchema = z.object({
+    slotId: z.string().regex(/^open_[A-Za-z0-9_-]{20,}$/),
+});
+
+export const staffSlotUpdateSchema = z.object({
+    isEnabled: z.boolean(),
+    reason: z.string().trim().min(1).max(500).optional(),
+});
+
+export const staffServiceCompletionSchema = z.object({
+    notes: z.string().trim().max(1000).optional(),
+}).default({});
 
 export const staffCommissionSchema = z.object({
     enabled: z.boolean(),

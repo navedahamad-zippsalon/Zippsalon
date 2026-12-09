@@ -9,7 +9,101 @@ const {
   topRatedSalonQuerySchema,
 } = require("../dist/validators/customer-discovery");
 const { haversineDistanceKm, discoverNearbySalons } = require("../dist/modules/customer/customer-discovery.service");
+const { findAvailablePublicStaff } = require("../dist/modules/direct-booking/public-booking-scheduling");
 const { prisma } = require("../dist/infrastructure/database/prisma");
+
+test("shared staff eligibility respects live status, attendance, and disabled slots", () => {
+  const staff = {
+    id: "staff-1",
+    isActive: true,
+    availabilityStatus: "ACTIVE",
+    slotBlocks: [],
+    attendance: [{ status: "PRESENT", checkOutTime: null }],
+    staffProfile: {
+      employmentStatus: "ACTIVE",
+      serviceAssignments: [{ serviceId: "service-1" }],
+      workingSchedule: {
+        isActive: true,
+        appointmentAvailability: true,
+        workingDays: ["MONDAY"],
+        weeklyOffDays: [],
+        shiftStartTime: "09:00",
+        shiftEndTime: "20:00",
+        breakStartTime: null,
+        breakEndTime: null,
+        maximumDailyBookings: null,
+      },
+    },
+  };
+  const start = new Date("2026-12-07T04:00:00.000Z");
+  const end = new Date("2026-12-07T04:30:00.000Z");
+  const available = (candidate, bookings = []) => findAvailablePublicStaff(
+    [candidate],
+    ["service-1"],
+    "MONDAY",
+    start,
+    end,
+    bookings,
+    "09:30",
+    "10:00",
+  );
+
+  assert.equal(available(staff), staff);
+  assert.equal(available({ ...staff, availabilityStatus: "INACTIVE" }), undefined);
+  assert.equal(available({
+    ...staff,
+    availabilityStatus: "BUSY",
+    availabilityStatusBeforeBusy: "INACTIVE",
+  }), undefined);
+  assert.equal(available({ ...staff, slotBlocks: [{ startTime: "09:15", endTime: "09:45" }] }), undefined);
+  assert.equal(available({
+    ...staff,
+    attendance: [{ status: "PRESENT", checkOutTime: new Date("2026-12-07T03:00:00.000Z") }],
+  }), undefined);
+});
+
+test("shared staff eligibility uses actual booking service duration for interval conflicts", () => {
+  const staff = {
+    id: "staff-2",
+    isActive: true,
+    availabilityStatus: "ACTIVE",
+    attendance: [],
+    slotBlocks: [],
+    staffProfile: {
+      employmentStatus: "ACTIVE",
+      serviceAssignments: [{ serviceId: "service-1" }],
+      workingSchedule: {
+        isActive: true,
+        appointmentAvailability: true,
+        workingDays: ["MONDAY"],
+        weeklyOffDays: [],
+        shiftStartTime: "09:00",
+        shiftEndTime: "20:00",
+        breakStartTime: null,
+        breakEndTime: null,
+        maximumDailyBookings: null,
+      },
+    },
+  };
+  const bookings = [{
+    staffId: "staff-2",
+    bookingDate: new Date("2026-12-07T03:30:00.000Z"),
+    services: [{ quantity: 1, service: { baseDuration: 60 }, combo: null }],
+  }];
+  const check = (start, end, localStartTime, localEndTime) => findAvailablePublicStaff(
+    [staff],
+    ["service-1"],
+    "MONDAY",
+    new Date(start),
+    new Date(end),
+    bookings,
+    localStartTime,
+    localEndTime,
+  );
+
+  assert.equal(check("2026-12-07T04:00:00.000Z", "2026-12-07T04:30:00.000Z", "09:30", "10:00"), undefined);
+  assert.equal(check("2026-12-07T04:30:00.000Z", "2026-12-07T05:00:00.000Z", "10:00", "10:30"), staff);
+});
 
 test("nearby salon queries use cursor pagination and reject invalid GPS values", () => {
   const query = nearbySalonQuerySchema.parse({ latitude: "28.6139", longitude: "77.2090" });

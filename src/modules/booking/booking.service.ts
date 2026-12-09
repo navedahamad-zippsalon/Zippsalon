@@ -1,4 +1,4 @@
-import { BillingPaymentMode, BookingStatus, BookingMedium, BookingSource, PaymentMethod, PaymentStatus, Prisma } from '@prisma/client';
+import { BillingPaymentMode, BookingStatus, BookingMedium, BookingSource, PaymentMethod, PaymentStatus, Prisma, StaffAvailabilityStatus } from '@prisma/client';
 import { prisma } from '../../infrastructure/database/prisma';
 import { acquireLock, releaseLock } from '../../infrastructure/redis/cache';
 import { gstService } from '../gst/gst.service';
@@ -12,12 +12,13 @@ import { isBranchModuleEnabled, isBranchModuleEnabledForSalon, resolveBranchSele
 import { resolveSalonCustomer } from '../customer/customer.service';
 import { syncBookingInventoryConsumption } from '../inventory/service-consumption.service';
 import { customerDiscoveryConfig } from '../../config/customer-discovery';
+import { findAvailablePublicStaff } from '../direct-booking/public-booking-scheduling';
+import { createRazorpayRefund } from './payment-refund.service';
 import {
   getApplicableWorkingHoursForDay,
   getLocalDateBounds,
   getLocalDateTimeParts,
   getWorkingHoursViolation,
-  normalizeWorkingTime,
 } from '../salon/branch-working-hours';
 
 type BookingActor = { userId: string; roles: string[] };
@@ -47,10 +48,425 @@ const cancellationReasonFromNotes = (notes: string | null | undefined) =>
 const calculateBookingSubtotal = (items: BookingPriceItem[]) =>
   items.reduce((sum, item) => sum + Number(item.price) * Number(item.quantity ?? 1), 0);
 
+const ONLINE_PAYMENT_EXPIRY_MS = 15 * 60_000;
+const roundCurrency = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+const paymentStatusFor = (totalPaid: number, finalAmount: number) =>
+  totalPaid >= finalAmount ? 'COMPLETED' : totalPaid > 0 ? 'PARTIALLY_PAID' : 'PENDING';
+
+async function lockBooking(tx: Prisma.TransactionClient, bookingId: string) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>(
+    Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`,
+  );
+  if (!rows.length) throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
+}
+
+async function createOrReuseRazorpayOrder(
+  tx: Prisma.TransactionClient,
+  booking: { id: string; salonId: string; finalAmount: number; totalPaid: number },
+  amount: number,
+) {
+  const normalizedAmount = roundCurrency(amount);
+  const expiry = new Date(Date.now() - ONLINE_PAYMENT_EXPIRY_MS);
+  const pendingPayments = await tx.payment.findMany({
+    where: { bookingId: booking.id, method: PaymentMethod.RAZORPAY, status: PaymentStatus.PENDING },
+    orderBy: { createdAt: 'desc' },
+  });
+  const reusable = pendingPayments.find((payment) =>
+    payment.createdAt >= expiry && roundCurrency(payment.amount) === normalizedAmount && payment.transactionId);
+  const { client, config } = await createRazorpayClient();
+  if (reusable) {
+    const superseded = pendingPayments.filter((payment) => payment.id !== reusable.id);
+    if (superseded.length) {
+      await tx.payment.updateMany({
+        where: { id: { in: superseded.map(({ id }) => id) }, status: PaymentStatus.PENDING },
+        data: {
+          status: PaymentStatus.FAILED,
+          failureReason: 'Razorpay order was superseded by a newer payment order',
+        },
+      });
+    }
+    return {
+      payment: reusable,
+      checkout: {
+        keyId: config.keyId,
+        orderId: reusable.transactionId!,
+        amount: Math.round(normalizedAmount * 100),
+        currency: 'INR',
+      },
+    };
+  }
+
+  if (pendingPayments.length) {
+    await tx.payment.updateMany({
+      where: { id: { in: pendingPayments.map(({ id }) => id) }, status: PaymentStatus.PENDING },
+      data: {
+        status: PaymentStatus.FAILED,
+        failureReason: 'Razorpay order expired or was superseded by a changed booking balance',
+      },
+    });
+  }
+
+  const paise = Math.round(normalizedAmount * 100);
+  if (!Number.isSafeInteger(paise) || paise <= 0) {
+    throw { status: 400, code: 'INVALID_PAYMENT_AMOUNT', message: 'Payment amount must be a positive amount with at most two decimal places.' };
+  }
+  let order;
+  try {
+    order = await client.orders.create({
+      amount: paise,
+      currency: 'INR',
+      receipt: `booking_${booking.id.replace(/-/g, '')}`,
+      notes: { bookingId: booking.id, salonId: booking.salonId, environment: config.environment },
+    });
+  } catch (error) {
+    throw {
+      status: 502,
+      code: 'RAZORPAY_ORDER_CREATION_FAILED',
+      message: 'Razorpay could not create the payment order.',
+      cause: error,
+    };
+  }
+  const payment = await tx.payment.create({
+    data: {
+      bookingId: booking.id,
+      amount: normalizedAmount,
+      method: PaymentMethod.RAZORPAY,
+      paymentMode: BillingPaymentMode.ONLINE,
+      status: PaymentStatus.PENDING,
+      transactionId: order.id,
+    },
+  });
+  return {
+    payment,
+    checkout: { keyId: config.keyId, orderId: order.id, amount: order.amount, currency: order.currency },
+  };
+}
+
+async function refundWalletPayment(bookingId: string, paymentId: string, customerId: string, amount: number) {
+  const referenceType = 'BOOKING_REFUND';
+  const existing = await prisma.walletTransaction.findFirst({
+    where: { referenceType, referenceId: paymentId, type: 'REFUND', status: 'COMPLETED' },
+  });
+  if (existing) return existing;
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await lockBooking(tx, bookingId);
+      const current = await tx.payment.findUnique({
+        where: { id: paymentId },
+        select: { id: true, bookingId: true, amount: true, status: true },
+      });
+      if (!current
+        || current.bookingId !== bookingId
+        || (current.status !== PaymentStatus.COMPLETED && current.status !== PaymentStatus.REFUNDED)) {
+        throw { status: 409, code: 'WALLET_REFUND_NOT_AVAILABLE', message: 'The wallet payment is no longer refundable.' };
+      }
+      const duplicate = await tx.walletTransaction.findFirst({
+        where: { referenceType, referenceId: paymentId, type: 'REFUND', status: 'COMPLETED' },
+      });
+      if (duplicate) return duplicate;
+      const wallet = await tx.customerWallet.upsert({
+        where: { customerId },
+        update: { balance: { increment: amount } },
+        create: { customerId, balance: amount },
+      });
+      const transaction = await tx.walletTransaction.create({
+        data: {
+          walletId: wallet.id,
+          customerId,
+          type: 'REFUND',
+          amount,
+          referenceType,
+          referenceId: paymentId,
+          description: 'Booking cancellation refund',
+          status: 'COMPLETED',
+        },
+      });
+      await tx.payment.update({ where: { id: paymentId }, data: { status: PaymentStatus.REFUNDED } });
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "Booking"
+        SET "totalPaid" = GREATEST(0, "totalPaid" - ${amount})
+        WHERE "id" = ${bookingId}
+      `);
+      return transaction;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (error) {
+    if ((error as { code?: string })?.code !== 'P2002') throw error;
+    const duplicate = await prisma.walletTransaction.findFirst({
+      where: { referenceType, referenceId: paymentId, type: 'REFUND', status: 'COMPLETED' },
+    });
+    if (!duplicate) throw error;
+    return duplicate;
+  }
+}
+
+async function refundBookingPayments(booking: { id: string; customerId: string }, actorId: string) {
+  const payments = await prisma.payment.findMany({
+    where: {
+      bookingId: booking.id,
+      method: { in: [PaymentMethod.RAZORPAY, PaymentMethod.WALLET] },
+      status: { in: [PaymentStatus.COMPLETED, PaymentStatus.REFUNDED] },
+    },
+    orderBy: { createdAt: 'asc' },
+    include: {
+      refunds: {
+        where: { status: { not: 'FAILED' } },
+        select: { id: true, amount: true, status: true, failureReason: true },
+      },
+    },
+  });
+  const refunds = [];
+  for (const payment of payments) {
+    if (payment.method === PaymentMethod.WALLET) {
+      const existing = await prisma.walletTransaction.findFirst({
+        where: { referenceType: 'BOOKING_REFUND', referenceId: payment.id, type: 'REFUND', status: 'COMPLETED' },
+      });
+      if (existing) {
+        refunds.push({ paymentId: payment.id, method: PaymentMethod.WALLET, destination: 'ZippCash', amount: existing.amount, status: 'PROCESSED' });
+        continue;
+      }
+      const refund = await refundWalletPayment(booking.id, payment.id, booking.customerId, roundCurrency(payment.amount));
+      refunds.push({ paymentId: payment.id, method: PaymentMethod.WALLET, destination: 'ZippCash', amount: refund.amount, status: 'PROCESSED' });
+      continue;
+    }
+
+    const idempotencyKey = `cancel:${booking.id}:${payment.id}`;
+    const amountAlreadyReserved = roundCurrency(payment.refunds.reduce(
+      (sum, existing) => sum + Number(existing.amount),
+      0,
+    ));
+    const pendingRefund = payment.refunds.find((existing) => existing.status === 'PENDING');
+    const refundableAmount = Math.max(0, roundCurrency(Number(payment.amount) - amountAlreadyReserved));
+    if (pendingRefund) {
+      refunds.push({
+        paymentId: payment.id,
+        method: PaymentMethod.RAZORPAY,
+        destination: 'Original payment source',
+        amount: Number(pendingRefund.amount),
+        status: 'PENDING',
+        refundId: pendingRefund.id,
+        failureReason: pendingRefund.failureReason,
+      });
+      continue;
+    }
+    if (refundableAmount === 0) {
+      refunds.push({
+        paymentId: payment.id,
+        method: PaymentMethod.RAZORPAY,
+        destination: 'Original payment source',
+        amount: amountAlreadyReserved,
+        status: 'PROCESSED',
+      });
+      continue;
+    }
+    try {
+      const refund = await createRazorpayRefund({
+        paymentReference: payment.id,
+        amount: refundableAmount,
+        reason: 'Booking cancellation',
+        idempotencyKey,
+        actorId,
+      });
+      refunds.push({
+        paymentId: payment.id,
+        method: PaymentMethod.RAZORPAY,
+        destination: 'Original payment source',
+        amount: Number(refund.refundAmount),
+        status: refund.status,
+        refundId: refund.id,
+        failureReason: refund.failureReason,
+      });
+    } catch (error) {
+      const existing = await prisma.paymentRefund.findUnique({
+        where: { idempotencyKey },
+        select: { id: true, amount: true, status: true, failureReason: true },
+      });
+      console.error('booking_cancellation_razorpay_refund_error', {
+        bookingId: booking.id,
+        paymentId: payment.id,
+        code: (error as { code?: string })?.code,
+      });
+      refunds.push({
+        paymentId: payment.id,
+        method: PaymentMethod.RAZORPAY,
+        destination: 'Original payment source',
+        amount: Number(existing?.amount ?? 0),
+        status: existing?.status ?? 'FAILED',
+        refundId: existing?.id,
+        failureReason: existing?.failureReason ?? (error as { message?: string })?.message ?? 'Refund request failed.',
+      });
+    }
+  }
+  return refunds;
+}
+
+async function completeRazorpayOrder(orderId: string, paymentId: string) {
+  if (!orderId || !paymentId) {
+    throw { status: 400, code: 'INVALID_RAZORPAY_PAYMENT', message: 'Razorpay order and payment IDs are required.' };
+  }
+  const initialPayment = await prisma.payment.findFirst({
+    where: {
+      method: PaymentMethod.RAZORPAY,
+      bookingId: { not: null },
+      transactionId: { in: [orderId, paymentId] },
+    },
+    select: { id: true, bookingId: true },
+  });
+  if (!initialPayment?.bookingId) {
+    throw { status: 404, code: 'BOOKING_PAYMENT_NOT_FOUND', message: 'Booking payment transaction not found.' };
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    await lockBooking(tx, initialPayment.bookingId!);
+    const payment = await tx.payment.findFirst({
+      where: {
+        id: initialPayment.id,
+        method: PaymentMethod.RAZORPAY,
+        bookingId: initialPayment.bookingId,
+        transactionId: { in: [orderId, paymentId] },
+      },
+    });
+    if (!payment) {
+      throw { status: 404, code: 'BOOKING_PAYMENT_NOT_FOUND', message: 'Booking payment transaction not found.' };
+    }
+    const booking = await tx.booking.findUnique({
+      where: { id: initialPayment.bookingId! },
+      select: { id: true, customerId: true, status: true, finalAmount: true, totalPaid: true },
+    });
+    if (!booking) throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
+    if (payment.status === PaymentStatus.COMPLETED || payment.status === PaymentStatus.REFUNDED) {
+      return { payment, booking, newlyCompleted: false };
+    }
+
+    const updatedPayment = await tx.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: PaymentStatus.COMPLETED,
+        completedAt: payment.completedAt ?? new Date(),
+        failureReason: null,
+        transactionId: paymentId,
+      },
+    });
+    const updatedBooking = await tx.booking.update({
+      where: { id: booking.id },
+      data: { totalPaid: { increment: payment.amount } },
+      select: { id: true, customerId: true, status: true, finalAmount: true, totalPaid: true },
+    });
+    if (updatedBooking.status !== BookingStatus.CANCELLED && updatedBooking.status !== BookingStatus.NO_SHOW) {
+      await recordEligibleBookingFinance(tx, booking.id);
+    }
+    return { payment: updatedPayment, booking: updatedBooking, newlyCompleted: true };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+  const overpaidAmount = Math.max(0, roundCurrency(result.booking.totalPaid - result.booking.finalAmount));
+  const refundAmount = result.booking.status === BookingStatus.CANCELLED || result.booking.status === BookingStatus.NO_SHOW
+    ? Number(result.payment.amount)
+    : Math.min(Number(result.payment.amount), overpaidAmount);
+  let refund: { id?: string; refundAmount?: number; status?: string; failureReason?: string | null } | undefined;
+  if (refundAmount > 0) {
+    const idempotencyKey = result.booking.status === BookingStatus.CANCELLED || result.booking.status === BookingStatus.NO_SHOW
+      ? `cancel:${result.booking.id}:${result.payment.id}`
+      : `overpay:${result.payment.id}`;
+    try {
+      const createdRefund = await createRazorpayRefund({
+        paymentReference: result.payment.id,
+        amount: roundCurrency(refundAmount),
+        reason: result.booking.status === BookingStatus.CANCELLED || result.booking.status === BookingStatus.NO_SHOW
+          ? 'Booking was cancelled before payment capture completed'
+          : 'Booking payment exceeded the outstanding balance',
+        idempotencyKey,
+        actorId: result.booking.customerId,
+      });
+      refund = {
+        id: createdRefund.id,
+        refundAmount: Number(createdRefund.refundAmount),
+        status: createdRefund.status,
+        failureReason: createdRefund.failureReason,
+      };
+    } catch (error) {
+      const saved = await prisma.paymentRefund.findUnique({
+        where: { idempotencyKey },
+        select: { id: true, amount: true, status: true, failureReason: true },
+      });
+      console.error('booking_razorpay_auto_refund_error', {
+        bookingId: result.booking.id,
+        paymentId: result.payment.id,
+        code: (error as { code?: string })?.code,
+      });
+      refund = {
+        id: saved?.id,
+        refundAmount: Number(saved?.amount ?? 0),
+        status: saved?.status ?? 'FAILED',
+        failureReason: saved?.failureReason ?? (error as { message?: string })?.message ?? 'Refund request failed.',
+      };
+    }
+  }
+  const refundedImmediately = result.newlyCompleted && refund?.status === 'PROCESSED'
+    ? Number(refund.refundAmount ?? 0)
+    : 0;
+  const totalPaid = Math.max(0, roundCurrency(result.booking.totalPaid - refundedImmediately));
+  const payment = result.newlyCompleted
+    && refundedImmediately >= Number(result.payment.amount) - 0.000001
+    ? { ...result.payment, status: PaymentStatus.REFUNDED }
+    : result.payment;
+  return {
+    payment,
+    booking: {
+      id: result.booking.id,
+      finalAmount: result.booking.finalAmount,
+      totalPaid,
+      remainingAmount: Math.max(0, roundCurrency(result.booking.finalAmount - totalPaid)),
+      paymentStatus: paymentStatusFor(totalPaid, result.booking.finalAmount),
+      status: result.booking.status,
+    },
+    ...(refund ? { refund } : {}),
+  };
+}
+
+async function cancelBookingInTransaction(
+  tx: Prisma.TransactionClient,
+  bookingId: string,
+  reason: string | undefined,
+  actorId?: string,
+) {
+  await lockBooking(tx, bookingId);
+  const current = await tx.booking.findUnique({
+    where: { id: bookingId },
+    select: { notes: true, status: true },
+  });
+  if (!current) throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
+  const reasonNote = reason?.trim() && !cancellationReasonFromNotes(current.notes)
+    ? `Cancellation reason: ${reason.trim()}`
+    : undefined;
+  const notes = reasonNote
+    ? [current.notes?.trim(), reasonNote].filter(Boolean).join('\n')
+    : current.notes;
+  const booking = current.status === BookingStatus.CANCELLED
+    ? reasonNote
+      ? await tx.booking.update({ where: { id: bookingId }, data: { notes } })
+      : await tx.booking.findUnique({ where: { id: bookingId } })
+    : await tx.booking.update({
+      where: { id: bookingId },
+      data: { status: BookingStatus.CANCELLED, ...(reasonNote ? { notes } : {}) },
+    });
+  if (!booking) throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
+  await tx.payment.updateMany({
+    where: { bookingId, method: PaymentMethod.RAZORPAY, status: PaymentStatus.PENDING },
+    data: { status: PaymentStatus.FAILED, failureReason: 'Booking was cancelled before online payment completed' },
+  });
+  await cancelBookingFinance(bookingId, tx);
+  await syncBookingInventoryConsumption(tx, bookingId, false, actorId, { discardDraft: true });
+  return booking;
+}
+
 type StaffBookingCandidate = {
   id: string;
   salonId: string;
   isActive: boolean;
+  availabilityStatus?: string;
+  availabilityStatusBeforeBusy?: string | null;
+  slotBlocks?: Array<{ startTime: string; endTime: string }>;
+  attendance?: Array<{ status: string; checkOutTime: Date | null }>;
   staffProfile: {
     employmentStatus: string;
     serviceAssignments: Array<{ serviceId: string }>;
@@ -68,69 +484,52 @@ type StaffBookingCandidate = {
   } | null;
 };
 
-const staffScheduleAllows = (
-  candidate: StaffBookingCandidate,
-  bookingDate: Date,
-  durationMinutes: number,
-  serviceIds: string[],
-  timeZone = customerDiscoveryConfig.timeZone,
-) => {
-  const assignments = candidate.staffProfile?.serviceAssignments.map(({ serviceId }) => serviceId) ?? [];
-  if (assignments.length && !serviceIds.every((id) => assignments.includes(id))) return false;
-  const schedule = candidate.staffProfile?.workingSchedule;
-  if (!schedule) return true;
-  if (!schedule.isActive || !schedule.appointmentAvailability) return false;
-  const localStart = getLocalDateTimeParts(bookingDate, timeZone);
-  const localEnd = getLocalDateTimeParts(new Date(bookingDate.getTime() + durationMinutes * 60_000), timeZone);
-  const dayName = localStart.weekday;
-  if (localEnd.date !== localStart.date) return false;
-  if (schedule.weeklyOffDays.some((day) => day.toUpperCase() === dayName)
-    || (schedule.workingDays.length && !schedule.workingDays.some((day) => day.toUpperCase() === dayName))) return false;
-  const shiftStart = schedule.shiftStartTime ? normalizeWorkingTime(schedule.shiftStartTime) : undefined;
-  const shiftEnd = schedule.shiftEndTime ? normalizeWorkingTime(schedule.shiftEndTime) : undefined;
-  const breakStart = schedule.breakStartTime ? normalizeWorkingTime(schedule.breakStartTime) : undefined;
-  const breakEnd = schedule.breakEndTime ? normalizeWorkingTime(schedule.breakEndTime) : undefined;
-  if ((shiftStart && localStart.time < shiftStart)
-    || (shiftEnd && localEnd.time > shiftEnd)
-    || (schedule.breakStartTime && schedule.breakEndTime
-      && breakStart && breakEnd
-      && localStart.time < breakEnd && localEnd.time > breakStart)) return false;
-  return true;
-};
-
 const staffHasAvailability = async (
   db: Prisma.TransactionClient | typeof prisma,
   candidate: StaffBookingCandidate,
   bookingDate: Date,
   durationMinutes: number,
+  serviceIds: string[],
+  conflictBookings?: Array<{
+    staffId: string | null;
+    bookingDate: Date;
+    services: Array<{
+      quantity: number;
+      service: { baseDuration: number } | null;
+      combo: { duration: number } | null;
+    }>;
+  }>,
 ) => {
   const endAt = new Date(bookingDate.getTime() + durationMinutes * 60_000);
   const localDate = getLocalDateTimeParts(bookingDate, customerDiscoveryConfig.timeZone).date;
+  const localStart = getLocalDateTimeParts(bookingDate, customerDiscoveryConfig.timeZone);
+  const localEnd = getLocalDateTimeParts(endAt, customerDiscoveryConfig.timeZone);
+  if (localEnd.date !== localDate) return false;
   const { start: dayStart, end: dayEnd } = getLocalDateBounds(localDate, customerDiscoveryConfig.timeZone);
-  const bookings = await db.booking.findMany({
+  const bookings = conflictBookings ?? await db.booking.findMany({
     where: {
       staffId: candidate.id,
       bookingDate: { gte: new Date(dayStart.getTime() - 24 * 60 * 60_000), lt: dayEnd },
       status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
     },
     select: {
+      staffId: true,
       bookingDate: true,
       services: { select: { quantity: true, service: { select: { baseDuration: true } }, combo: { select: { duration: true } } } },
     },
   });
-  const schedule = candidate.staffProfile?.workingSchedule;
-  if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined) {
-    const dailyBookings = bookings.filter((booking) => booking.bookingDate >= dayStart && booking.bookingDate < dayEnd).length;
-    if (dailyBookings >= schedule.maximumDailyBookings) return false;
-  }
-  return !bookings.some((booking) => {
-    const bookingDuration = booking.services.reduce(
-      (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 30) * item.quantity,
-      0,
-    );
-    const bookingEnd = booking.bookingDate.getTime() + bookingDuration * 60_000;
-    return bookingDate.getTime() < bookingEnd && endAt.getTime() > booking.bookingDate.getTime();
-  });
+  return Boolean(findAvailablePublicStaff(
+    [candidate],
+    serviceIds,
+    localStart.weekday,
+    bookingDate,
+    endAt,
+    bookings,
+    localStart.time,
+    localEnd.time,
+    dayStart,
+    dayEnd,
+  ));
 };
 
 const isBookingAdmin = (roles: string[]) => roles.includes('ADMIN') || roles.includes('SUPER_ADMIN');
@@ -949,7 +1348,19 @@ export const bookingService = {
           },
         },
         payments: {
-          select: { id: true, method: true, transactionId: true, amount: true, status: true, completedAt: true, createdAt: true },
+          select: {
+            id: true,
+            method: true,
+            transactionId: true,
+            amount: true,
+            status: true,
+            completedAt: true,
+            createdAt: true,
+            refunds: {
+              where: { status: 'PROCESSED' },
+              select: { amount: true },
+            },
+          },
           orderBy: { createdAt: "asc" },
         },
         ...(customerId ? {
@@ -1012,6 +1423,7 @@ export const bookingService = {
     const effectiveBranchId = location?.branchId ?? branchId ?? null;
     if (!bookingDate) throw { status: 400, message: "A valid booking date is required" };
     const bookingDateValue = validateFutureBookingDate(bookingDate);
+    const bookingDay = getLocalDateTimeParts(bookingDateValue, customerDiscoveryConfig.timeZone).date;
     if (!Array.isArray(items) || items.length === 0) {
       throw { status: 400, message: "At least one service is required" };
     }
@@ -1028,6 +1440,9 @@ export const bookingService = {
     }
     if (payment && (Number(payment.amount) < 0 || !Number.isFinite(Number(payment.amount)))) {
       throw { status: 400, message: "Payment amount must be a valid non-negative number" };
+    }
+    if (payment?.method === PaymentMethod.WALLET) {
+      throw { status: 400, code: 'WALLET_PAYMENT_FLOW_REQUIRED', message: 'Wallet payments must use the authenticated customer booking payment endpoint.' };
     }
     if (payment && Number(payment.amount) > 0 && !Object.values(PaymentMethod).includes(payment.method)) {
       throw { status: 400, message: "A valid payment method is required when payment amount is greater than zero" };
@@ -1093,6 +1508,16 @@ export const bookingService = {
           id: true,
           salonId: true,
           isActive: true,
+          availabilityStatus: true,
+          availabilityStatusBeforeBusy: true,
+          slotBlocks: {
+            where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
+            select: { startTime: true, endTime: true },
+          },
+          attendance: {
+            where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
+            select: { status: true, checkOutTime: true },
+          },
           staffProfile: {
             select: {
               employmentStatus: true,
@@ -1123,8 +1548,8 @@ export const bookingService = {
     ];
     const durationMinutes = Math.max(1, items.reduce((sum: number, item: any) => {
       const duration = item.serviceId
-        ? durationByService.get(item.serviceId) ?? 30
-        : comboById.get(item.comboId)?.duration ?? 30;
+        ? durationByService.get(item.serviceId) ?? customerDiscoveryConfig.bookingSlotIntervalMinutes
+        : comboById.get(item.comboId)?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes;
       return sum + duration * Number(item.quantity ?? 1);
     }, 0));
     assertBookingWorkingHours(
@@ -1143,28 +1568,51 @@ export const bookingService = {
         || !validStaffSalonIds.includes(selectedStaff.salonId)) {
         throw { status: 400, code: "INVALID_BOOKING_STAFF", message: "Selected staff member is inactive or does not belong to this salon." };
       }
-      if (!staffScheduleAllows(selectedStaff, bookingDateValue, durationMinutes, requiredServiceIds)) {
+      if (!await staffHasAvailability(prisma, selectedStaff, bookingDateValue, durationMinutes, requiredServiceIds)) {
         const assignments = selectedStaff.staffProfile?.serviceAssignments.map(({ serviceId }) => serviceId) ?? [];
         if (assignments.length && !requiredServiceIds.every((id) => assignments.includes(id))) {
           throw { status: 400, code: "STAFF_SERVICE_NOT_ASSIGNED", message: "Selected staff member is not assigned to every requested service." };
         }
         throw { status: 409, code: "STAFF_UNAVAILABLE", message: "Selected staff member is not available at the requested time." };
       }
-      if (!await staffHasAvailability(prisma, selectedStaff, bookingDateValue, durationMinutes)) {
-        throw { status: 409, code: "STAFF_UNAVAILABLE", message: "Selected staff member is not available at the requested time." };
-      }
       availableStaff.push(selectedStaff);
     } else {
+      const { start: dayStart, end: dayEnd } = getLocalDateBounds(bookingDay, customerDiscoveryConfig.timeZone);
+      const conflictBookings = staffCandidates.length
+        ? await prisma.booking.findMany({
+          where: {
+            staffId: { in: staffCandidates.map((candidate) => candidate.id) },
+            bookingDate: { gte: new Date(dayStart.getTime() - 24 * 60 * 60_000), lt: dayEnd },
+            status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
+          },
+          select: {
+            staffId: true,
+            bookingDate: true,
+            services: {
+              select: {
+                quantity: true,
+                service: { select: { baseDuration: true } },
+                combo: { select: { duration: true } },
+              },
+            },
+          },
+        })
+        : [];
       for (const candidate of staffCandidates) {
-        if (!candidate.isActive || (candidate.staffProfile && candidate.staffProfile.employmentStatus !== "ACTIVE")
-          || !validStaffSalonIds.includes(candidate.salonId)
-          || !staffScheduleAllows(candidate, bookingDateValue, durationMinutes, requiredServiceIds)) continue;
-        if (await staffHasAvailability(prisma, candidate, bookingDateValue, durationMinutes)) {
+        if (!candidate.isActive
+          || (candidate.staffProfile && candidate.staffProfile.employmentStatus !== "ACTIVE")
+          || !validStaffSalonIds.includes(candidate.salonId)) continue;
+        if (await staffHasAvailability(prisma, candidate, bookingDateValue, durationMinutes, requiredServiceIds, conflictBookings)) {
           availableStaff.push(candidate);
         }
       }
       const hasActiveStaff = staffCandidates.some((candidate) =>
-        candidate.isActive && (!candidate.staffProfile || candidate.staffProfile.employmentStatus === "ACTIVE")
+        candidate.isActive
+        && candidate.availabilityStatus !== "INACTIVE"
+        && candidate.availabilityStatus !== "OFFLINE"
+        && !(candidate.availabilityStatus === "BUSY"
+          && ["INACTIVE", "OFFLINE"].includes(candidate.availabilityStatusBeforeBusy ?? ""))
+        && (!candidate.staffProfile || candidate.staffProfile.employmentStatus === "ACTIVE")
         && validStaffSalonIds.includes(candidate.salonId),
       );
       const customerBooking = medium === BookingMedium.APP || (!actor && medium === BookingMedium.ONLINE);
@@ -1196,7 +1644,6 @@ export const bookingService = {
     );
     if (amountPaid > gstCalculation.finalAmount) throw { status: 400, message: "Payment amount cannot exceed the final booking amount" };
 
-    const bookingDay = getLocalDateTimeParts(bookingDateValue, customerDiscoveryConfig.timeZone).date;
     let staff: StaffBookingCandidate | undefined;
     let lockKey = "";
     let locked = false;
@@ -1218,6 +1665,9 @@ export const bookingService = {
 
     try {
       return await prisma.$transaction(async (tx) => {
+        if (staff) {
+          await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staff.id} FOR UPDATE`);
+        }
         const [currentVenue, currentSalonVenue, currentStaff, currentServices, currentCombos] = await Promise.all([
           tx.salon.findUnique({
             where: { id: effectiveBranchId ?? effectiveSalonId },
@@ -1232,6 +1682,16 @@ export const bookingService = {
               id: true,
               salonId: true,
               isActive: true,
+              availabilityStatus: true,
+              availabilityStatusBeforeBusy: true,
+              slotBlocks: {
+                where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
+                select: { startTime: true, endTime: true },
+              },
+              attendance: {
+                where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
+                select: { status: true, checkOutTime: true },
+              },
               staffProfile: {
                 select: {
                   employmentStatus: true,
@@ -1270,8 +1730,8 @@ export const bookingService = {
         const currentComboDurations = new Map(currentCombos.map((combo) => [combo.id, combo]));
         const currentDurationMinutes = Math.max(1, items.reduce((sum: number, item: any) => {
           const itemDuration = item.serviceId
-            ? currentServiceDurations.get(item.serviceId) ?? 30
-            : currentComboDurations.get(item.comboId)?.duration ?? 30;
+            ? currentServiceDurations.get(item.serviceId) ?? customerDiscoveryConfig.bookingSlotIntervalMinutes
+            : currentComboDurations.get(item.comboId)?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes;
           return sum + itemDuration * Number(item.quantity ?? 1);
         }, 0));
         const currentRequiredServiceIds = [
@@ -1288,8 +1748,7 @@ export const bookingService = {
         if (staff) {
           if (!currentStaff?.isActive
             || (currentStaff.staffProfile && currentStaff.staffProfile.employmentStatus !== "ACTIVE")
-            || !staffScheduleAllows(currentStaff, bookingDateValue, currentDurationMinutes, currentRequiredServiceIds)
-            || !await staffHasAvailability(tx, currentStaff, bookingDateValue, currentDurationMinutes)) {
+            || !await staffHasAvailability(tx, currentStaff, bookingDateValue, currentDurationMinutes, currentRequiredServiceIds)) {
             throw { status: 409, code: "STAFF_UNAVAILABLE", message: "The selected staff member is no longer available at the requested time." };
           }
           staff = currentStaff;
@@ -1410,13 +1869,27 @@ export const bookingService = {
         if (!createdBooking) {
           throw { status: 500, code: 'BOOKING_RESPONSE_NOT_FOUND', message: 'Booking was saved but could not be loaded.' };
         }
-        const completedPayments = createdBooking.payments
+        const completedPayments = roundCurrency(createdBooking.payments
           .filter((record) => record.status === PaymentStatus.COMPLETED)
-          .reduce((sum, record) => sum + Number(record.amount), 0);
-        const paymentStatus = completedPayments >= createdBooking.finalAmount
-          ? 'COMPLETED'
-          : completedPayments > 0 ? 'PARTIALLY_PAID' : 'PENDING';
-        return { ...createdBooking, paymentStatus };
+          .reduce((sum, record) => sum + Number(record.amount), 0));
+        const walletPaid = roundCurrency(createdBooking.payments
+          .filter((record) => record.status === PaymentStatus.COMPLETED && record.method === PaymentMethod.WALLET)
+          .reduce((sum, record) => sum + Number(record.amount), 0));
+        const razorpayPaid = roundCurrency(createdBooking.payments
+          .filter((record) => record.status === PaymentStatus.COMPLETED && record.method === PaymentMethod.RAZORPAY)
+          .reduce((sum, record) => sum + Number(record.amount), 0));
+        return {
+          ...createdBooking,
+          bookingId: createdBooking.id,
+          subtotal: createdBooking.totalAmount,
+          discount: createdBooking.discountAmount,
+          gstAmount: createdBooking.totalTaxAmount,
+          totalPaid: completedPayments,
+          walletPaid,
+          razorpayPaid,
+          remainingAmount: Math.max(0, roundCurrency(createdBooking.finalAmount - completedPayments)),
+          paymentStatus: paymentStatusFor(completedPayments, createdBooking.finalAmount),
+        };
       }, { isolationLevel: "Serializable" });
     } finally {
       await releaseLock(lockKey);
@@ -1490,10 +1963,10 @@ export const bookingService = {
       const durationByCombo = new Map(comboRows.map((combo) => [combo.id, combo.duration]));
       const durationMinutes = Math.max(1, scheduleItems.reduce((sum, item) => {
         const duration = item.serviceId
-          ? durationByService.get(item.serviceId) ?? 30
+          ? durationByService.get(item.serviceId) ?? customerDiscoveryConfig.bookingSlotIntervalMinutes
           : item.comboId
-            ? durationByCombo.get(item.comboId) ?? 30
-            : 30;
+            ? durationByCombo.get(item.comboId) ?? customerDiscoveryConfig.bookingSlotIntervalMinutes
+            : customerDiscoveryConfig.bookingSlotIntervalMinutes;
         return sum + duration * Number(item.quantity ?? 1);
       }, 0));
       assertBookingWorkingHours(
@@ -1650,6 +2123,158 @@ export const bookingService = {
     });
   },
 
+  async startStaffService(bookingId: string, actor: BookingActor) {
+    const assignedBooking = await prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true, staffId: true } });
+    if (!assignedBooking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+    const staff = assignedBooking.staffId ? await prisma.salonStaff.findFirst({
+      where: { id: assignedBooking.staffId, userId: actor.userId, isActive: true },
+      select: { id: true, salonId: true, availabilityStatus: true, availabilityStatusBeforeBusy: true },
+      orderBy: { createdAt: "asc" },
+    }) : null;
+    if (!staff) throw { status: 403, code: "BOOKING_STAFF_ASSIGNMENT_REQUIRED", message: "Only the assigned staff member can start this service." };
+    const now = new Date();
+    const localDate = getLocalDateTimeParts(now, customerDiscoveryConfig.timeZone).date;
+    const date = new Date(`${localDate}T00:00:00.000Z`);
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staff.id} FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`);
+      const booking = await tx.booking.findUnique({
+        where: { id: bookingId },
+        select: { id: true, salonId: true, branchId: true, staffId: true, status: true },
+      });
+      if (!booking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+      if (booking.staffId !== staff.id || (booking.branchId && booking.branchId !== staff.salonId)
+        || (!booking.branchId && booking.salonId !== staff.salonId)) {
+        throw { status: 403, code: "BOOKING_STAFF_ASSIGNMENT_REQUIRED", message: "You can only start a service assigned to your staff membership and branch." };
+      }
+      if (booking.status !== BookingStatus.CONFIRMED) {
+        throw { status: 409, code: "BOOKING_NOT_STARTABLE", message: "Only confirmed bookings can be started." };
+      }
+      const [attendance, activeService] = await Promise.all([
+        tx.attendance.findUnique({
+          where: { staffId_date: { staffId: staff.id, date } },
+          select: { checkInTime: true, checkOutTime: true, status: true },
+        }),
+        tx.booking.findFirst({
+          where: { staffId: staff.id, status: BookingStatus.CHECKED_IN, id: { not: bookingId } },
+          select: { id: true },
+        }),
+      ]);
+      if (!attendance?.checkInTime || attendance.checkOutTime || attendance.status === "ABSENT") {
+        throw { status: 409, code: "STAFF_NOT_CHECKED_IN", message: "Check in before starting a service." };
+      }
+      if (activeService) {
+        throw { status: 409, code: "SERVICE_ALREADY_IN_PROGRESS", message: "Complete the current service before starting another." };
+      }
+      const updated = await tx.booking.update({
+        where: { id: bookingId },
+        data: { status: BookingStatus.CHECKED_IN },
+        include: { services: true, customer: { select: { firstName: true, lastName: true } } },
+      });
+      await tx.bookingService.updateMany({
+        where: { bookingId, status: { not: "CANCELLED" } },
+        data: { status: "PENDING", completedAt: null },
+      });
+      const currentAvailability = await tx.salonStaff.findUnique({
+        where: { id: staff.id },
+        select: { availabilityStatus: true, availabilityStatusBeforeBusy: true },
+      });
+      if (currentAvailability && currentAvailability.availabilityStatus !== StaffAvailabilityStatus.BUSY) {
+        await tx.salonStaff.update({
+          where: { id: staff.id },
+          data: {
+            availabilityStatus: StaffAvailabilityStatus.BUSY,
+            availabilityStatusBeforeBusy: currentAvailability.availabilityStatus,
+            availabilityUpdatedAt: now,
+          },
+        });
+        await tx.staffAvailabilityHistory.create({
+          data: {
+            staffId: staff.id,
+            previousStatus: currentAvailability.availabilityStatus,
+            status: StaffAvailabilityStatus.BUSY,
+            changedById: actor.userId,
+          },
+        });
+      }
+      return updated;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  },
+
+  async completeStaffService(bookingId: string, actor: BookingActor, notes?: string) {
+    const assignedBooking = await prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true, staffId: true } });
+    if (!assignedBooking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+    const staff = assignedBooking.staffId ? await prisma.salonStaff.findFirst({
+      where: { id: assignedBooking.staffId, userId: actor.userId, isActive: true },
+      select: { id: true, salonId: true },
+      orderBy: { createdAt: "asc" },
+    }) : null;
+    if (!staff) throw { status: 403, code: "BOOKING_STAFF_ASSIGNMENT_REQUIRED", message: "Only the assigned staff member can complete this service." };
+    const now = new Date();
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staff.id} FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`);
+      const booking = await tx.booking.findUnique({
+        where: { id: bookingId },
+        select: {
+          id: true,
+          salonId: true,
+          branchId: true,
+          staffId: true,
+          status: true,
+          notes: true,
+        },
+      });
+      if (!booking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+      if (booking.staffId !== staff.id || (booking.branchId && booking.branchId !== staff.salonId)
+        || (!booking.branchId && booking.salonId !== staff.salonId)) {
+        throw { status: 403, code: "BOOKING_STAFF_ASSIGNMENT_REQUIRED", message: "You can only complete a service assigned to your staff membership and branch." };
+      }
+      if (booking.status !== BookingStatus.CHECKED_IN) {
+        throw { status: 409, code: "SERVICE_NOT_IN_PROGRESS", message: "Only an in-service booking can be completed." };
+      }
+      const completionNote = notes?.trim() ? `Service completion notes: ${notes.trim()}` : undefined;
+      const savedNotes = completionNote
+        ? [booking.notes?.trim(), completionNote].filter(Boolean).join("\n")
+        : booking.notes;
+      await tx.bookingService.updateMany({
+        where: { bookingId, status: { not: "CANCELLED" } },
+        data: { status: "COMPLETED", completedAt: now },
+      });
+      const updated = await tx.booking.update({
+        where: { id: bookingId },
+        data: { status: BookingStatus.DONE, ...(completionNote ? { notes: savedNotes } : {}) },
+        include: { services: true, customer: { select: { firstName: true, lastName: true } } },
+      });
+      await syncBookingInventoryConsumption(tx, bookingId, true, actor.userId, { discardDraft: true });
+      await recordEligibleBookingFinance(tx, bookingId);
+      const currentAvailability = await tx.salonStaff.findUnique({
+        where: { id: staff.id },
+        select: { availabilityStatus: true, availabilityStatusBeforeBusy: true },
+      });
+      if (currentAvailability?.availabilityStatus === StaffAvailabilityStatus.BUSY) {
+        const restoredStatus = currentAvailability.availabilityStatusBeforeBusy ?? StaffAvailabilityStatus.ACTIVE;
+        await tx.salonStaff.update({
+          where: { id: staff.id },
+          data: {
+            availabilityStatus: restoredStatus,
+            availabilityStatusBeforeBusy: null,
+            availabilityUpdatedAt: now,
+          },
+        });
+        await tx.staffAvailabilityHistory.create({
+          data: {
+            staffId: staff.id,
+            previousStatus: StaffAvailabilityStatus.BUSY,
+            status: restoredStatus,
+            changedById: actor.userId,
+          },
+        });
+      }
+      return updated;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  },
+
   async updateBookingServiceStatus(bookingId: string, bookingServiceId: string, status: "PENDING" | "COMPLETED" | "CANCELLED", actor?: BookingActor) {
     if (actor) await assertBookingAccess(bookingId, actor, "update");
     return prisma.$transaction(async (tx) => {
@@ -1687,19 +2312,42 @@ export const bookingService = {
     if (actor) await assertBookingAccess(bookingId, actor, 'add a payment to');
     const amount = Number(payload.amount);
     if (!Number.isFinite(amount) || amount <= 0) throw { status: 400, message: "Payment amount must be a valid positive number" };
+    if (Math.abs(roundCurrency(amount) - amount) > 0.000001) {
+      throw { status: 400, code: 'INVALID_PAYMENT_AMOUNT', message: 'Payment amount must have at most two decimal places.' };
+    }
+    if (payload.method === PaymentMethod.WALLET) {
+      throw { status: 400, code: 'WALLET_PAYMENT_FLOW_REQUIRED', message: 'Wallet payments must use the authenticated customer booking payment endpoint.' };
+    }
     if (payload.method === PaymentMethod.RAZORPAY) {
-      const booking = await prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true, salonId: true, finalAmount: true, totalPaid: true } });
-      if (!booking) throw { status: 404, message: "Booking not found" };
-      if (amount > Number(booking.finalAmount) - Number(booking.totalPaid)) throw { status: 400, message: "Payment exceeds the booking balance" };
-      const { client, config } = await createRazorpayClient();
-      const order = await client.orders.create({ amount: Math.round(amount * 100), currency: "INR", receipt: `booking_${booking.id}`, notes: { bookingId, salonId: booking.salonId, environment: config.environment } });
-      const payment = await prisma.payment.create({ data: { bookingId, amount, method: PaymentMethod.RAZORPAY, paymentMode: BillingPaymentMode.ONLINE, status: PaymentStatus.PENDING, transactionId: order.id } });
-      return { payment, checkout: { keyId: config.keyId, orderId: order.id, amount: order.amount, currency: order.currency } };
+      return prisma.$transaction(async (tx) => {
+        await lockBooking(tx, bookingId);
+        const booking = await tx.booking.findUnique({
+          where: { id: bookingId },
+          select: { id: true, salonId: true, status: true, finalAmount: true, totalPaid: true },
+        });
+        if (!booking) throw { status: 404, message: "Booking not found" };
+        if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW) {
+          throw { status: 409, code: 'BOOKING_NOT_PAYABLE', message: 'Cancelled bookings cannot accept payments.' };
+        }
+        const balance = roundCurrency(Number(booking.finalAmount) - Number(booking.totalPaid));
+        if (balance <= 0) throw { status: 409, code: 'BOOKING_ALREADY_PAID', message: 'Booking is already fully paid.' };
+        if (amount > balance) throw { status: 400, message: "Payment exceeds the booking balance" };
+        return createOrReuseRazorpayOrder(tx, booking, amount);
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     }
     return prisma.$transaction(async (tx) => {
-      const booking = await tx.booking.findUnique({ where: { id: bookingId }, select: { finalAmount: true, totalPaid: true } });
+      await lockBooking(tx, bookingId);
+      const booking = await tx.booking.findUnique({
+        where: { id: bookingId },
+        select: { status: true, finalAmount: true, totalPaid: true },
+      });
       if (!booking) throw { status: 404, message: "Booking not found" };
-      if (amount > Number(booking.finalAmount) - Number(booking.totalPaid)) throw { status: 400, message: "Payment exceeds the booking balance" };
+      if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW) {
+        throw { status: 409, code: 'BOOKING_NOT_PAYABLE', message: 'Cancelled bookings cannot accept payments.' };
+      }
+      const balance = roundCurrency(Number(booking.finalAmount) - Number(booking.totalPaid));
+      if (balance <= 0) throw { status: 409, code: 'BOOKING_ALREADY_PAID', message: 'Booking is already fully paid.' };
+      if (amount > balance) throw { status: 400, message: "Payment exceeds the booking balance" };
       const payment = await tx.payment.create({
         data: {
           bookingId,
@@ -1725,20 +2373,179 @@ export const bookingService = {
     });
   },
 
-  async verifyRazorpayPayment(bookingId: string, payload: any, actor?: BookingActor) {
-    if (actor) await assertBookingAccess(bookingId, actor, 'verify payment for');
-    const { config } = await createRazorpayClient();
-    const payment = await prisma.payment.findFirst({ where: { bookingId, transactionId: payload.razorpayOrderId, method: PaymentMethod.RAZORPAY } });
-    if (!payment) throw { status: 404, message: "Booking payment transaction not found" };
-    const expected = crypto.createHmac("sha256", config.keySecret).update(`${payload.razorpayOrderId}|${payload.razorpayPaymentId}`).digest("hex");
-    const supplied = Buffer.from(payload.razorpaySignature);
-    if (supplied.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(expected), supplied)) throw { status: 400, code: "PAYMENT_VERIFICATION_FAILED", message: "Payment signature verification failed" };
+  async initiateCustomerBookingPayment(bookingId: string, customerId: string, useWallet: boolean) {
     return prisma.$transaction(async (tx) => {
-      const claimed = await tx.payment.updateMany({ where: { id: payment.id, status: { not: PaymentStatus.COMPLETED } }, data: { status: PaymentStatus.COMPLETED, completedAt: new Date(), failureReason: null, transactionId: payload.razorpayPaymentId } });
-      if (claimed.count) await tx.booking.update({ where: { id: bookingId }, data: { totalPaid: { increment: payment.amount } } });
-      await recordEligibleBookingFinance(tx, bookingId);
-      return tx.payment.findUnique({ where: { id: payment.id } });
+      await lockBooking(tx, bookingId);
+      const booking = await tx.booking.findUnique({
+        where: { id: bookingId },
+        select: {
+          id: true,
+          customerId: true,
+          salonId: true,
+          status: true,
+          totalAmount: true,
+          discountAmount: true,
+          totalTaxAmount: true,
+          finalAmount: true,
+          totalPaid: true,
+        },
+      });
+      if (!booking || booking.customerId !== customerId) {
+        throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
+      }
+      if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW) {
+        throw { status: 409, code: 'BOOKING_NOT_PAYABLE', message: 'Cancelled bookings cannot accept payments.' };
+      }
+
+      const finalAmount = roundCurrency(Number(booking.finalAmount));
+      let totalPaid = roundCurrency(Number(booking.totalPaid));
+      let balance = roundCurrency(finalAmount - totalPaid);
+      if (balance <= 0) {
+        throw { status: 409, code: 'BOOKING_ALREADY_PAID', message: 'Booking is already fully paid.' };
+      }
+
+      const walletIdempotencyKey = `booking-wallet:${booking.id}`;
+      const priorWalletPayment = await tx.payment.findUnique({ where: { idempotencyKey: walletIdempotencyKey } });
+      let walletDeducted = 0;
+      let walletPayment = priorWalletPayment;
+      if (useWallet && !priorWalletPayment) {
+        const wallet = await tx.customerWallet.findUnique({
+          where: { customerId },
+          select: { id: true, balance: true },
+        });
+        const walletAmount = roundCurrency(Math.min(balance, Number(wallet?.balance ?? 0)));
+        if (wallet && walletAmount > 0) {
+          const debit = await tx.customerWallet.updateMany({
+            where: { id: wallet.id, balance: { gte: walletAmount } },
+            data: { balance: { decrement: walletAmount } },
+          });
+          if (debit.count !== 1) {
+            throw { status: 409, code: 'INSUFFICIENT_WALLET_BALANCE', message: 'Wallet balance changed while processing this payment. Please retry.' };
+          }
+          const transaction = await tx.walletTransaction.create({
+            data: {
+              walletId: wallet.id,
+              customerId,
+              type: 'DEBIT',
+              amount: walletAmount,
+              referenceType: 'BOOKING_PAYMENT',
+              referenceId: booking.id,
+              description: 'Booking payment',
+              status: 'COMPLETED',
+            },
+          });
+          walletPayment = await tx.payment.create({
+            data: {
+              bookingId: booking.id,
+              amount: walletAmount,
+              method: PaymentMethod.WALLET,
+              paymentMode: BillingPaymentMode.MANUAL,
+              status: PaymentStatus.COMPLETED,
+              completedAt: new Date(),
+              transactionId: transaction.id,
+              idempotencyKey: walletIdempotencyKey,
+            },
+          });
+          walletDeducted = walletAmount;
+          totalPaid = roundCurrency(totalPaid + walletAmount);
+          await tx.booking.update({ where: { id: booking.id }, data: { totalPaid } });
+          await recordEligibleBookingFinance(tx, booking.id);
+        }
+      }
+
+      balance = Math.max(0, roundCurrency(finalAmount - totalPaid));
+      const razorpay = balance > 0
+        ? await createOrReuseRazorpayOrder(tx, booking, balance)
+        : undefined;
+      const completedPayments = await tx.payment.findMany({
+        where: { bookingId: booking.id, status: PaymentStatus.COMPLETED },
+        select: {
+          id: true,
+          amount: true,
+          method: true,
+          refunds: { where: { status: 'PROCESSED' }, select: { amount: true } },
+        },
+      });
+      const walletPaymentIds = completedPayments
+        .filter((payment) => payment.method === PaymentMethod.WALLET)
+        .map((payment) => payment.id);
+      const walletRefunds = walletPaymentIds.length
+        ? await tx.walletTransaction.findMany({
+          where: {
+            referenceType: 'BOOKING_REFUND',
+            referenceId: { in: walletPaymentIds },
+            type: 'REFUND',
+            status: 'COMPLETED',
+          },
+          select: { referenceId: true, amount: true },
+        })
+        : [];
+      const walletRefundByPayment = new Map<string, number>();
+      for (const refund of walletRefunds) {
+        if (refund.referenceId) {
+          walletRefundByPayment.set(
+            refund.referenceId,
+            (walletRefundByPayment.get(refund.referenceId) ?? 0) + Number(refund.amount),
+          );
+        }
+      }
+      const walletPaid = roundCurrency(completedPayments
+        .filter((payment) => payment.method === PaymentMethod.WALLET)
+        .reduce((sum, payment) => sum + Math.max(0, Number(payment.amount) - (walletRefundByPayment.get(payment.id) ?? 0)), 0));
+      const razorpayPaid = roundCurrency(completedPayments
+        .filter((payment) => payment.method === PaymentMethod.RAZORPAY)
+        .reduce((sum, payment) => sum + Math.max(0, Number(payment.amount) - payment.refunds.reduce((refunded, refund) => refunded + Number(refund.amount), 0)), 0));
+      const currentWallet = await tx.customerWallet.findUnique({ where: { customerId }, select: { balance: true } });
+
+      return {
+        bookingId: booking.id,
+        subtotal: booking.totalAmount,
+        discount: booking.discountAmount,
+        gstAmount: booking.totalTaxAmount,
+        finalAmount,
+        totalPaid,
+        walletPaid,
+        razorpayPaid,
+        walletDeducted,
+        walletBalance: Number(currentWallet?.balance ?? 0),
+        remainingAmount: balance,
+        paymentStatus: paymentStatusFor(totalPaid, finalAmount),
+        walletPayment,
+        razorpayPayment: razorpay?.payment,
+        checkout: razorpay?.checkout,
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  },
+
+  async verifyRazorpayPayment(bookingId: string, payload: any, actor?: BookingActor) {
+    const booking = await prisma.booking.findUnique({
+      where: { id: bookingId },
+      select: { id: true, customerId: true, status: true },
     });
+    if (!booking || (actor?.roles.includes('CUSTOMER') && booking.customerId !== actor.userId)) {
+      throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
+    }
+    if (actor && !actor.roles.includes('CUSTOMER')) await assertBookingAccess(bookingId, actor, 'verify payment for');
+    if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW) {
+      throw { status: 409, code: 'BOOKING_NOT_PAYABLE', message: 'Cancelled bookings cannot accept payments.' };
+    }
+    const payment = await prisma.payment.findFirst({
+      where: {
+        bookingId,
+        method: PaymentMethod.RAZORPAY,
+        transactionId: { in: [payload.razorpayOrderId, payload.razorpayPaymentId] },
+      },
+      select: { id: true },
+    });
+    if (!payment) throw { status: 404, message: "Booking payment transaction not found" };
+    const { config } = await createRazorpayClient();
+    const expected = crypto.createHmac("sha256", config.keySecret).update(`${payload.razorpayOrderId}|${payload.razorpayPaymentId}`).digest("hex");
+    const supplied = Buffer.from(payload.razorpaySignature, 'hex');
+    const expectedBytes = Buffer.from(expected, 'hex');
+    if (supplied.length !== expectedBytes.length || !crypto.timingSafeEqual(expectedBytes, supplied)) {
+      throw { status: 400, code: "PAYMENT_VERIFICATION_FAILED", message: "Payment signature verification failed" };
+    }
+    return completeRazorpayOrder(payload.razorpayOrderId, payload.razorpayPaymentId);
   },
 
   async cancelBooking(id: string, actorOrReason?: BookingActor | string, suppliedReason?: string) {
@@ -1748,25 +2555,124 @@ export const bookingService = {
       throw { status: 400, code: "INVALID_CANCELLATION_REASON", message: "Cancellation reason must contain 1 to 500 characters." };
     }
     if (actor) await assertBookingAccess(id, actor, 'cancel');
-    return prisma.$transaction(async (tx) => {
-      const current = await tx.booking.findUnique({ where: { id }, select: { notes: true } });
-      if (!current) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
-      const reasonNote = reason?.trim()
-        ? `Cancellation reason: ${reason.trim()}`
-        : undefined;
-      const notes = reasonNote
-        ? [current.notes?.trim(), reasonNote].filter(Boolean).join("\n")
-        : current.notes;
-      const booking = await tx.booking.update({
-        where: { id },
-        data: { status: BookingStatus.CANCELLED, ...(reasonNote ? { notes } : {}) },
-      });
-      await cancelBookingFinance(id, tx);
-      await syncBookingInventoryConsumption(tx, id, false, actor?.userId, { discardDraft: true });
-      return {
-        ...booking,
-        cancellationReason: cancellationReasonFromNotes(booking.notes),
-      };
-    });
+    const booking = await prisma.$transaction(
+      (tx) => cancelBookingInTransaction(tx, id, reason, actor?.userId),
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+    const refunds = await refundBookingPayments(booking, actor?.userId ?? booking.customerId);
+    const updatedBooking = await prisma.booking.findUnique({ where: { id } });
+    if (!updatedBooking) {
+      throw { status: 500, code: 'CANCELLED_BOOKING_RELOAD_FAILED', message: 'Booking was cancelled but its latest payment state could not be loaded.' };
+    }
+    const refundStatus = refunds.length === 0
+      ? 'NONE'
+      : refunds.every((refund) => refund.status === 'PROCESSED')
+        ? 'PROCESSED'
+        : refunds.some((refund) => refund.status === 'FAILED') ? 'FAILED' : 'PENDING';
+    return {
+      ...updatedBooking,
+      cancellationReason: cancellationReasonFromNotes(updatedBooking.notes),
+      refunds,
+      refundStatus,
+      refundExpectedBusinessDays: refunds.some((refund) => refund.method === PaymentMethod.RAZORPAY) ? '5-7' : undefined,
+    };
   },
+
+  async cancelExpiredUnpaidOnlineBookings(now = new Date(), batchSize = 50) {
+    const cutoff = new Date(now.getTime() - ONLINE_PAYMENT_EXPIRY_MS);
+    const candidates = await prisma.payment.findMany({
+      where: {
+        method: PaymentMethod.RAZORPAY,
+        status: PaymentStatus.PENDING,
+        createdAt: { lt: cutoff },
+        booking: {
+          is: {
+            totalPaid: 0,
+            status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
+          },
+        },
+      },
+      select: { bookingId: true, createdAt: true },
+      distinct: ['bookingId'],
+      orderBy: { createdAt: 'asc' },
+      take: batchSize,
+    });
+    let cancelled = 0;
+    for (const candidate of candidates) {
+      if (!candidate.bookingId) continue;
+      try {
+        const booking = await prisma.$transaction(async (tx) => {
+          const locks = await tx.$queryRaw<Array<{ id: string }>>(
+            Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${candidate.bookingId!} FOR UPDATE SKIP LOCKED`,
+          );
+          if (!locks.length) return null;
+          const current = await tx.booking.findUnique({
+            where: { id: candidate.bookingId! },
+            select: { id: true, customerId: true, status: true, totalPaid: true },
+          });
+          if (!current
+            || current.status === BookingStatus.CANCELLED
+            || current.status === BookingStatus.NO_SHOW
+            || Number(current.totalPaid) !== 0) return null;
+          const completedPayments = await tx.payment.count({
+            where: { bookingId: current.id, status: PaymentStatus.COMPLETED },
+          });
+          if (completedPayments > 0) return null;
+          const otherPendingPayments = await tx.payment.count({
+            where: {
+              bookingId: current.id,
+              status: PaymentStatus.PENDING,
+              method: { not: PaymentMethod.RAZORPAY },
+            },
+          });
+          if (otherPendingPayments > 0) return null;
+          const pendingPayment = await tx.payment.findFirst({
+            where: {
+              bookingId: current.id,
+              method: PaymentMethod.RAZORPAY,
+              status: PaymentStatus.PENDING,
+              createdAt: { lt: cutoff },
+            },
+            select: { id: true },
+          });
+          if (!pendingPayment) return null;
+          await tx.payment.updateMany({
+            where: {
+              bookingId: current.id,
+              method: PaymentMethod.RAZORPAY,
+              status: PaymentStatus.PENDING,
+              createdAt: { lt: cutoff },
+            },
+            data: {
+              status: PaymentStatus.FAILED,
+              failureReason: 'Online payment not completed within 15 minutes',
+            },
+          });
+          const unexpiredPaymentCount = await tx.payment.count({
+            where: {
+              bookingId: current.id,
+              method: PaymentMethod.RAZORPAY,
+              status: PaymentStatus.PENDING,
+              createdAt: { gte: cutoff },
+            },
+          });
+          if (unexpiredPaymentCount > 0) return null;
+          return cancelBookingInTransaction(
+            tx,
+            current.id,
+            'Online payment not completed within 15 minutes',
+          );
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        if (booking) cancelled += 1;
+      } catch (error) {
+        console.error('booking_unpaid_online_settlement_error', {
+          bookingId: candidate.bookingId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { cancelled, examined: candidates.length };
+  },
+
+  completeRazorpayOrder,
 };

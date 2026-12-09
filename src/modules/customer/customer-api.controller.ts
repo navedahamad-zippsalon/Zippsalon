@@ -10,7 +10,10 @@ import { z } from "zod";
 import { isPureCustomerUser } from "../../common/utils/role.util";
 import { listTopRatedSalons, publishedReviewSummaries } from "./customer-top-rated.service";
 import { topRatedSalonQuerySchema } from "../../validators/customer-discovery";
-import { customerBookingCancellationSchema } from "../../validators/bookings";
+import {
+  customerBookingCancellationSchema,
+  customerBookingPaymentInitiateSchema,
+} from "../../validators/bookings";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import {
   getLocalDateBounds,
@@ -134,7 +137,9 @@ const bookingView = (booking: any) => ({
   staff: booking.staff ? { id: booking.staff.id, name: fullName(booking.staff.user), image: null } : null,
   bookingDate: booking.bookingDate, startTime: booking.bookingDate, endTime: booking.bookingDate,
   subtotal: booking.totalAmount, discount: booking.discountAmount, tax: booking.totalTaxAmount, total: booking.finalAmount,
-  paymentStatus: booking.payments?.some((payment: any) => payment.status === "COMPLETED") ? "COMPLETED" : "PENDING",
+  paymentStatus: Number(booking.totalPaid) >= Number(booking.finalAmount)
+    ? "COMPLETED"
+    : Number(booking.totalPaid) > 0 ? "PARTIALLY_PAID" : "PENDING",
   bookingStatus: booking.status,
   cancellationReason: cancellationReasonFromNotes(booking.notes),
   review: booking.reviews?.[0] ?? null,
@@ -257,6 +262,16 @@ export async function availability(req: Request, res: Response, next: NextFuncti
       },
       select: {
         id: true,
+        availabilityStatus: true,
+        availabilityStatusBeforeBusy: true,
+        slotBlocks: {
+          where: { date: new Date(`${date}T00:00:00.000Z`) },
+          select: { startTime: true, endTime: true },
+        },
+        attendance: {
+          where: { date: new Date(`${date}T00:00:00.000Z`) },
+          select: { status: true, checkOutTime: true },
+        },
         staffProfile: {
           select: {
             employmentStatus: true,
@@ -482,11 +497,34 @@ export async function bookingDetails(req: Request, res: Response, next: NextFunc
     const customerId = isPureCustomerUser(user.roles) ? user.userId : undefined;
     const booking = await bookingService.getBookingDetailById(String(req.params.id), user, customerId);
     if (!booking) return res.status(404).json({ success: false, message: "Booking not found" });
-    const completedPayments = booking.payments.filter((payment) => payment.status === "COMPLETED")
-      .reduce((sum, payment) => sum + payment.amount, 0);
-    const paymentStatus = completedPayments >= booking.finalAmount
+    const totalPaid = Math.max(0, Number(booking.totalPaid));
+    const paymentStatus = totalPaid >= booking.finalAmount
       ? "COMPLETED"
-      : completedPayments > 0 ? "PARTIALLY_PAID" : "PENDING";
+      : totalPaid > 0 ? "PARTIALLY_PAID" : "PENDING";
+    const completedPayments = booking.payments.filter((payment) => payment.status === "COMPLETED");
+    const walletPayments = completedPayments.filter((payment) => payment.method === "WALLET");
+    const walletRefunds = walletPayments.length
+      ? await prisma.walletTransaction.findMany({
+        where: {
+          referenceType: "BOOKING_REFUND",
+          referenceId: { in: walletPayments.map((payment) => payment.id) },
+          type: "REFUND",
+          status: "COMPLETED",
+        },
+        select: { referenceId: true, amount: true },
+      })
+      : [];
+    const walletRefundByPayment = new Map<string, number>();
+    for (const refund of walletRefunds) {
+      if (!refund.referenceId) continue;
+      walletRefundByPayment.set(refund.referenceId, (walletRefundByPayment.get(refund.referenceId) ?? 0) + refund.amount);
+    }
+    const walletPaid = completedPayments
+      .filter((payment) => payment.method === "WALLET")
+      .reduce((sum, payment) => sum + Math.max(0, payment.amount - (walletRefundByPayment.get(payment.id) ?? 0)), 0);
+    const razorpayPaid = completedPayments
+      .filter((payment) => payment.method === "RAZORPAY")
+      .reduce((sum, payment) => sum + Math.max(0, payment.amount - payment.refunds.reduce((refunded, refund) => refunded + Number(refund.amount), 0)), 0);
     const durationMinutes = booking.services.reduce(
       (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 0) * item.quantity,
       0,
@@ -501,6 +539,7 @@ export async function bookingDetails(req: Request, res: Response, next: NextFunc
       message: "Booking details retrieved successfully",
       data: {
         id: booking.id,
+        bookingId: booking.id,
         bookingNumber: booking.bookingNumber,
         bookingDate: booking.bookingDate,
         bookingTime: booking.bookingDate,
@@ -510,9 +549,15 @@ export async function bookingDetails(req: Request, res: Response, next: NextFunc
         source: booking.bookingSource ?? booking.medium,
         paymentStatus,
         totalAmount: booking.totalAmount,
+        subtotal: booking.totalAmount,
         discount: booking.discountAmount,
         tax: booking.totalTaxAmount,
+        gstAmount: booking.totalTaxAmount,
         finalAmount: booking.finalAmount,
+        totalPaid,
+        walletPaid,
+        razorpayPaid,
+        remainingAmount: Math.max(0, booking.finalAmount - totalPaid),
         salon: {
           id: booking.salon.id,
           name: booking.salon.name,
@@ -548,6 +593,7 @@ export async function bookingDetails(req: Request, res: Response, next: NextFunc
           transactionId: payment.transactionId,
           amount: payment.amount,
           status: payment.status,
+          refundedAmount: payment.refunds.reduce((sum, refund) => sum + Number(refund.amount), 0),
           completedAt: payment.completedAt,
         })),
         coupon: booking.coupon,
@@ -585,15 +631,30 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
     const bookingAmount = items.reduce((sum: number, item: any) => sum + Number(item.price) * item.quantity, 0);
     const coupon = req.body.couponCode ? await commerce.validateCoupon(customerId, { code: String(req.body.couponCode), vendorId: salon.ownerId, salonId: salon.id, branchId, serviceIds, amount: bookingAmount }) : undefined;
     const requestId = req.header("X-Request-ID") ?? String(res.getHeader("X-Request-ID") ?? "");
+    const bookingPayload = { ...req.body };
+    delete bookingPayload.payment;
     const result = await bookingService.createBooking(
       salon.id,
-      { ...req.body, discount: 0, branchId, items, customerId, coupon, staffId: req.body.staffId === "ANY_AVAILABLE" ? undefined : req.body.staffId },
+      { ...bookingPayload, discount: 0, branchId, items, customerId, coupon, staffId: req.body.staffId === "ANY_AVAILABLE" ? undefined : req.body.staffId },
       undefined,
       BookingMedium.APP,
       requestId || undefined,
     );
     return res.status(201).json({ success: true, data: result });
   } catch (e) { next(e); }
+}
+export async function initiateBookingPayment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = customerBookingPaymentInitiateSchema.parse(req.body ?? {});
+    return send(res, await bookingService.initiateCustomerBookingPayment(String(req.params.id), userId(req), input.useWallet));
+  } catch (error) { next(error); }
+}
+export async function verifyBookingPayment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const user = (req as any).user as { userId: string; roles: string[] };
+    const payment = await bookingService.verifyRazorpayPayment(String(req.params.id), req.body, user);
+    return send(res, payment);
+  } catch (error) { next(error); }
 }
 export async function cancelBooking(req: Request, res: Response, next: NextFunction) { try { const { reason } = customerBookingCancellationSchema.parse(req.body ?? {}); const booking = await prisma.booking.findFirst({ where: { id: String(req.params.id), customerId: userId(req) }, select: { id: true } }); if (!booking) return res.status(404).json({ success: false, message: "Booking not found" }); const result = await bookingService.cancelBooking(booking.id, reason); return send(res, result); } catch (e) { next(e); } }
 export async function customerCoupons(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.listCoupons(userId(req), req.query.salonId as string | undefined, req.query.serviceId as string | undefined, req.query.branchId as string | undefined, req.query.bookingAmount ? Number(req.query.bookingAmount) : undefined, req.query.vendorId as string | undefined)); } catch (e) { next(e); } }

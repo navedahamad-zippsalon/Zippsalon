@@ -124,11 +124,21 @@ async function getLocationServices(link: any, location: { branchId: string | nul
   return services;
 }
 
-async function publicStaff(staffIds: string[]) {
+async function publicStaff(staffIds: string[], date: string) {
   return prisma.salonStaff.findMany({
     where: { id: { in: staffIds }, isActive: true },
     select: {
       id: true, salonId: true, role: true,
+      availabilityStatus: true,
+      availabilityStatusBeforeBusy: true,
+      slotBlocks: {
+        where: { date: new Date(`${date}T00:00:00.000Z`) },
+        select: { startTime: true, endTime: true },
+      },
+      attendance: {
+        where: { date: new Date(`${date}T00:00:00.000Z`) },
+        select: { status: true, checkOutTime: true },
+      },
       user: { select: { id: true, firstName: true, lastName: true } },
       staffProfile: {
         select: {
@@ -357,7 +367,7 @@ export const directBookingService = {
       : undefined;
     let staffFilter: any = { salonId: { in: location.salonIds }, isActive: true };
     if (selectedStaffId) staffFilter.id = selectedStaffId;
-    const staffRows = await publicStaff(await (async () => (await prisma.salonStaff.findMany({ where: staffFilter, select: { id: true } })).map((item) => item.id))());
+    const staffRows = await publicStaff(await (async () => (await prisma.salonStaff.findMany({ where: staffFilter, select: { id: true } })).map((item) => item.id))(), date);
     const eligible = staffRows;
 
     const eligibleStaffIds = eligible.map((staff) => staff.id);
@@ -446,6 +456,16 @@ export const directBookingService = {
       select: {
         id: true,
         salonId: true,
+        availabilityStatus: true,
+        availabilityStatusBeforeBusy: true,
+        slotBlocks: {
+          where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
+          select: { startTime: true, endTime: true },
+        },
+        attendance: {
+          where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
+          select: { status: true, checkOutTime: true },
+        },
         staffProfile: {
           select: {
             serviceAssignments: { select: { serviceId: true } },
@@ -542,6 +562,7 @@ export const directBookingService = {
 
     try {
       const result = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staff!.id} FOR UPDATE`);
         const [currentVenue, currentSalon, currentStaff, currentServices, conflicts] = await Promise.all([
           tx.salon.findUnique({
             where: { id: branchId ?? link.salonId },
@@ -555,6 +576,16 @@ export const directBookingService = {
             select: {
               id: true,
               isActive: true,
+              availabilityStatus: true,
+              availabilityStatusBeforeBusy: true,
+              slotBlocks: {
+                where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
+                select: { startTime: true, endTime: true },
+              },
+              attendance: {
+                where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
+                select: { status: true, checkOutTime: true },
+              },
               staffProfile: {
                 select: {
                   employmentStatus: true,
@@ -747,12 +778,22 @@ export const directBookingService = {
     });
     if (!booking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
     if (!booking.bookingLink?.isActive) throw { status: 400, code: "BOOKING_LINK_INACTIVE", message: "This booking link is inactive." };
+    if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW) {
+      fail(409, "BOOKING_NOT_PAYABLE", "Cancelled bookings cannot accept payments.");
+    }
     const { config } = await createRazorpayClient("VENDOR", booking.salon.ownerId);
-    const payment = await prisma.payment.findFirst({ where: { bookingId: booking.id, transactionId: payload.razorpayOrderId, method: PaymentMethod.RAZORPAY } });
+    const payment = await prisma.payment.findFirst({
+      where: {
+        bookingId: booking.id,
+        transactionId: { in: [payload.razorpayOrderId, payload.razorpayPaymentId] },
+        method: PaymentMethod.RAZORPAY,
+      },
+    });
     if (!payment) throw { status: 404, code: "PAYMENT_NOT_FOUND", message: "Payment transaction not found." };
     const expected = crypto.createHmac("sha256", config.keySecret).update(`${payload.razorpayOrderId}|${payload.razorpayPaymentId}`).digest("hex");
-    const supplied = Buffer.from(payload.razorpaySignature);
-    if (supplied.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(expected), supplied)) {
+    const supplied = Buffer.from(payload.razorpaySignature, "hex");
+    const expectedBytes = Buffer.from(expected, "hex");
+    if (supplied.length !== expectedBytes.length || !crypto.timingSafeEqual(expectedBytes, supplied)) {
       fail(400, "PAYMENT_VERIFICATION_FAILED", "Payment signature verification failed.");
     }
     return prisma.$transaction(async (tx) => {
