@@ -1,6 +1,7 @@
 import swaggerJsdoc from "swagger-jsdoc";
 import swaggerUi from "swagger-ui-express";
 import { Express } from "express";
+import path from "path";
 import { openapiSchemas } from "../docs/openapi/schemas";
 import { openapiPaths } from "../docs/openapi/paths";
 import { additionalOpenapiPaths } from "../docs/openapi/additional-paths";
@@ -35,6 +36,12 @@ const options = {
             { name: "Booking Finance", description: "Booking commissions, vendor wallet ledger, approval workflows, settlement reporting, and RazorpayX payouts" },
             { name: "Customers", description: "Customer management, search, salon mapping, and profile details" },
             { name: "Staff", description: "Salon staff and stylists management, roles, and attendance tracking" },
+            { name: "Staff Attendance", description: "Staff check-in and check-out sessions, working duration, and attendance status" },
+            { name: "Staff Availability", description: "Live staff booking availability and availability change history" },
+            { name: "Staff Dashboard", description: "Live staff attendance, active service, checkout eligibility, and remaining slots" },
+            { name: "Staff Schedule", description: "Staff shifts, daily schedules, booking totals, earnings, and appointment timeline" },
+            { name: "Staff Slot Management", description: "Generated staff open slots and individual slot blocking" },
+            { name: "Staff Service Management", description: "Assigned staff service start and completion lifecycle" },
             { name: "Services", description: "Salon service catalog, categories, pricing, durations, and combo packages" },
             { name: "Service Inventory Mapping", description: "Service-level mappings to dynamically configured inventory stock" },
             { name: "Inventory Consumption", description: "Booking inventory previews, completion deductions, and actual-usage adjustments" },
@@ -78,7 +85,10 @@ const options = {
             },
         ],
     },
-    apis: ["./src/modules/**/*.routes.ts", "./dist/modules/**/*.routes.js"], // paths to files containing swagger annotations
+    apis: [
+        path.join(__dirname, "../modules/**/*.routes.ts"),
+        path.join(__dirname, "../modules/**/*.routes.js"),
+    ],
 };
 
 export const swaggerSpec = swaggerJsdoc(options);

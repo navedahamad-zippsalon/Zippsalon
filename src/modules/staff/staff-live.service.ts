@@ -204,6 +204,11 @@ function paymentStatusFor(totalPaid: number, finalAmount: number) {
 export async function getStaffAvailabilityService(actor: StaffActor, query: { staffId?: string; branchId?: string } = {}) {
   const staff = await resolveStaff(actor, query.staffId, query.branchId);
   const today = getLocalDateTimeParts(new Date(), customerDiscoveryConfig.timeZone).date;
+  const schedule = await getStaffScheduleViewService(actor, {
+    date: today,
+    branchId: staff.salonId,
+    staffId: staff.id,
+  });
   const attendance = await prisma.attendance.findUnique({
     where: { staffId_date: { staffId: staff.id, date: dateOnly(today) } },
   });
@@ -219,6 +224,9 @@ export async function getStaffAvailabilityService(actor: StaffActor, query: { st
     updatedAt: staff.availabilityUpdatedAt,
     attendanceStatus: attendance?.status ?? null,
     attendance,
+    shift: schedule.shift,
+    currentService: schedule.slots.find((slot) => slot.status === "IN_SERVICE") ?? null,
+    availableSlots: schedule.slots.filter((slot) => slot.status === "OPEN"),
     history,
   };
 }

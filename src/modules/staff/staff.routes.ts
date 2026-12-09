@@ -157,11 +157,41 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *         application/json:
  *           schema: { type: object, properties: { branchId: { type: string, format: uuid } } }
  *     responses:
- *       200: { description: Attendance session, shift, availability and today's schedule }
- *       400: { description: Invalid branch identifier }
- *       401: { description: Authentication required }
- *       403: { description: Staff role required }
- *       409: { description: No assigned shift, duplicate check-in, or attendance already closed }
+ *       201:
+ *         description: Check-in recorded with the assigned shift, availability, and today's schedule
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffAttendanceCheckInResponse' }
+ *       400:
+ *         description: Invalid request body or branch identifier
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: The authenticated user must have the staff role and own the selected branch membership
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Authenticated user has no staff membership in the selected branch
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       409:
+ *         description: No shift is assigned, an active session already exists, or today's attendance was already checked out
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/attendance/check-out:
  *   post:
  *     summary: Check out after resolving active and upcoming appointments
@@ -173,25 +203,80 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *         application/json:
  *           schema: { type: object, properties: { branchId: { type: string, format: uuid } } }
  *     responses:
- *       200: { description: Attendance with calculated working duration and OFFLINE availability }
- *       400: { description: Invalid branch identifier }
- *       401: { description: Authentication required }
- *       403: { description: Staff role required }
- *       409: { description: No active attendance, service in progress, or remaining bookings }
+ *       200:
+ *         description: Check-out recorded with total working duration and OFFLINE availability
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffAttendanceCheckOutResponse' }
+ *       400:
+ *         description: Invalid request body or branch identifier
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: The authenticated user must have the staff role and own the selected branch membership
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Authenticated user has no staff membership in the selected branch
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       409:
+ *         description: No active attendance exists, a service is in progress, or today's bookings remain unresolved
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/availability:
  *   get:
- *     summary: Get the authenticated or authorized staff member's live availability
+ *     summary: Get live staff availability, attendance, shift, current service, and open slots
  *     tags: [Staff Availability]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Vendor/admin target only }
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *     responses:
- *       200: { description: Availability status, attendance and status history }
- *       400: { description: Invalid availability query }
- *       401: { description: Authentication required }
- *       403: { description: Staff, vendor or admin authorization required }
- *       404: { description: Staff membership not found }
+ *       200:
+ *         description: Current availability, today's attendance, and recent state changes
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffAvailabilityResponse' }
+ *       400:
+ *         description: Invalid staff or branch query parameter
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: The requested staff membership is outside the caller's authorized scope
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Staff membership was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  *   put:
  *     summary: Change staff booking availability without changing attendance or existing bookings
  *     tags: [Staff Availability]
@@ -206,29 +291,86 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *           schema:
  *             type: object
  *             required: [status]
- *             properties: { status: { type: string, enum: [ACTIVE, INACTIVE, BUSY, OFFLINE] } }
+ *             properties: { status: { type: string, enum: [ACTIVE, INACTIVE, BUSY, OFFLINE], example: ACTIVE } }
+ *           example: { status: ACTIVE }
  *     responses:
- *       200: { description: Updated availability and history }
- *       400: { description: Invalid availability status }
- *       401: { description: Authentication required }
- *       403: { description: Unauthorized staff scope }
- *       409: { description: Conflicting active service or checkout requirement }
+ *       200:
+ *         description: Updated availability, attendance, and status history
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffAvailabilityResponse' }
+ *       400:
+ *         description: Invalid status or query parameter
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: The requested staff membership is outside the caller's authorized scope
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Staff membership was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       409:
+ *         description: The requested state conflicts with an active service, attendance session, or employment status
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/schedule:
  *   get:
  *     summary: Get a staff shift and live appointment/open-slot timeline
  *     tags: [Staff Schedule]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
- *       - { in: query, name: date, schema: { type: string, format: date } }
- *       - { in: query, name: startDate, schema: { type: string, format: date } }
- *       - { in: query, name: endDate, schema: { type: string, format: date } }
- *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
- *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Vendor/admin target only }
+ *       - { in: query, name: date, schema: { type: string, format: date }, description: Single schedule date in YYYY-MM-DD format }
+ *       - { in: query, name: startDate, schema: { type: string, format: date }, description: First date of an inclusive range; requires endDate }
+ *       - { in: query, name: endDate, schema: { type: string, format: date }, description: Last date of an inclusive range; requires startDate }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid }, description: Select one of the staff member's authorized branch memberships }
+ *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Target staff member; vendor/admin authorization required }
  *     responses:
- *       200: { description: Shift, live availability, actual booking totals, earnings and slots }
- *       400: { description: Invalid date or date range }
- *       401: { description: Authentication required }
- *       403: { description: Unauthorized staff, vendor or branch scope }
+ *       200:
+ *         description: Shift, availability, booking totals, earnings, and timeline slots for the requested date range
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffScheduleResponse' }
+ *       400:
+ *         description: Invalid date, incomplete range, or range exceeds 31 days
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: The requested staff or branch is outside the caller's authorized scope
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Staff membership was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/availability/slots:
  *   get:
  *     summary: Generate staff open slots from the configured shift, breaks, bookings and slot overrides
@@ -236,13 +378,39 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: date, required: true, schema: { type: string, format: date } }
- *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
- *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Vendor/admin target only }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid }, description: Select an authorized branch membership }
+ *       - { in: query, name: staffId, schema: { type: string, format: uuid }, description: Target staff member; vendor/admin authorization required }
  *     responses:
- *       200: { description: Booking timeline and currently bookable open slots }
- *       400: { description: Invalid or missing date }
- *       401: { description: Authentication required }
- *       403: { description: Unauthorized staff scope }
+ *       200:
+ *         description: Timeline and open slots for the selected staff member and date
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffAvailabilitySlotsResponse' }
+ *       400:
+ *         description: Date is missing or invalid
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: The requested staff or branch is outside the caller's authorized scope
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Staff membership was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/availability/slots/{slotId}:
  *   patch:
  *     summary: Enable or disable a generated open slot without changing existing bookings
@@ -258,12 +426,43 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *             type: object
  *             required: [isEnabled]
  *             properties: { isEnabled: { type: boolean }, reason: { type: string, maxLength: 500 } }
+ *           example: { isEnabled: false, reason: "Staff unavailable" }
  *     responses:
- *       200: { description: Updated open-slot state }
- *       400: { description: Invalid slot ID or request body }
- *       401: { description: Authentication required }
- *       403: { description: Staff does not own the slot and has no management permission }
- *       409: { description: Slot is booked, past, outside shift, or changed after checkout }
+ *       200:
+ *         description: Updated generated slot state
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffSlotUpdateResponse' }
+ *       400:
+ *         description: Invalid generated slot ID or request body
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: The caller does not own the slot and lacks authorized management access
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       409:
+ *         description: Slot is booked or past, outside working hours, or the shift has been checked out
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Staff membership or slot target was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/bookings/{bookingId}/start-service:
  *   post:
  *     summary: Start an assigned confirmed booking after staff check-in
@@ -272,11 +471,41 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *     parameters:
  *       - { in: path, name: bookingId, required: true, schema: { type: string, format: uuid } }
  *     responses:
- *       200: { description: Booking marked CHECKED_IN and staff marked BUSY }
- *       401: { description: Authentication required }
- *       403: { description: Booking is assigned to another staff member }
- *       404: { description: Booking not found }
- *       409: { description: Staff is not checked in or booking cannot be started }
+ *       200:
+ *         description: Assigned booking is now in service and staff availability is BUSY
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffServiceActionResponse' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: Booking is not assigned to the authenticated staff member
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       400:
+ *         description: Invalid booking ID
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       404:
+ *         description: Booking was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       409:
+ *         description: Staff is not checked in or booking cannot be started in its current state
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/bookings/{bookingId}/complete-service:
  *   post:
  *     summary: Complete an in-service booking and synchronize existing inventory and commission workflows
@@ -289,25 +518,81 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *       content:
  *         application/json:
  *           schema: { type: object, properties: { notes: { type: string, maxLength: 1000 } } }
+ *           example: { notes: "Service completed successfully" }
  *     responses:
- *       200: { description: Booking marked DONE, completion notes saved, and live occupancy released }
- *       400: { description: Invalid completion notes }
- *       401: { description: Authentication required }
- *       403: { description: Booking is assigned to another staff member }
- *       404: { description: Booking not found }
- *       409: { description: Booking is not IN_SERVICE }
+ *       200:
+ *         description: Booking is completed, remains in history, and its active schedule occupancy is released
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffServiceActionResponse' }
+ *       400:
+ *         description: Completion notes are invalid
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: Booking is not assigned to the authenticated staff member
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Booking was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       409:
+ *         description: Booking is not in service
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/dashboard:
  *   get:
  *     summary: Get live staff dashboard, attendance, active service and remaining slots
- *     tags: [Staff]
+ *     tags: [Staff Dashboard]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *     responses:
- *       200: { description: Current staff profile, shift, attendance, availability, service and eligible slots }
- *       401: { description: Authentication required }
- *       403: { description: Staff role required }
- *       404: { description: Staff membership not found }
+ *       200:
+ *         description: Current staff profile, shift, attendance, availability, active service, and remaining slots
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/StaffDashboardResponse' }
+ *       400:
+ *         description: Invalid branch identifier
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ValidationError' }
+ *       401:
+ *         description: Authentication is required
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       403:
+ *         description: Staff role or selected branch membership is unauthorized
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       404:
+ *         description: Staff membership was not found
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
+ *       500:
+ *         description: Unexpected server error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/Error' }
  */
 router.post("/attendance/check-in", staffSelfRole, validate({ body: staffAttendanceSessionSchema }), checkIn);
 router.post("/attendance/check-out", staffSelfRole, validate({ body: staffAttendanceSessionSchema }), checkOut);

@@ -189,6 +189,241 @@ export const openapiSchemas = {
     },
     required: ["id", "userId", "salonId"],
   },
+  StaffShift: {
+    type: "object",
+    properties: {
+      startTime: { type: "string", nullable: true, example: "10:00 AM" },
+      endTime: { type: "string", nullable: true, example: "07:00 PM" },
+      weeklyOff: { type: "boolean", example: false },
+      working: { type: "boolean", example: true },
+      breakStartTime: { type: "string", nullable: true, example: "01:00 PM" },
+      breakEndTime: { type: "string", nullable: true, example: "01:30 PM" },
+    },
+  },
+  StaffScheduleSummary: {
+    type: "object",
+    properties: {
+      totalBookings: { type: "integer", example: 2 },
+      totalBookingValue: { type: "number", example: 5700 },
+      staffEarnings: { type: "number", example: 1710 },
+    },
+    required: ["totalBookings", "totalBookingValue", "staffEarnings"],
+  },
+  StaffScheduleSlot: {
+    type: "object",
+    properties: {
+      slotId: { type: "string", example: "booking_123" },
+      startAt: { type: "string", format: "date-time" },
+      endAt: { type: "string", format: "date-time" },
+      startTime: { type: "string", example: "10:00" },
+      endTime: { type: "string", example: "10:30" },
+      durationMinutes: { type: "integer", example: 30 },
+      slotStatus: { type: "string", enum: ["COMPLETED", "IN_SERVICE", "BOOKED", "OPEN", "BLOCKED"] },
+      status: { type: "string", enum: ["COMPLETED", "IN_SERVICE", "BOOKED", "OPEN", "BLOCKED"] },
+      bookingId: { type: "string", nullable: true },
+      customerName: { type: "string", nullable: true },
+      customerPhone: { type: "string", nullable: true },
+      serviceName: { type: "string", nullable: true },
+      serviceDuration: { type: "integer", nullable: true },
+      serviceAmount: { type: "number", nullable: true },
+      bookingAmount: { type: "number", nullable: true },
+      bookingStatus: { type: "string", nullable: true },
+      paymentStatus: { type: "string", enum: ["COMPLETED", "PARTIALLY_PAID", "PENDING"], nullable: true },
+      staffCommission: { type: "number" },
+      isEnabled: { type: "boolean" },
+    },
+    required: ["slotId", "startAt", "endAt", "startTime", "endTime", "durationMinutes", "slotStatus", "isEnabled"],
+  },
+  StaffScheduleAvailability: {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["ACTIVE", "INACTIVE", "BUSY", "OFFLINE"] },
+      attendanceStatus: { type: "string", enum: ["PRESENT", "HALF_DAY", "ABSENT"], nullable: true },
+      checkInTime: { type: "string", format: "date-time", nullable: true },
+      checkOutTime: { type: "string", format: "date-time", nullable: true },
+      totalWorkingMinutes: { type: "integer", nullable: true },
+    },
+  },
+  StaffAttendanceCheckInResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      message: { type: "string", example: "Successfully checked in" },
+      data: {
+        type: "object",
+        properties: {
+          attendance: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              staffId: { type: "string", format: "uuid" },
+              date: { type: "string", format: "date" },
+              status: { type: "string", enum: ["PRESENT", "HALF_DAY", "ABSENT"] },
+              checkInTime: { type: "string", format: "date-time" },
+              checkOutTime: { type: "string", format: "date-time", nullable: true },
+              totalWorkingMinutes: { type: "integer", nullable: true },
+            },
+            additionalProperties: true,
+          },
+          shift: { $ref: "#/components/schemas/StaffShift" },
+          availability: { $ref: "#/components/schemas/StaffScheduleAvailability" },
+          todaySchedule: {
+            type: "object",
+            properties: {
+              summary: { $ref: "#/components/schemas/StaffScheduleSummary" },
+              slots: { type: "array", items: { $ref: "#/components/schemas/StaffScheduleSlot" } },
+            },
+          },
+        },
+      },
+    },
+  },
+  StaffAttendanceCheckOutResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      message: { type: "string", example: "Successfully checked out" },
+      data: {
+        type: "object",
+        properties: {
+          attendance: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              staffId: { type: "string", format: "uuid" },
+              date: { type: "string", format: "date" },
+              status: { type: "string", enum: ["PRESENT", "HALF_DAY", "ABSENT"] },
+              checkInTime: { type: "string", format: "date-time" },
+              checkOutTime: { type: "string", format: "date-time" },
+              totalWorkingMinutes: { type: "integer" },
+            },
+            additionalProperties: true,
+          },
+          availabilityStatus: { type: "string", enum: ["OFFLINE"] },
+        },
+      },
+    },
+  },
+  StaffAvailabilityResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      message: { type: "string", example: "Staff availability updated successfully" },
+      data: {
+        type: "object",
+        properties: {
+          staffId: { type: "string", format: "uuid" },
+          branchId: { type: "string", format: "uuid" },
+          status: { type: "string", enum: ["ACTIVE", "INACTIVE", "BUSY", "OFFLINE"] },
+          updatedAt: { type: "string", format: "date-time" },
+          attendanceStatus: { type: "string", enum: ["PRESENT", "HALF_DAY", "ABSENT"], nullable: true },
+          attendance: { type: "object", nullable: true, additionalProperties: true },
+          shift: { allOf: [{ $ref: "#/components/schemas/StaffShift" }], nullable: true },
+          currentService: { allOf: [{ $ref: "#/components/schemas/StaffScheduleSlot" }], nullable: true },
+          availableSlots: { type: "array", items: { $ref: "#/components/schemas/StaffScheduleSlot" } },
+          history: { type: "array", items: { type: "object", additionalProperties: true } },
+        },
+      },
+    },
+  },
+  StaffScheduleResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      data: {
+        type: "object",
+        properties: {
+          staffId: { type: "string", format: "uuid" },
+          staffName: { type: "string" },
+          branchId: { type: "string", format: "uuid" },
+          timezone: { type: "string", example: "Asia/Kolkata" },
+          date: { type: "string", format: "date", nullable: true },
+          shift: { allOf: [{ $ref: "#/components/schemas/StaffShift" }], nullable: true },
+          summary: { $ref: "#/components/schemas/StaffScheduleSummary" },
+          availability: { $ref: "#/components/schemas/StaffScheduleAvailability" },
+          slots: { type: "array", items: { $ref: "#/components/schemas/StaffScheduleSlot" } },
+          days: { type: "array", items: { type: "object", additionalProperties: true } },
+        },
+      },
+    },
+  },
+  StaffAvailabilitySlotsResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      data: {
+        type: "object",
+        properties: {
+          staffId: { type: "string", format: "uuid" },
+          branchId: { type: "string", format: "uuid" },
+          date: { type: "string", format: "date" },
+          timezone: { type: "string" },
+          slots: { type: "array", items: { $ref: "#/components/schemas/StaffScheduleSlot" } },
+        },
+      },
+    },
+  },
+  StaffSlotUpdateResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      message: { type: "string", example: "Open slot updated successfully" },
+      data: {
+        type: "object",
+        properties: {
+          isEnabled: { type: "boolean" },
+          slotId: { type: "string" },
+          blockId: { type: "string" },
+          date: { type: "string", format: "date" },
+          startTime: { type: "string", example: "10:00" },
+          endTime: { type: "string", example: "10:30" },
+        },
+      },
+    },
+  },
+  StaffServiceActionResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      message: { type: "string" },
+      data: { type: "object", additionalProperties: true },
+    },
+  },
+  StaffDashboardResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      data: {
+        type: "object",
+        properties: {
+          profile: { type: "object", additionalProperties: true },
+          shift: { allOf: [{ $ref: "#/components/schemas/StaffShift" }], nullable: true },
+          availability: {
+            type: "object",
+            properties: {
+              status: { type: "string", enum: ["ACTIVE", "INACTIVE", "BUSY", "OFFLINE"] },
+              label: { type: "string" },
+            },
+          },
+          attendance: {
+            type: "object",
+            properties: {
+              status: { type: "string", enum: ["PRESENT", "HALF_DAY", "ABSENT"], nullable: true },
+              checkInTime: { type: "string", format: "date-time", nullable: true },
+              checkInTimeLabel: { type: "string", nullable: true, example: "09:48 AM" },
+              checkOutTime: { type: "string", format: "date-time", nullable: true },
+              workingDuration: { type: "string", example: "4h 22m" },
+              canCheckOut: { type: "boolean" },
+            },
+          },
+          currentService: { allOf: [{ $ref: "#/components/schemas/StaffScheduleSlot" }], nullable: true },
+          currentTimeSlot: { type: "object", nullable: true, additionalProperties: true },
+          remainingSlots: { type: "array", items: { $ref: "#/components/schemas/StaffScheduleSlot" } },
+          todaySummary: { $ref: "#/components/schemas/StaffScheduleSummary" },
+        },
+      },
+    },
+  },
 
   // 7. Customer Schema
   Customer: {

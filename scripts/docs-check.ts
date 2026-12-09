@@ -124,6 +124,19 @@ async function runDocsCheck() {
   console.log(`Documented paths in Swagger specification: ${Object.keys(swaggerPaths).length}`);
 
   const undocumented: Endpoint[] = [];
+  const staffDocumentationIssues: string[] = [];
+  const expectedStaffOperations = [
+    { path: '/api/v1/staff/attendance/check-in', method: 'post', tag: 'Staff Attendance' },
+    { path: '/api/v1/staff/attendance/check-out', method: 'post', tag: 'Staff Attendance' },
+    { path: '/api/v1/staff/availability', method: 'get', tag: 'Staff Availability' },
+    { path: '/api/v1/staff/availability', method: 'put', tag: 'Staff Availability' },
+    { path: '/api/v1/staff/dashboard', method: 'get', tag: 'Staff Dashboard' },
+    { path: '/api/v1/staff/schedule', method: 'get', tag: 'Staff Schedule' },
+    { path: '/api/v1/staff/availability/slots', method: 'get', tag: 'Staff Slot Management' },
+    { path: '/api/v1/staff/availability/slots/{slotId}', method: 'patch', tag: 'Staff Slot Management' },
+    { path: '/api/v1/staff/bookings/{bookingId}/start-service', method: 'post', tag: 'Staff Service Management' },
+    { path: '/api/v1/staff/bookings/{bookingId}/complete-service', method: 'post', tag: 'Staff Service Management' },
+  ];
   const syntheticNestedRouterPaths = new Set([
     '/api/v1/admin/posts/export',
     '/api/v1/admin/stories/export',
@@ -139,17 +152,54 @@ async function runDocsCheck() {
     }
   }
 
+  for (const expected of expectedStaffOperations) {
+    const operation = swaggerPaths[expected.path]?.[expected.method];
+    if (!operation) {
+      staffDocumentationIssues.push(`Missing [${expected.method.toUpperCase()}] ${expected.path}`);
+      continue;
+    }
+    if (!operation.tags?.includes(expected.tag)) {
+      staffDocumentationIssues.push(`[${expected.method.toUpperCase()}] ${expected.path} missing tag "${expected.tag}"`);
+    }
+    if (!operation.security?.some((requirement: Record<string, unknown>) => 'bearerAuth' in requirement)) {
+      staffDocumentationIssues.push(`[${expected.method.toUpperCase()}] ${expected.path} missing bearer authentication`);
+    }
+    for (const status of ['400', '401', '403', '404', '500']) {
+      if (!operation.responses?.[status]) {
+        staffDocumentationIssues.push(`[${expected.method.toUpperCase()}] ${expected.path} missing ${status} response documentation`);
+      }
+    }
+  }
+
+  const schemas: Record<string, any> = (swaggerSpec as any).components?.schemas || {};
+  const availabilityFields = schemas.StaffAvailabilityResponse?.properties?.data?.properties || {};
+  const dashboardFields = schemas.StaffDashboardResponse?.properties?.data?.properties || {};
+  for (const [schemaName, fields] of [
+    ['StaffAvailabilityResponse', availabilityFields],
+    ['StaffDashboardResponse', dashboardFields],
+  ] as const) {
+    if (!fields.currentService) staffDocumentationIssues.push(`${schemaName} is missing currentService`);
+  }
+  if (!availabilityFields.shift) staffDocumentationIssues.push('StaffAvailabilityResponse is missing shift');
+  if (!availabilityFields.availableSlots) staffDocumentationIssues.push('StaffAvailabilityResponse is missing availableSlots');
+
   if (undocumented.length > 0) {
     console.error(`\n❌ Documentation coverage check failed: ${undocumented.length} endpoints are undocumented!\n`);
     for (const ep of undocumented) {
       console.error(`  - [${ep.method}] ${ep.path} (Original: ${ep.originalPath})`);
     }
     process.exit(1);
-  } else {
-    console.log(`\n✅ 100% Coverage! All ${apiEndpoints.length} API endpoints are fully documented in OpenAPI 3.0.\n`);
-    console.log('Target achieved: 0 undocumented endpoints.\n');
-    process.exit(0);
   }
+
+  if (staffDocumentationIssues.length > 0) {
+    console.error(`\n❌ Staff OpenAPI requirements failed: ${staffDocumentationIssues.length} issues found.\n`);
+    for (const issue of staffDocumentationIssues) console.error(`  - ${issue}`);
+    process.exit(1);
+  }
+
+  console.log(`\n✅ 100% Coverage! All ${apiEndpoints.length} API endpoints are fully documented in OpenAPI 3.0.\n`);
+  console.log('✅ Required staff operations include the expected tags, bearer security, error responses, and live-service schema fields.\n');
+  process.exit(0);
 }
 
 runDocsCheck();
