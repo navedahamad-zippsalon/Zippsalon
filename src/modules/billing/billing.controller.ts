@@ -92,30 +92,39 @@ function writeInvoicePdf(invoice: Awaited<ReturnType<typeof billingService.getSh
     if (invoice.placeOfSupplyStateCode) document.text(`Place of supply state code: ${invoice.placeOfSupplyStateCode}`);
   }
   document.moveDown();
-  document.font("Helvetica-Bold").text("Item", 48, document.y, { continued: true, width: 145 });
-  document.text("Staff", 193, document.y, { continued: true, width: 90 });
-  document.text("Qty", 283, document.y, { continued: true, width: 30, align: "right" });
-  document.text("Rate", 313, document.y, { continued: true, width: 75, align: "right" });
-  document.text("Discount", 388, document.y, { continued: true, width: 75, align: "right" });
-  document.text("Net amount", 463, document.y, { width: 84, align: "right" });
+  document.font("Helvetica-Bold").text("Item", 48, document.y, { continued: true, width: 105 });
+  document.text("Staff", 153, document.y, { continued: true, width: 70 });
+  document.text("Qty", 223, document.y, { continued: true, width: 25, align: "right" });
+  document.text("Rate", 248, document.y, { continued: true, width: 55, align: "right" });
+  document.text("Discount", 303, document.y, { continued: true, width: 55, align: "right" });
+  document.text("GST", 358, document.y, { continued: true, width: 75, align: "right" });
+  document.text("Total", 433, document.y, { width: 114, align: "right" });
   document.font("Helvetica");
   for (const item of invoice.items) {
     const rowY = document.y + 5;
-    document.text(item.serviceName, 48, rowY, { width: 145 });
-    document.text(item.itemType === "PRODUCT" ? "-" : item.staffName ?? "-", 193, rowY, { width: 90 });
-    document.text(String(item.quantity), 283, rowY, { width: 30, align: "right" });
-    document.text(Number(item.unitPrice).toFixed(2), 313, rowY, { width: 75, align: "right" });
-    document.text(Number(item.discountAmount).toFixed(2), 388, rowY, { width: 75, align: "right" });
-    document.text((Number(item.amount) - Number(item.discountAmount)).toFixed(2), 463, rowY, { width: 84, align: "right" });
+    document.text(item.serviceName, 48, rowY, { width: 105 });
+    document.text(item.itemType === "PRODUCT" ? "-" : item.staffName ?? "-", 153, rowY, { width: 70 });
+    document.text(String(item.quantity), 223, rowY, { width: 25, align: "right" });
+    document.text(Number(item.unitPrice).toFixed(2), 248, rowY, { width: 55, align: "right" });
+    document.text(Number(item.discountAmount).toFixed(2), 303, rowY, { width: 55, align: "right" });
+    document.text(item.taxCategory ? `${Number(item.gstRate).toFixed(2)}% / ${Number(item.gstAmount).toFixed(2)}` : "-", 358, rowY, { width: 75, align: "right" });
+    document.text(Number(item.finalAmount || Number(item.amount) - Number(item.discountAmount) + Number(item.gstAmount)).toFixed(2), 433, rowY, { width: 114, align: "right" });
     document.moveDown(0.5);
   }
   document.moveDown();
   const paymentMethods = [...new Set(invoice.payments
     .filter((payment) => payment.status === "COMPLETED")
     .map((payment) => payment.method))];
+  const hasCategoryTaxBreakdown = invoice.items.some((item) => item.taxCategory);
   const taxTotals: Array<[string, number | string]> = invoice.taxMode === "GST"
     ? [
       ["Taxable amount", Number(invoice.taxableAmount)],
+      ...(hasCategoryTaxBreakdown ? [
+        ["Service subtotal", Number(invoice.serviceTaxableAmount)] as [string, number],
+        [`Service GST (${Number(invoice.serviceGstRate)}%)`, Number(invoice.serviceGst)] as [string, number],
+        ["Retail product subtotal", Number(invoice.productTaxableAmount)] as [string, number],
+        [`Product GST (${Number(invoice.productGstRate)}%)`, Number(invoice.productGst)] as [string, number],
+      ] : []),
       ["CGST", Number(invoice.cgst)],
       ["SGST", Number(invoice.sgst)],
       ["IGST", Number(invoice.igst)],
@@ -440,8 +449,12 @@ export const billingController = {
           name: item.serviceName,
           category: item.serviceCategory,
           price: item.unitPrice,
+          gst: item.gstAmount,
           imageUrl: item.imageUrl ?? null,
         })),
+        cgstAmount: invoice.cgst,
+        sgstAmount: invoice.sgst,
+        igstAmount: invoice.igst,
         payments: invoice.payments.map((payment) => ({
           ...hideIdempotencyFields(payment),
           paymentDate: payment.completedAt ?? payment.createdAt,
@@ -660,19 +673,31 @@ export const billingController = {
       const escape = (value: string) => value.replace(/[&<>"']/g, (char) => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
       })[char]!);
-      const rows = invoice.items.map((item) => `<tr><td>${escape(item.serviceName)}</td><td>${escape(item.itemType)}</td><td>${escape(item.staffName ?? "-")}</td><td>${item.quantity}</td><td>INR ${Number(item.unitPrice).toFixed(2)}</td><td>INR ${Number(item.discountAmount).toFixed(2)}</td><td>INR ${(Number(item.amount) - Number(item.discountAmount)).toFixed(2)}</td></tr>`).join("");
+      const rows = invoice.items.map((item) => `<tr><td>${escape(item.serviceName)}</td><td>${escape(item.itemType)}</td><td>${escape(item.staffName ?? "-")}</td><td>${item.quantity}</td><td>INR ${Number(item.unitPrice).toFixed(2)}</td><td>INR ${Number(item.discountAmount).toFixed(2)}</td><td>${item.taxCategory ? `${Number(item.gstRate).toFixed(2)}% · INR ${Number(item.gstAmount).toFixed(2)}` : "-"}</td><td>INR ${Number(item.finalAmount || Number(item.amount) - Number(item.discountAmount) + Number(item.gstAmount)).toFixed(2)}</td></tr>`).join("");
       const logo = invoice.salonLogo ? `<img alt="Salon logo" src="${escape(invoice.salonLogo)}" style="max-width:120px;max-height:80px">` : "";
       const gstSummary = invoice.taxMode === "GST"
         ? `<p>GSTIN: ${escape(invoice.salonGstin ?? "")} · Prices: GST ${escape(invoice.taxPricingMode.toLowerCase())}${invoice.placeOfSupplyStateCode ? ` · Place of supply state code: ${escape(invoice.placeOfSupplyStateCode)}` : ""}</p>`
         : "";
       const taxRows = invoice.taxMode === "GST"
-        ? [["Taxable amount", invoice.taxableAmount], ["CGST", invoice.cgst], ["SGST", invoice.sgst], ["IGST", invoice.igst], ["Total GST", invoice.totalGst]]
+        ? [
+          ["Taxable amount", invoice.taxableAmount],
+          ...(invoice.items.some((item) => item.taxCategory) ? [
+            ["Service subtotal", invoice.serviceTaxableAmount],
+            [`Service GST (${Number(invoice.serviceGstRate)}%)`, invoice.serviceGst],
+            ["Retail product subtotal", invoice.productTaxableAmount],
+            [`Product GST (${Number(invoice.productGstRate)}%)`, invoice.productGst],
+          ] : []),
+          ["CGST", invoice.cgst],
+          ["SGST", invoice.sgst],
+          ["IGST", invoice.igst],
+          ["Total GST", invoice.totalGst],
+        ]
         : [];
       const invoiceHeading = invoice.taxMode === "GST" ? "Tax invoice" : "Invoice";
       const paymentMethods = [...new Set(invoice.payments
         .filter((payment) => payment.status === "COMPLETED")
         .map((payment) => payment.method))].join(", ") || "Not recorded";
-      res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(invoice.invoiceNumber)}</title><style>body{font:14px Arial;margin:40px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd}.totals{margin-left:auto;width:280px}.totals td:last-child{text-align:right}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print</button>${logo}<h1>${escape(invoice.salonName)}</h1><p>${escape(invoice.salonAddress ?? "")}</p><p>${escape(invoice.salonPhone ?? "")} ${escape(invoice.salonEmail ?? "")}</p>${gstSummary}<h2>${invoiceHeading} ${escape(invoice.invoiceNumber)}</h2><p>Customer: ${escape(invoice.customerName)} · ${escape(invoice.customerMobile)} ${escape(invoice.customerEmail ?? "")}</p><table><thead><tr><th>Item</th><th>Type</th><th>Staff</th><th>Qty</th><th>Rate</th><th>Discount</th><th>Net amount</th></tr></thead><tbody>${rows}</tbody></table><table class="totals">${[
+      res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(invoice.invoiceNumber)}</title><style>body{font:14px Arial;margin:40px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd}.totals{margin-left:auto;width:280px}.totals td:last-child{text-align:right}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print</button>${logo}<h1>${escape(invoice.salonName)}</h1><p>${escape(invoice.salonAddress ?? "")}</p><p>${escape(invoice.salonPhone ?? "")} ${escape(invoice.salonEmail ?? "")}</p>${gstSummary}<h2>${invoiceHeading} ${escape(invoice.invoiceNumber)}</h2><p>Customer: ${escape(invoice.customerName)} · ${escape(invoice.customerMobile)} ${escape(invoice.customerEmail ?? "")}</p><table><thead><tr><th>Item</th><th>Type</th><th>Staff</th><th>Qty</th><th>Rate</th><th>Discount</th><th>GST</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table><table class="totals">${[
         ["Subtotal", invoice.subtotal], ["Discount", invoice.discount], ["Coupon discount", invoice.couponDiscount],
         ...taxRows, ["Grand total", invoice.grandTotal],
         ["Paid", invoice.amountPaid], ["Balance due", invoice.balanceDue],

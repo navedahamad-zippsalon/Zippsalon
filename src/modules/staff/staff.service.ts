@@ -1,4 +1,5 @@
 import { prisma } from "../../infrastructure/database/prisma";
+import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 import fs from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
@@ -1235,7 +1236,12 @@ export const getMyDashboardService = async (userId: string) => {
         },
         include: {
             customer: { select: { firstName: true, lastName: true, phone: true } },
-            services: true
+            services: {
+                include: {
+                    service: { select: { baseDuration: true } },
+                    combo: { select: { duration: true } },
+                },
+            }
         },
         orderBy: { bookingDate: "asc" },
         take: 5
@@ -1250,7 +1256,12 @@ export const getMyDashboardService = async (userId: string) => {
         },
         include: {
             customer: { select: { firstName: true, lastName: true, phone: true } },
-            services: true
+            services: {
+                include: {
+                    service: { select: { baseDuration: true } },
+                    combo: { select: { duration: true } },
+                },
+            }
         }
     });
 
@@ -1316,14 +1327,15 @@ export const getMyDashboardService = async (userId: string) => {
         },
         inProgressServices: inProgressToday.map(b => ({
             id: b.id,
+            ...getBookingAppointmentTimeFields(b),
             customerName: `${b.customer.firstName} ${b.customer.lastName || ''}`.trim(),
             serviceName: b.services.map(s => s.name).join(", "),
             amount: b.finalAmount,
-            startTime: b.bookingDate,
             status: b.status
         })),
         upcomingAppointments: upcomingToday.map(b => ({
             id: b.id,
+            ...getBookingAppointmentTimeFields(b),
             customerName: `${b.customer.firstName} ${b.customer.lastName || ''}`.trim(),
             serviceName: b.services.map(s => s.name).join(", "),
             amount: b.finalAmount,
@@ -1366,7 +1378,12 @@ export const getMyAppointmentsService = async (userId: string, query: any = {}) 
         where,
         include: {
             customer: { select: { id: true, firstName: true, lastName: true, phone: true, email: true } },
-            services: true,
+            services: {
+                include: {
+                    service: { select: { baseDuration: true } },
+                    combo: { select: { duration: true } },
+                },
+            },
             payments: true
         },
         orderBy: { bookingDate: 'desc' }
@@ -1374,6 +1391,7 @@ export const getMyAppointmentsService = async (userId: string, query: any = {}) 
 
     return bookings.map(b => ({
         id: b.id,
+        ...getBookingAppointmentTimeFields(b),
         bookingDate: b.bookingDate,
         status: b.status,
         medium: b.medium,

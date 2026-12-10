@@ -18,6 +18,7 @@ const { resolveSalonCustomer } = require("../dist/modules/customer/customer.serv
 const { customerService } = require("../dist/modules/customer/customer.service");
 const { customerController } = require("../dist/modules/customer/customer.controller");
 const { bookingService } = require("../dist/modules/booking/booking.service");
+const { getBookingAppointmentTimeFields } = require("../dist/modules/booking/booking-time");
 const { validateFutureBookingDate } = require("../dist/modules/booking/booking.service");
 const { bookingController } = require("../dist/modules/booking/booking.controller");
 const { prisma } = require("../dist/infrastructure/database/prisma");
@@ -28,6 +29,25 @@ const paymentRefundService = require("../dist/modules/booking/payment-refund.ser
 
 const salonId = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 const staffId = "6ba7b811-9dad-11d1-80b4-00c04fd430c8";
+
+test("booking appointment response times combine active service durations in the configured timezone", () => {
+  const bookingDate = new Date("2026-03-16T03:30:00.000Z");
+  const fields = getBookingAppointmentTimeFields({
+    bookingDate,
+    services: [
+      { quantity: 1, service: { baseDuration: 30 } },
+      { quantity: 1, combo: { duration: 60 } },
+      { quantity: 1, service: { baseDuration: 45 } },
+      { quantity: 2, status: "CANCELLED", service: { baseDuration: 90 } },
+    ],
+  }, "Asia/Kolkata");
+
+  assert.equal(fields.appointmentDate.toISOString(), bookingDate.toISOString());
+  assert.equal(fields.appointmentLocalDate, "2026-03-16");
+  assert.equal(fields.startTime.toISOString(), bookingDate.toISOString());
+  assert.equal(fields.endTime.toISOString(), "2026-03-16T05:45:00.000Z");
+  assert.equal(fields.durationMinutes, 135);
+});
 
 async function withPaymentMocks(options, callback) {
   const originalTransaction = prisma.$transaction;

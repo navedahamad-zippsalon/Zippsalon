@@ -473,6 +473,12 @@ export const openapiSchemas = {
       customerId: { type: "string", format: "uuid" },
       staffId: { type: "string", format: "uuid" },
       bookingDate: { type: "string", format: "date-time" },
+      appointmentDate: { type: "string", format: "date-time", description: "Canonical appointment date/time instant, matching bookingDate." },
+      appointmentLocalDate: { type: "string", format: "date", description: "Appointment calendar date in the configured booking timezone." },
+      appointmentTime: { type: "string", format: "date-time", description: "Appointment start instant, matching startTime." },
+      startTime: { type: "string", format: "date-time", description: "Appointment start instant." },
+      endTime: { type: "string", format: "date-time", description: "Appointment end instant, calculated from selected service durations." },
+      durationMinutes: { type: "integer", minimum: 0, description: "Combined duration of active booking services, including quantity." },
       status: {
         type: "string",
         enum: ["PENDING", "CONFIRMED", "IN_PROGRESS", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"],

@@ -23,6 +23,7 @@ import {
   localDateTimeToUtc,
 } from "../salon/branch-working-hours";
 import { findAvailablePublicStaff, generateWorkingTimeSlots } from "../direct-booking/public-booking-scheduling";
+import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 
 const userId = (req: Request) => (req as any).user.userId as string;
 const send = (res: Response, data: unknown) => res.json({ success: true, data });
@@ -128,6 +129,7 @@ const salonView = (salon: any, reviews?: { rating: number | null; reviewCount: n
 const cancellationReasonFromNotes = (notes: string | null | undefined) =>
   notes?.split("\n").find((line) => line.startsWith("Cancellation reason: "))?.slice("Cancellation reason: ".length) ?? null;
 const bookingView = (booking: any) => ({
+  ...getBookingAppointmentTimeFields(booking),
   id: booking.id,
   bookingNumber: booking.id,
   medium: booking.medium,
@@ -135,7 +137,7 @@ const bookingView = (booking: any) => ({
   branch: booking.branch ? { id: booking.branch.id, name: booking.branch.name } : null,
   services: booking.services.map((item: any) => ({ id: item.serviceId ?? item.comboId, name: item.name, price: item.price, duration: item.service?.baseDuration ?? item.combo?.duration ?? null })),
   staff: booking.staff ? { id: booking.staff.id, name: fullName(booking.staff.user), image: null } : null,
-  bookingDate: booking.bookingDate, startTime: booking.bookingDate, endTime: booking.bookingDate,
+  bookingDate: booking.bookingDate,
   subtotal: booking.totalAmount, discount: booking.discountAmount, tax: booking.totalTaxAmount, total: booking.finalAmount,
   paymentStatus: Number(booking.totalPaid) >= Number(booking.finalAmount)
     ? "COMPLETED"
@@ -268,7 +270,7 @@ export async function availability(req: Request, res: Response, next: NextFuncti
           where: { date: new Date(`${date}T00:00:00.000Z`) },
           select: { startTime: true, endTime: true },
         },
-        attendance: {
+        attendances: {
           where: { date: new Date(`${date}T00:00:00.000Z`) },
           select: { status: true, checkOutTime: true },
         },
@@ -525,10 +527,7 @@ export async function bookingDetails(req: Request, res: Response, next: NextFunc
     const razorpayPaid = completedPayments
       .filter((payment) => payment.method === "RAZORPAY")
       .reduce((sum, payment) => sum + Math.max(0, payment.amount - payment.refunds.reduce((refunded, refund) => refunded + Number(refund.amount), 0)), 0);
-    const durationMinutes = booking.services.reduce(
-      (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? 0) * item.quantity,
-      0,
-    );
+    const appointmentTimes = getBookingAppointmentTimeFields(booking);
     const assignedStaff = (staff: typeof booking.staff) => staff ? {
       id: staff.id,
       name: fullName(staff.user),
@@ -543,8 +542,7 @@ export async function bookingDetails(req: Request, res: Response, next: NextFunc
         bookingNumber: booking.bookingNumber,
         bookingDate: booking.bookingDate,
         bookingTime: booking.bookingDate,
-        endTime: new Date(booking.bookingDate.getTime() + durationMinutes * 60_000),
-        durationMinutes,
+        ...appointmentTimes,
         status: booking.status,
         source: booking.bookingSource ?? booking.medium,
         paymentStatus,

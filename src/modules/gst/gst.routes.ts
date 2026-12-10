@@ -3,13 +3,263 @@ import { gstController } from "./gst.controller";
 import { authenticate } from "../../common/middleware/auth.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
-import { updateGSTConfigSchema } from "../../validators/gst";
+import {
+  gstCalculateSchema,
+  gstConfigCreateSchema,
+  gstConfigToggleSchema,
+  gstConfigUpdateSchema,
+  gstRateCreateSchema,
+  gstRateIdParamsSchema,
+  gstRateUpdateSchema,
+  gstSalonQuerySchema,
+  updateGSTConfigSchema,
+} from "../../validators/gst";
 import { uuidParam } from "../../validators/common";
 
 const router = Router();
 const allowBookingView = requirePermissionOrRoles("bookings.view", "ADMIN", "SUPER_ADMIN");
+const allowGSTView = requirePermissionOrRoles("gst.view", "ADMIN", "SUPER_ADMIN");
+const allowGSTSettings = requirePermissionOrRoles("gst.settings.manage", "ADMIN", "SUPER_ADMIN");
 
 router.use(authenticate);
+
+/**
+ * @swagger
+ * /api/v1/gst/config:
+ *   get:
+ *     summary: Get the authenticated user's salon GST configuration and category rates
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: query
+ *         name: salonId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Salon GST settings and service/product rates }
+ *       401: { description: Authentication required }
+ *       403: { description: GST view permission or salon ownership required }
+ */
+router.get("/config", allowGSTView, validate({ query: gstSalonQuerySchema }), gstController.getSalonGSTConfig);
+
+/**
+ * @swagger
+ * /api/v1/gst/config:
+ *   post:
+ *     summary: Create or initialize salon GST configuration
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [salonId]
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               businessName: { type: string }
+ *               businessAddress: { type: string }
+ *               businessState: { type: string }
+ *               gstin: { type: string, nullable: true, pattern: '^\\d{2}[A-Z0-9]{13}$' }
+ *               placeOfSupplyStateCode: { type: string, nullable: true, pattern: '^\\d{2}$' }
+ *               pricingMode: { type: string, enum: [INCLUSIVE, EXCLUSIVE] }
+ *               isEnabled: { type: boolean, default: true }
+ *     responses:
+ *       201: { description: Initialized GST configuration with default 5% service and 18% product rates }
+ *       400: { description: Invalid configuration }
+ *       403: { description: GST settings permission or salon ownership required }
+ */
+router.post("/config", allowGSTSettings, validate({ body: gstConfigCreateSchema }), gstController.createSalonGSTConfig);
+
+/**
+ * @swagger
+ * /api/v1/gst/config:
+ *   put:
+ *     summary: Update salon GST business information and status
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: query
+ *         name: salonId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               businessName: { type: string, nullable: true }
+ *               businessAddress: { type: string, nullable: true }
+ *               businessState: { type: string, nullable: true }
+ *               gstin: { type: string, nullable: true, pattern: '^\\d{2}[A-Z0-9]{13}$' }
+ *               placeOfSupplyStateCode: { type: string, nullable: true, pattern: '^\\d{2}$' }
+ *               pricingMode: { type: string, enum: [INCLUSIVE, EXCLUSIVE] }
+ *               isEnabled: { type: boolean }
+ *     responses:
+ *       200: { description: Updated GST configuration }
+ *       403: { description: GST settings permission or salon ownership required }
+ */
+router.put("/config", allowGSTSettings, validate({ query: gstSalonQuerySchema, body: gstConfigUpdateSchema }), gstController.updateSalonGSTConfig);
+
+/**
+ * @swagger
+ * /api/v1/gst/config/toggle:
+ *   patch:
+ *     summary: Enable or disable GST for a salon
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [salonId, isEnabled]
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               isEnabled: { type: boolean }
+ *     responses:
+ *       200: { description: Updated GST status }
+ *       403: { description: GST settings permission or salon ownership required }
+ */
+router.patch("/config/toggle", allowGSTSettings, validate({ body: gstConfigToggleSchema }), gstController.toggleSalonGSTConfig);
+
+/**
+ * @swagger
+ * /api/v1/gst/rates:
+ *   get:
+ *     summary: Get salon GST rates by item category
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: query
+ *         name: salonId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Service and retail product GST rates }
+ *       403: { description: GST view permission or salon ownership required }
+ */
+router.get("/rates", allowGSTView, validate({ query: gstSalonQuerySchema }), gstController.getGSTRates);
+
+/**
+ * @swagger
+ * /api/v1/gst/rates:
+ *   post:
+ *     summary: Create or upsert a service or retail product GST rate
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [salonId, category, gstRate]
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               category: { type: string, enum: [SERVICE, PRODUCT] }
+ *               gstRate: { type: number, minimum: 0, maximum: 100 }
+ *               isActive: { type: boolean }
+ *     responses:
+ *       201: { description: Saved category GST rate }
+ *       400: { description: Invalid GST rate or category }
+ *       403: { description: GST create permission or salon ownership required }
+ */
+router.post("/rates", requirePermissionOrRoles("gst.create", "ADMIN", "SUPER_ADMIN"), validate({ body: gstRateCreateSchema }), gstController.createGSTRate);
+
+/**
+ * @swagger
+ * /api/v1/gst/rates/{id}:
+ *   put:
+ *     summary: Update a salon GST rate
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [salonId]
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               category: { type: string, enum: [SERVICE, PRODUCT] }
+ *               gstRate: { type: number, minimum: 0, maximum: 100 }
+ *               isActive: { type: boolean }
+ *     responses:
+ *       200: { description: Updated category GST rate }
+ *       403: { description: GST edit permission or salon ownership required }
+ *       404: { description: GST rate not found }
+ */
+router.put("/rates/:id", requirePermissionOrRoles("gst.edit", "ADMIN", "SUPER_ADMIN"), validate({ params: gstRateIdParamsSchema, body: gstRateUpdateSchema }), gstController.updateGSTRate);
+
+/**
+ * @swagger
+ * /api/v1/gst/rates/{id}:
+ *   delete:
+ *     summary: Deactivate a salon GST rate without deleting historical invoice data
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: query
+ *         name: salonId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Deactivated GST rate }
+ *       403: { description: GST delete permission or salon ownership required }
+ *       404: { description: GST rate not found }
+ */
+router.delete("/rates/:id", requirePermissionOrRoles("gst.delete", "ADMIN", "SUPER_ADMIN"), validate({ params: gstRateIdParamsSchema, query: gstSalonQuerySchema }), gstController.deleteGSTRate);
+
+/**
+ * @swagger
+ * /api/v1/gst/calculate:
+ *   post:
+ *     summary: Calculate salon GST from service and retail product invoice lines
+ *     tags: [GST]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [salonId, items]
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               applyGst: { type: boolean }
+ *               taxType: { type: string, enum: [CGST_SGST, IGST] }
+ *               discountAmount: { type: number, minimum: 0, default: 0 }
+ *               couponDiscountAmount: { type: number, minimum: 0, default: 0 }
+ *               items:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [category, amount]
+ *                   properties:
+ *                     category: { type: string, enum: [SERVICE, PRODUCT] }
+ *                     amount: { type: number, minimum: 0 }
+ *                     discountAmount: { type: number, minimum: 0 }
+ *     responses:
+ *       200: { description: Category-wise GST and grand-total breakdown }
+ *       400: { description: Invalid invoice lines or discount }
+ *       403: { description: GST view permission or salon ownership required }
+ */
+router.post("/calculate", allowGSTView, validate({ body: gstCalculateSchema }), gstController.calculateGST);
 
 /**
  * @swagger
@@ -27,7 +277,7 @@ router.use(authenticate);
  *       200:
  *         description: GST configuration
  */
-router.get("/config/:salonId", validate({ params: uuidParam("salonId") }), gstController.getGSTConfig);
+router.get("/config/:salonId", allowGSTView, validate({ params: uuidParam("salonId") }), gstController.getGSTConfig);
 
 /**
  * @swagger
@@ -80,7 +330,7 @@ router.get("/config/:salonId", validate({ params: uuidParam("salonId") }), gstCo
  */
 router.put(
   "/config/:salonId",
-  requirePermissionOrRoles("billing.invoice.edit", "ADMIN", "SUPER_ADMIN"),
+  allowGSTSettings,
   validate({ params: uuidParam("salonId"), body: updateGSTConfigSchema }),
   gstController.updateGSTConfig
 );

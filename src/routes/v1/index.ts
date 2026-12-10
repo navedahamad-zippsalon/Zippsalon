@@ -42,7 +42,7 @@ import { currentSubscription, ensureDefaultVendorSubscription } from "../../modu
 import * as subscriptionController from "../../modules/subscription/subscription.controller";
 import trackingRoutes from "../../modules/tracking/tracking.routes";
 import expensesRoutes from "../../modules/expenses/expenses.routes";
-import { getLanguageCoverage, getMyLanguage, listLanguages, updateMyLanguage } from "../../modules/i18n/i18n.controller";
+import { getLanguageConfiguration, getLanguageCoverage, getMyLanguage, listLanguages, updateMyLanguage } from "../../modules/i18n/i18n.controller";
 import { languagePreferenceSchema } from "../../modules/i18n/i18n.validation";
 import { validate } from "../../common/middleware/validate.middleware";
 import { requireAnyPermissionOrRoles } from "../../common/middleware/permission.middleware";
@@ -104,6 +104,9 @@ router.get("/languages", listLanguages);
 router.get("/languages/coverage", getLanguageCoverage);
 router.get("/me/language", authenticate, getMyLanguage);
 router.put("/me/language", authenticate, validate({ body: languagePreferenceSchema }), updateMyLanguage);
+router.get("/settings/languages", authenticate, getLanguageConfiguration);
+router.get("/settings/language", authenticate, getMyLanguage);
+router.put("/settings/language", authenticate, validate({ body: languagePreferenceSchema }), updateMyLanguage);
 
 router.get("/advertisements", authenticate, authorizeRoles("CUSTOMER", "VENDOR"), requireCompletedCustomerProfile, audienceAdvertisements);
 

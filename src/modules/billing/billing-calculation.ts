@@ -1,6 +1,25 @@
 import { Prisma } from "@prisma/client";
 
+const cents = (value: number | string | Prisma.Decimal) => Math.round(Number(value) * 100);
 const fromCents = (value: number) => new Prisma.Decimal((value / 100).toFixed(2));
+
+export const DEFAULT_INVOICE_GST_RATES = Object.freeze({
+  cgst: 9,
+  sgst: 9,
+  igst: 18,
+});
+
+export function resolveInvoiceGstRates(
+  config: { cgstRate?: number | null; sgstRate?: number | null; igstRate?: number | null } | null,
+  applyGst: boolean,
+) {
+  if (!applyGst) return { cgstRate: 0, sgstRate: 0, igstRate: 0 };
+  return {
+    cgstRate: Number(config?.cgstRate ?? DEFAULT_INVOICE_GST_RATES.cgst),
+    sgstRate: Number(config?.sgstRate ?? DEFAULT_INVOICE_GST_RATES.sgst),
+    igstRate: Number(config?.igstRate ?? DEFAULT_INVOICE_GST_RATES.igst),
+  };
+}
 
 export function calculateInvoiceTotals(input: {
   subtotalCents: number;
@@ -55,5 +74,125 @@ export function calculateInvoiceTotals(input: {
     igst: fromCents(igstCents),
     totalGst: fromCents(totalGstCents),
     grandTotal: fromCents(grandTotalCents),
+  };
+}
+
+export function calculateItemizedInvoiceTotals(input: {
+  items: Array<{
+    itemType: "SERVICE" | "PRODUCT" | string;
+    amountCents: number;
+    lineDiscountCents: number;
+  }>;
+  discountCents: number;
+  couponDiscountCents: number;
+  serviceGstRate: number;
+  productGstRate: number;
+  taxType: "CGST_SGST" | "IGST";
+  pricingMode: "INCLUSIVE" | "EXCLUSIVE";
+}) {
+  const { items, discountCents, couponDiscountCents, taxType, pricingMode } = input;
+  const subtotalCents = items.reduce((sum, item) => sum + item.amountCents, 0);
+  const lineDiscountCents = items.reduce((sum, item) => sum + item.lineDiscountCents, 0);
+  if (!Number.isSafeInteger(subtotalCents) || subtotalCents < 0
+    || items.some((item) => !Number.isSafeInteger(item.amountCents)
+      || !Number.isSafeInteger(item.lineDiscountCents)
+      || item.amountCents < 0
+      || item.lineDiscountCents < 0
+      || item.lineDiscountCents > item.amountCents)) {
+    throw { status: 400, code: "INVALID_INVOICE_TOTAL", message: "The invoice contains an invalid line amount." };
+  }
+  if (![input.serviceGstRate, input.productGstRate].every((rate) => Number.isFinite(rate) && rate >= 0 && rate <= 100)) {
+    throw { status: 400, code: "INVALID_GST_RATE", message: "GST rates must be between 0 and 100." };
+  }
+  if (discountCents < lineDiscountCents || couponDiscountCents < 0
+    || discountCents + couponDiscountCents > subtotalCents) {
+    throw { status: 400, code: "INVALID_INVOICE_DISCOUNT", message: "The total discount cannot exceed the invoice subtotal." };
+  }
+
+  const bases = items.map((item) => item.amountCents - item.lineDiscountCents);
+  const invoiceDiscountCents = discountCents - lineDiscountCents + couponDiscountCents;
+  const baseTotalCents = bases.reduce((sum, amount) => sum + amount, 0);
+  let allocatedDiscountCents = 0;
+  const invoiceDiscountByItem = bases.map((base, index) => {
+    const allocation = index === bases.length - 1
+      ? invoiceDiscountCents - allocatedDiscountCents
+      : baseTotalCents > 0 ? Math.floor(invoiceDiscountCents * base / baseTotalCents) : 0;
+    allocatedDiscountCents += allocation;
+    return allocation;
+  });
+
+  let serviceTaxableCents = 0;
+  let productTaxableCents = 0;
+  let serviceGstCents = 0;
+  let productGstCents = 0;
+  let cgstCents = 0;
+  let sgstCents = 0;
+  let igstCents = 0;
+  const lines = items.map((item, index) => {
+    const taxCategory: "PRODUCT" | "SERVICE" = item.itemType === "PRODUCT" ? "PRODUCT" : "SERVICE";
+    const configuredRate = taxCategory === "PRODUCT" ? input.productGstRate : input.serviceGstRate;
+    const rate = configuredRate;
+    const discountedAmountCents = Math.max(0, bases[index] - invoiceDiscountByItem[index]);
+    const taxableCents = pricingMode === "INCLUSIVE" && rate > 0
+      ? Math.round(discountedAmountCents * 100 / (100 + rate))
+      : discountedAmountCents;
+    const gstCents = pricingMode === "INCLUSIVE" && rate > 0
+      ? discountedAmountCents - taxableCents
+      : Math.round(taxableCents * rate / 100);
+    const lineCgstCents = taxType === "CGST_SGST" ? Math.round(gstCents / 2) : 0;
+    const lineSgstCents = taxType === "CGST_SGST" ? gstCents - lineCgstCents : 0;
+    const lineIgstCents = taxType === "IGST" ? gstCents : 0;
+    const finalCents = pricingMode === "INCLUSIVE" && rate > 0
+      ? discountedAmountCents
+      : taxableCents + gstCents;
+
+    if (taxCategory === "PRODUCT") {
+      productTaxableCents += taxableCents;
+      productGstCents += gstCents;
+    } else {
+      serviceTaxableCents += taxableCents;
+      serviceGstCents += gstCents;
+    }
+    cgstCents += lineCgstCents;
+    sgstCents += lineSgstCents;
+    igstCents += lineIgstCents;
+
+    return {
+      taxCategory,
+      gstRate: new Prisma.Decimal(rate.toFixed(4)),
+      taxableAmount: fromCents(taxableCents),
+      gstAmount: fromCents(gstCents),
+      cgstAmount: fromCents(lineCgstCents),
+      sgstAmount: fromCents(lineSgstCents),
+      igstAmount: fromCents(lineIgstCents),
+      finalAmount: fromCents(finalCents),
+    };
+  });
+  const taxableCents = serviceTaxableCents + productTaxableCents;
+  const totalGstCents = serviceGstCents + productGstCents;
+  const totalRate = (taxableCents > 0 ? totalGstCents * 100 / taxableCents : 0);
+  const componentRate = (amount: number) => new Prisma.Decimal(
+    (taxableCents > 0 ? amount * 100 / taxableCents : 0).toFixed(4),
+  );
+  const grandTotalCents = lines.reduce((sum, line) => sum + cents(line.finalAmount), 0);
+
+  return {
+    taxableAmount: fromCents(taxableCents),
+    cgstRate: componentRate(cgstCents),
+    sgstRate: componentRate(sgstCents),
+    igstRate: componentRate(igstCents),
+    totalRate: new Prisma.Decimal(totalRate.toFixed(4)),
+    cgst: fromCents(cgstCents),
+    sgst: fromCents(sgstCents),
+    igst: fromCents(igstCents),
+    totalGst: fromCents(totalGstCents),
+    grandTotal: fromCents(grandTotalCents),
+    serviceTaxableAmount: fromCents(serviceTaxableCents),
+    productTaxableAmount: fromCents(productTaxableCents),
+    serviceGstRate: new Prisma.Decimal(input.serviceGstRate.toFixed(4)),
+    productGstRate: new Prisma.Decimal(input.productGstRate.toFixed(4)),
+    serviceGst: fromCents(serviceGstCents),
+    productGst: fromCents(productGstCents),
+    items: lines,
   };
 }

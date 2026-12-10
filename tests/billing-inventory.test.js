@@ -9,6 +9,7 @@ const {
   calculateCustomerAverageBillValue,
   calculateRefundTaxBreakdown,
   calculateInvoiceTotals,
+  resolveInvoiceGstRates,
   resolveBillingPaymentStatus,
 } = require("../dist/modules/billing/billing.service");
 const {
@@ -49,6 +50,7 @@ const {
   invoiceShareTokenParamsSchema,
 } = require("../dist/modules/billing/billing.validation");
 const { updateGSTConfigSchema } = require("../dist/validators/gst");
+const { calculateItemizedInvoiceTotals } = require("../dist/modules/billing/billing-calculation");
 const { gstService } = require("../dist/modules/gst/gst.service");
 const {
   bookingInventoryConsumptionAdjustmentSchema,
@@ -256,6 +258,22 @@ test("billing calculates its own discounted CGST and SGST snapshot in cents", ()
   assert.equal(Number(totals.grandTotal), 100.3);
 });
 
+test("GST can be toggled on without salon registration and uses the existing 18% defaults", () => {
+  const rates = resolveInvoiceGstRates(null, true);
+  assert.deepEqual(rates, { cgstRate: 9, sgstRate: 9, igstRate: 18 });
+
+  const totals = calculateInvoiceTotals({
+    subtotalCents: 10000,
+    discountCents: 0,
+    couponDiscountCents: 0,
+    ...rates,
+    taxType: "CGST_SGST",
+  });
+  assert.equal(Number(totals.totalGst), 18);
+  assert.equal(Number(totals.grandTotal), 118);
+  assert.deepEqual(resolveInvoiceGstRates(null, false), { cgstRate: 0, sgstRate: 0, igstRate: 0 });
+});
+
 test("billing supports IGST and rejects discounts exceeding the invoice subtotal", () => {
   const totals = calculateInvoiceTotals({
     subtotalCents: 10000,
@@ -310,6 +328,66 @@ test("GST-inclusive pricing extracts tax without changing the configured gross p
   assert.equal(Number(discountedInclusive.taxableAmount), 90);
   assert.equal(Number(discountedInclusive.totalGst), 16.2);
   assert.equal(Number(discountedInclusive.grandTotal), 106.2);
+});
+
+test("category-based GST applies configured service and retail-product rates independently", () => {
+  const serviceOnly = calculateItemizedInvoiceTotals({
+    items: [{ itemType: "SERVICE", amountCents: 50000, lineDiscountCents: 0 }],
+    discountCents: 0,
+    couponDiscountCents: 0,
+    serviceGstRate: 5,
+    productGstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "EXCLUSIVE",
+  });
+  assert.equal(Number(serviceOnly.serviceGst), 25);
+  assert.equal(Number(serviceOnly.productGst), 0);
+  assert.equal(Number(serviceOnly.grandTotal), 525);
+
+  const mixed = calculateItemizedInvoiceTotals({
+    items: [
+      { itemType: "SERVICE", amountCents: 150000, lineDiscountCents: 0 },
+      { itemType: "PRODUCT", amountCents: 80000, lineDiscountCents: 0 },
+    ],
+    discountCents: 0,
+    couponDiscountCents: 0,
+    serviceGstRate: 5,
+    productGstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "EXCLUSIVE",
+  });
+  assert.equal(Number(mixed.serviceGst), 75);
+  assert.equal(Number(mixed.productGst), 144);
+  assert.equal(Number(mixed.totalGst), 219);
+  assert.equal(Number(mixed.grandTotal), 2519);
+  assert.equal(Number(mixed.items[1].gstRate), 18);
+});
+
+test("category GST applies invoice discounts before tax and extracts inclusive tax by item rate", () => {
+  const discounted = calculateItemizedInvoiceTotals({
+    items: [{ itemType: "SERVICE", amountCents: 50000, lineDiscountCents: 0 }],
+    discountCents: 10000,
+    couponDiscountCents: 0,
+    serviceGstRate: 5,
+    productGstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "EXCLUSIVE",
+  });
+  assert.equal(Number(discounted.serviceGst), 20);
+  assert.equal(Number(discounted.grandTotal), 420);
+
+  const inclusive = calculateItemizedInvoiceTotals({
+    items: [{ itemType: "SERVICE", amountCents: 10500, lineDiscountCents: 0 }],
+    discountCents: 0,
+    couponDiscountCents: 0,
+    serviceGstRate: 5,
+    productGstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "INCLUSIVE",
+  });
+  assert.equal(Number(inclusive.serviceTaxableAmount), 100);
+  assert.equal(Number(inclusive.serviceGst), 5);
+  assert.equal(Number(inclusive.grandTotal), 105);
 });
 
 test("invoice refunds preserve the original GST treatment and reject excess tax credits", () => {
@@ -550,6 +628,8 @@ test("billing customer search accepts name and mobile searches with pagination d
   });
   assert.equal(customerSearchQuerySchema.parse({ mobile: "9876543210" }).mobile, "9876543210");
   assert.equal(customerSearchQuerySchema.parse({ name: "Aarav", mobile: "9876543210" }).name, "Aarav");
+  assert.equal(customerSearchQuerySchema.parse({ email: "billing@example.com" }).email, "billing@example.com");
+  assert.equal(customerSearchQuerySchema.parse({ bookingNumber: "BK-10025" }).bookingNumber, "BK-10025");
   assert.throws(() => customerSearchQuerySchema.parse({}));
 });
 
@@ -563,6 +643,7 @@ test("billing booking and coupon lookups validate their scoped query contracts",
     status: BookingStatus.DONE,
     branchId: randomUUID(),
   });
+
   assert.equal(bookingQuery.page, 1);
   assert.equal(bookingQuery.limit, 20);
   assert.equal(billingBookingsQuerySchema.parse({
@@ -571,6 +652,10 @@ test("billing booking and coupon lookups validate their scoped query contracts",
     paymentStatus: "UNPAID",
     invoiceStatus: BillingInvoiceStatus.DRAFT,
   }).paymentStatus, "UNPAID");
+  assert.equal(billingBookingsQuerySchema.parse({ status: "COMPLETED" }).status, BookingStatus.DONE);
+  assert.equal(billingBookingsQuerySchema.parse({ status: BookingStatus.CANCELLED }).status, BookingStatus.CANCELLED);
+  assert.equal(billingBookingsQuerySchema.parse({ bookingStatus: BookingStatus.NO_SHOW }).bookingStatus, BookingStatus.NO_SHOW);
+  assert.equal(billingBookingsQuerySchema.parse({ period: "THIS_WEEK", billingStatus: "NOT_BILLED" }).period, "THIS_WEEK");
   assert.throws(() => billingBookingsQuerySchema.parse({ status: "NOT_A_STATUS" }));
   assert.throws(() => require("../dist/modules/billing/billing.validation").bookingBillingSearchQuerySchema.parse({}));
   assert.equal(require("../dist/modules/billing/billing.validation").bookingBillingSearchQuerySchema.parse({
@@ -589,6 +674,52 @@ test("billing booking and coupon lookups validate their scoped query contracts",
     customerId: randomUUID(),
     items: [{ serviceId: randomUUID(), variantId: randomUUID() }],
   }));
+});
+
+test("billing booking listing canonicalizes branch IDs and includes every booking status", async () => {
+  const rootSalonId = randomUUID();
+  const branchId = randomUUID();
+  const originalSalonFindMany = prisma.salon.findMany;
+  const originalBookingFindMany = prisma.booking.findMany;
+  const originalBookingCount = prisma.booking.count;
+  let bookingWhere;
+  prisma.salon.findMany = async () => [
+    { id: rootSalonId, parentId: null },
+    { id: branchId, parentId: rootSalonId },
+  ];
+  prisma.booking.findMany = async ({ where }) => {
+    bookingWhere = where;
+    return [];
+  };
+  prisma.booking.count = async ({ where }) => {
+    bookingWhere = where;
+    return 0;
+  };
+  try {
+    const result = await listBillingBookings(
+      { salonId: branchId, page: 1, limit: 10 },
+      { userId: randomUUID(), roles: ["ADMIN"] },
+    );
+    const conditions = bookingWhere.AND;
+    assert.ok(conditions.some((condition) => condition.salonId === rootSalonId));
+    assert.ok(conditions.some((condition) => condition.branchId === branchId));
+    assert.deepEqual(
+      conditions.find((condition) => condition.status).status.in,
+      Object.values(BookingStatus),
+    );
+    assert.equal(result.pagination.total, 0);
+    await assert.rejects(
+      listBillingBookings(
+        { salonId: rootSalonId, branchId: randomUUID(), page: 1, limit: 10 },
+        { userId: randomUUID(), roles: ["ADMIN"] },
+      ),
+      { code: "SALON_ACCESS_DENIED" },
+    );
+  } finally {
+    prisma.salon.findMany = originalSalonFindMany;
+    prisma.booking.findMany = originalBookingFindMany;
+    prisma.booking.count = originalBookingCount;
+  }
 });
 
 test("booking billing search accepts name/mobile query aliases, appointment date, and pagination", () => {
@@ -925,6 +1056,13 @@ test("completed bookings remain selectable for booking-based invoices", async (t
     assert.ok(beforeInvoice.some(({ bookingId }) => bookingId === booking.id));
     const selectedBooking = await getCompletedBookingForBilling(booking.id, actor);
     assert.ok(selectedBooking.services.every((service) => service.bookingServiceId && service.price !== undefined));
+    assert.equal(selectedBooking.appointmentDate.getTime(), selectedBooking.bookingDate.getTime());
+    assert.equal(selectedBooking.startTime.getTime(), selectedBooking.bookingDate.getTime());
+    assert.equal(
+      selectedBooking.endTime.getTime(),
+      selectedBooking.startTime.getTime() + selectedBooking.durationMinutes * 60_000,
+    );
+    assert.equal(typeof selectedBooking.appointmentLocalDate, "string");
     assert.ok(Object.hasOwn(selectedBooking, "advancePayment"));
     assert.ok(Object.hasOwn(selectedBooking, "paymentStatus"));
     assert.equal(selectedBooking.canGenerateInvoice, true);
@@ -1066,13 +1204,25 @@ test("booking invoice generation adds catalog services once and returns the exis
   const actor = { userId: admin.id, roles: ["ADMIN"], salonId: salon.id };
   let invoiceId;
   try {
+    const serviceRate = await prisma.salonGSTRate.findUnique({
+      where: { salonId_category: { salonId: salon.id, category: "SERVICE" } },
+      select: { gstRate: true, isActive: true },
+    });
+    assert.ok(serviceRate?.isActive, "An active service GST rate is required for this integration test.");
     const invoice = await generateInvoice({
       source: "BOOKING",
       bookingId: booking.id,
       additionalProducts: [],
       additionalServices: [{ serviceId: additionalService.id, quantity: 1 }],
+      applyGst: true,
     }, actor);
     invoiceId = invoice.id;
+    assert.equal(invoice.taxMode, "GST");
+    const expectedGst = Math.round(Number(invoice.subtotal) * Number(serviceRate.gstRate) / 100 * 100) / 100;
+    assert.equal(Number(invoice.serviceGstRate), Number(serviceRate.gstRate));
+    assert.equal(Number(invoice.productGst), 0);
+    assert.equal(Number(invoice.totalGst), expectedGst);
+    assert.equal(Number(invoice.grandTotal), Number(invoice.subtotal) + expectedGst);
     const addedLine = invoice.items.find((item) => item.serviceId === additionalService.id);
     assert.equal(addedLine?.source, "UPSELL");
     assert.equal(addedLine?.bookingServiceId, null);
@@ -1130,9 +1280,13 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     };
   };
   let invoiceId;
+  let gstInvoiceId;
   let addedInvoiceId;
   let addedProductId;
   let addedStockId;
+  let automaticInvoiceId;
+  const automaticBookingIds = [];
+  const automaticBookings = {};
   try {
     const emptyInvoices = await request("/api/v1/billing/invoices?search=missing-billing-test-record", "GET");
     assert.equal(emptyInvoices.status, 200);
@@ -1149,6 +1303,60 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     const customerSearch = await request("/api/v1/billing/search-customer?mobile=9876500000", "GET");
     assert.equal(customerSearch.status, 200, JSON.stringify(customerSearch.body));
     assert.deepEqual(customerSearch.body.data.bookings, []);
+    for (const status of ["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"]) {
+      const fixture = await prisma.booking.create({
+        data: {
+          salonId: salon.id,
+          customerId: admin.id,
+          bookingNumber: `BILLING-AUTO-${status}-${randomUUID()}`,
+          bookingDate: new Date("2999-12-31T12:00:00.000Z"),
+          status,
+          totalAmount: 100,
+          finalAmount: 100,
+          services: { create: { name: `Billing automatic ${status}`, price: 50, quantity: 2 } },
+        },
+        select: { id: true, bookingNumber: true },
+      });
+      automaticBookings[status] = fixture;
+      automaticBookingIds.push(fixture.id);
+    }
+    const priorityBooking = await prisma.booking.create({
+      data: {
+        salonId: salon.id,
+        customerId: admin.id,
+        bookingNumber: `BILLING-AUTO-PRIORITY-${randomUUID()}`,
+        bookingDate: new Date("2026-12-08T12:00:00.000Z"),
+        status: "CONFIRMED",
+        totalAmount: 100,
+        finalAmount: 100,
+        services: { create: { name: "Billing priority service", price: 50, quantity: 2 } },
+      },
+      select: { id: true },
+    });
+    automaticBookings.PRIORITY_CONFIRMED = priorityBooking;
+    automaticBookingIds.push(priorityBooking.id);
+    const billedFixture = await prisma.booking.create({
+      data: {
+        salonId: salon.id,
+        customerId: admin.id,
+        bookingNumber: `BILLING-AUTO-DONE-INVOICED-${randomUUID()}`,
+        bookingDate: new Date("2026-12-08T12:00:00.000Z"),
+        status: "DONE",
+        totalAmount: 100,
+        finalAmount: 100,
+        services: { create: { name: "Billing automatic invoiced service", price: 50, quantity: 2 } },
+      },
+      select: { id: true, bookingNumber: true },
+    });
+    automaticBookings.BILLED_DONE = billedFixture;
+    automaticBookingIds.push(billedFixture.id);
+    const automaticInvoice = await request("/api/v1/billing/invoices", "POST", {
+      source: "BOOKING",
+      bookingId: billedFixture.id,
+      additionalProducts: [],
+    });
+    assert.equal(automaticInvoice.status, 201, JSON.stringify(automaticInvoice.body));
+    automaticInvoiceId = automaticInvoice.body.data.id;
     const customDashboard = await request("/api/v1/billing/dashboard?period=custom&startDate=2026-01-01&endDate=2026-12-31", "GET");
     assert.equal(customDashboard.status, 200, JSON.stringify(customDashboard.body));
     const compatibleFilters = await request("/api/v1/billing/invoices?paymentStatus=PARTIAL&paymentMethod=ONLINE&startDate=2026-01-01&endDate=2026-12-31", "GET");
@@ -1156,6 +1364,67 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     const bookings = await request("/api/v1/billing/bookings?status=DONE&page=1&limit=1", "GET");
     assert.equal(bookings.status, 200, JSON.stringify(bookings.body));
     assert.ok(Array.isArray(bookings.body.data));
+    const defaultBookings = await request("/api/v1/billing/bookings?page=1&limit=100", "GET");
+    assert.equal(defaultBookings.status, 200, JSON.stringify(defaultBookings.body));
+    assert.ok(defaultBookings.body.data.some(({ bookingId }) => bookingId === automaticBookings.CONFIRMED.id));
+    assert.ok(defaultBookings.body.data.some(({ bookingId }) => bookingId === automaticBookings.DONE.id));
+    assert.ok(defaultBookings.body.data.some(({ bookingId }) => bookingId === automaticBookings.PENDING.id));
+    assert.ok(defaultBookings.body.data.some(({ bookingId }) => bookingId === automaticBookings.CHECKED_IN.id));
+    assert.ok(defaultBookings.body.data.some(({ bookingId }) => bookingId === automaticBookings.CANCELLED.id));
+    assert.ok(defaultBookings.body.data.some(({ bookingId }) => bookingId === automaticBookings.NO_SHOW.id));
+    assert.ok(defaultBookings.body.data.every(({ bookingStatus }) =>
+      ["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"].includes(bookingStatus)));
+    const autoBooking = defaultBookings.body.data.find(({ bookingId }) => bookingId === automaticBookings.CONFIRMED.id);
+    const billedResponse = await request(`/api/v1/billing/bookings?bookingNumber=${encodeURIComponent(automaticBookings.BILLED_DONE.bookingNumber)}&billingStatus=DRAFT`, "GET");
+    assert.equal(billedResponse.status, 200, JSON.stringify(billedResponse.body));
+    assert.equal(billedResponse.body.data.length, 1);
+    const billedBooking = billedResponse.body.data[0];
+    assert.equal(billedBooking.billingStatus, "DRAFT");
+    assert.equal(billedBooking.existingInvoiceId, automaticInvoiceId);
+    assert.equal(billedBooking.invoice.id, automaticInvoiceId);
+    const priorityBookings = await request("/api/v1/billing/bookings?bookingDate=2026-12-08&limit=100", "GET");
+    assert.equal(priorityBookings.status, 200, JSON.stringify(priorityBookings.body));
+    const priorityConfirmedIndex = priorityBookings.body.data.findIndex(({ bookingId }) => bookingId === automaticBookings.PRIORITY_CONFIRMED.id);
+    const priorityBilledIndex = priorityBookings.body.data.findIndex(({ bookingId }) => bookingId === automaticBookings.BILLED_DONE.id);
+    assert.ok(priorityConfirmedIndex >= 0);
+    assert.ok(priorityBilledIndex >= 0);
+    assert.ok(priorityBilledIndex < priorityConfirmedIndex);
+    assert.equal(autoBooking.billingStatus, "NOT_BILLED");
+    assert.equal(autoBooking.amountSummary.originalSubtotal, 100);
+    assert.equal(autoBooking.amountSummary.grandTotal, 100);
+    assert.equal(autoBooking.customer.id, admin.id);
+    assert.equal(autoBooking.products.length, 0);
+    assert.equal(autoBooking.services.length, 1);
+    assert.equal(autoBooking.services[0].originalUnitPrice, 50);
+    assert.equal(autoBooking.services[0].quantity, 2);
+    assert.equal(autoBooking.services[0].total, 100);
+    assert.equal(
+      Date.parse(autoBooking.endTime) - Date.parse(autoBooking.startTime),
+      autoBooking.durationMinutes * 60_000,
+    );
+    const completedAlias = await request(`/api/v1/billing/bookings?status=COMPLETED&bookingNumber=${encodeURIComponent(automaticBookings.DONE.bookingNumber)}`, "GET");
+    assert.equal(completedAlias.status, 200, JSON.stringify(completedAlias.body));
+    assert.equal(completedAlias.body.data.length, 1);
+    assert.equal(completedAlias.body.data[0].bookingStatus, "DONE");
+    const bookingNumberSearch = await request(`/api/v1/billing/search-customer?bookingNumber=${encodeURIComponent(automaticBookings.CONFIRMED.bookingNumber)}`, "GET");
+    assert.equal(bookingNumberSearch.status, 200, JSON.stringify(bookingNumberSearch.body));
+    assert.ok(bookingNumberSearch.body.data.bookings.some(({ bookingId }) => bookingId === automaticBookings.CONFIRMED.id));
+    const bookingCustomer = await prisma.user.findUnique({
+      where: { id: admin.id },
+      select: { phone: true, countryCode: true, firstName: true, lastName: true, email: true },
+    });
+    const searchByMobile = await request(`/api/v1/billing/search-customer?mobile=${encodeURIComponent(`${bookingCustomer.countryCode}${bookingCustomer.phone}`)}`, "GET");
+    assert.equal(searchByMobile.status, 200, JSON.stringify(searchByMobile.body));
+    assert.ok(searchByMobile.body.data.bookings.some(({ bookingId }) => bookingId === automaticBookings.CONFIRMED.id));
+    assert.ok(searchByMobile.body.data.bookings.some(({ bookingId }) => bookingId === automaticBookings.DONE.id));
+    const searchByName = await request(`/api/v1/billing/search-customer?name=${encodeURIComponent(`${bookingCustomer.firstName} ${bookingCustomer.lastName ?? ""}`.trim())}`, "GET");
+    assert.equal(searchByName.status, 200, JSON.stringify(searchByName.body));
+    assert.ok(searchByName.body.data.bookings.some(({ bookingId }) => bookingId === automaticBookings.CONFIRMED.id));
+    if (bookingCustomer.email) {
+      const searchByEmail = await request(`/api/v1/billing/search-customer?email=${encodeURIComponent(bookingCustomer.email)}`, "GET");
+      assert.equal(searchByEmail.status, 200, JSON.stringify(searchByEmail.body));
+      assert.ok(searchByEmail.body.data.bookings.some(({ bookingId }) => bookingId === automaticBookings.DONE.id));
+    }
     const recentBookings = await request("/api/v1/billing/recent-bookings?page=1&limit=1", "GET");
     assert.equal(recentBookings.status, 200, JSON.stringify(recentBookings.body));
     assert.ok(Array.isArray(recentBookings.body.data.bookings));
@@ -1169,6 +1438,19 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
       const bookingDetails = await request(`/api/v1/billing/bookings/${latestBooking.bookingId}`, "GET");
       assert.equal(bookingDetails.status, 200, JSON.stringify(bookingDetails.body));
       assert.ok(Object.hasOwn(bookingDetails.body.data, "canGenerateInvoice"));
+      assert.equal(
+        Date.parse(bookingDetails.body.data.appointmentDate),
+        Date.parse(bookingDetails.body.data.bookingDate),
+      );
+      assert.equal(
+        Date.parse(bookingDetails.body.data.startTime),
+        Date.parse(bookingDetails.body.data.bookingDate),
+      );
+      assert.equal(
+        Date.parse(bookingDetails.body.data.endTime) - Date.parse(bookingDetails.body.data.startTime),
+        bookingDetails.body.data.durationMinutes * 60_000,
+      );
+      assert.equal(typeof bookingDetails.body.data.appointmentLocalDate, "string");
       const filteredByPayment = await request(`/api/v1/billing/recent-bookings?bookingNumber=${encodeURIComponent(latestBooking.bookingNumber ?? latestBooking.bookingId)}&paymentStatus=${latestBooking.paymentStatus}`, "GET");
       assert.equal(filteredByPayment.status, 200, JSON.stringify(filteredByPayment.body));
       assert.ok(filteredByPayment.body.data.bookings.some(({ bookingId }) => bookingId === latestBooking.bookingId));
@@ -1196,6 +1478,7 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
         { name: "Walk-in service", category: "Testing", quantity: 1, unitPrice: 100 },
         { name: "Retail serum", category: "Hair Care", itemType: "PRODUCT", sku: "API-TEST-SERUM", quantity: 1, unitPrice: 25 },
       ],
+      applyGst: false,
       taxType: "CGST_SGST",
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -1203,6 +1486,9 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     assert.equal(created.body.data.bookingId, null);
     assert.equal(created.body.data.source, "INDEPENDENT");
     assert.equal(created.body.data.status, BillingInvoiceStatus.DRAFT);
+    assert.equal(created.body.data.gstEnabled, false);
+    assert.equal(Number(created.body.data.totalGst), 0);
+    assert.equal(Number(created.body.data.grandTotal), 125);
     assert.equal(created.body.data.gstEnabled, created.body.data.taxMode === "GST");
     assert.ok(created.body.data.taxCalculationSnapshot);
     assert.equal(created.body.data.taxCalculationSnapshot.items.length, 2);
@@ -1435,7 +1721,33 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
     });
     assert.equal(duplicateCreditNote.status, 201, JSON.stringify(duplicateCreditNote.body));
     assert.equal(duplicateCreditNote.body.data.id, creditNote.body.data.id);
+
+    const gstEnabledInvoice = await request("/api/v1/billing/invoices", "POST", {
+      source: "INDEPENDENT",
+      customer: { name: "Independent API Test", mobile: "9876500001" },
+      items: [{ name: "GST toggle service", quantity: 1, unitPrice: 100 }],
+      applyGst: true,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(gstEnabledInvoice.status, 201, JSON.stringify(gstEnabledInvoice.body));
+    gstInvoiceId = gstEnabledInvoice.body.data.id;
+    assert.equal(gstEnabledInvoice.body.data.gstEnabled, true);
+    assert.equal(gstEnabledInvoice.body.data.taxMode, "GST");
+    assert.equal(
+      Number(gstEnabledInvoice.body.data.grandTotal),
+      Number(gstEnabledInvoice.body.data.taxableAmount) + Number(gstEnabledInvoice.body.data.totalGst),
+    );
+    if (Number(gstEnabledInvoice.body.data.totalGst) > 0) {
+      assert.ok(Number(gstEnabledInvoice.body.data.grandTotal) > Number(gstEnabledInvoice.body.data.taxableAmount));
+    }
   } finally {
+    if (automaticInvoiceId) {
+      await prisma.payment.deleteMany({ where: { invoiceId: automaticInvoiceId } });
+      await prisma.billingInvoice.deleteMany({ where: { id: automaticInvoiceId } });
+    }
+    if (automaticBookingIds.length) {
+      await prisma.booking.deleteMany({ where: { id: { in: automaticBookingIds } } });
+    }
     if (addedInvoiceId) {
       await prisma.inventoryTransaction.deleteMany({ where: { invoiceId: addedInvoiceId } });
       await prisma.billingInvoice.deleteMany({ where: { id: addedInvoiceId } });
@@ -1450,6 +1762,7 @@ test("Billing API creates, pays, lists, and renders an independent invoice", asy
       await prisma.payment.deleteMany({ where: { invoiceId } });
       await prisma.billingInvoice.delete({ where: { id: invoiceId } });
     }
+    if (gstInvoiceId) await prisma.billingInvoice.delete({ where: { id: gstInvoiceId } });
     await new Promise((resolve) => server.close(resolve));
   }
 });

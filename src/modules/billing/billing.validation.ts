@@ -2,6 +2,8 @@ import { BillingInvoiceStatus, BillingPaymentStatus, BookingStatus, PaymentMetho
 import { z } from "zod";
 
 const dateValue = z.string().datetime({ offset: true });
+const billingBookingStatus = z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "COMPLETED", "CANCELLED", "NO_SHOW"])
+  .transform((status) => status === "COMPLETED" ? BookingStatus.DONE : status);
 const invoiceDateFilter = z.string().refine((value) => {
   const parsed = new Date(value);
   return !Number.isNaN(parsed.getTime())
@@ -69,25 +71,33 @@ export const billingBookingsQuerySchema = z.object({
     .optional(),
   name: z.string().trim().min(1).max(160).optional(),
   customerName: z.string().trim().min(1).max(160).optional(),
+  email: z.string().trim().email().max(254).optional(),
   bookingDate: invoiceDateFilter.optional(),
   startDate: invoiceDateFilter.optional(),
   endDate: invoiceDateFilter.optional(),
-  status: z.nativeEnum(BookingStatus).optional(),
-  bookingStatus: z.nativeEnum(BookingStatus).optional(),
+  staffId: z.string().uuid().optional(),
+  status: billingBookingStatus.optional(),
+  bookingStatus: billingBookingStatus.optional(),
+  billingStatus: z.enum(["NOT_BILLED", "DRAFT", "UNPAID", "PARTIALLY_PAID", "PAID", "CANCELLED"]).optional(),
   paymentStatus: z.enum(["UNPAID", "PARTIALLY_PAID", "PAID", "REFUNDED", "PARTIALLY_REFUNDED"]).optional(),
   invoiceStatus: z.nativeEnum(BillingInvoiceStatus).optional(),
   unbilledOnly: z.coerce.boolean().optional(),
+  period: z.enum(["TODAY", "YESTERDAY", "THIS_WEEK"]).optional(),
+  sortBy: z.enum(["appointmentDate", "createdAt"]).optional(),
+  sortOrder: z.enum(["asc", "desc"]).optional(),
   salonId: z.string().uuid().optional(),
   branchId: z.string().uuid().optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 }).refine((value) => !value.status || !value.bookingStatus || value.status === value.bookingStatus, {
   message: "status and bookingStatus must match when both are supplied.",
+}).refine((value) => !value.period || !(value.bookingDate || value.startDate || value.endDate), {
+  message: "period cannot be combined with bookingDate, startDate, or endDate.",
 }).refine((value) => !value.startDate || !value.endDate || new Date(value.startDate) <= new Date(value.endDate), {
   message: "startDate must not be after endDate.",
 });
 export const bookingBillingSearchQuerySchema = billingBookingsQuerySchema.refine((value) =>
-  Boolean(value.search || value.phone || value.mobile || value.name || value.customerName || value.bookingId || value.bookingNumber || value.customerId), {
+  Boolean(value.search || value.phone || value.mobile || value.name || value.customerName || value.email || value.bookingId || value.bookingNumber || value.customerId), {
   message: "Provide a customer name, mobile number, booking number, or customer ID to search.",
 });
 export const pendingBookingsQuerySchema = z.object({
@@ -113,6 +123,8 @@ export const customerSearchQuerySchema = z.preprocess((value) => {
   customerId: z.string().uuid().optional(),
   search: z.string().trim().min(1).max(160).optional(),
   name: z.string().trim().min(1).max(160).optional(),
+  email: z.string().trim().email().max(254).optional(),
+  bookingNumber: z.string().trim().min(1).max(100).optional(),
   mobile: z.string().trim().min(5).max(30)
     .refine((value) => value.replace(/\D/g, "").length >= 5, "Enter at least five digits for a mobile number.")
     .optional(),
@@ -120,8 +132,8 @@ export const customerSearchQuerySchema = z.preprocess((value) => {
   branchId: z.string().uuid().optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-}).refine((value) => Boolean(value.customerId || value.search || value.name || value.mobile), {
-  message: "customerId, search, name, or mobile is required",
+}).refine((value) => Boolean(value.customerId || value.search || value.name || value.email || value.bookingNumber || value.mobile), {
+  message: "customerId, search, name, email, bookingNumber, or mobile is required",
 }));
 export const couponValidationSchema = z.object({
   code: z.string().trim().min(1).max(100),

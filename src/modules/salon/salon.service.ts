@@ -48,6 +48,24 @@ export const createSalonWithVendorRole = async (
         },
     });
 
+    await tx.gSTConfiguration.create({
+        data: {
+            salonId: salon.id,
+            businessName: salon.name,
+            cgstRate: 9,
+            sgstRate: 9,
+            igstRate: 18,
+            isActive: true,
+            isEnabled: true,
+        },
+    });
+    await tx.salonGSTRate.createMany({
+        data: [
+            { salonId: salon.id, category: "SERVICE", gstRate: 5, isActive: true },
+            { salonId: salon.id, category: "PRODUCT", gstRate: 18, isActive: true },
+        ],
+    });
+
     const vendorRole = await tx.role.upsert({
         where: { name: "VENDOR" },
         update: {},

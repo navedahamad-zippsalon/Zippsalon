@@ -5,6 +5,7 @@ const http = require("node:http");
 const jwt = require("jsonwebtoken");
 const { PrismaClient } = require("@prisma/client");
 const { bookingService } = require("../dist/modules/booking/booking.service");
+const { searchBillingCustomers } = require("../dist/modules/billing/billing.service");
 const { localDateTimeToUtc, getLocalDateTimeParts } = require("../dist/modules/salon/branch-working-hours");
 const { customerDiscoveryConfig } = require("../dist/config/customer-discovery");
 const app = require("../dist/app").default;
@@ -71,11 +72,45 @@ test("booking list sorts by creation time before pagination by default", async (
       }),
     ));
     bookingIds.push(...createdBookings.map(({ id }) => id));
+    const billingBookingNumber = `BILLING-SEARCH-${suffix}`;
+    const billingBooking = await prisma.booking.create({
+      data: {
+        salonId,
+        customerId: admin.id,
+        bookingNumber: billingBookingNumber,
+        bookingDate: localDateTimeToUtc(shiftDate(today, 1), "14:30", timeZone),
+        status: "PENDING",
+        totalAmount: 100,
+        finalAmount: 100,
+        services: { create: { name: `Billing search ${suffix}`, price: 100 } },
+      },
+      select: { id: true },
+    });
+    bookingIds.push(billingBooking.id);
+    await prisma.salonCustomer.upsert({
+      where: { salonId_userId: { salonId, userId: admin.id } },
+      create: { salonId, userId: admin.id },
+      update: {},
+    });
+    const billingSearch = await searchBillingCustomers(
+      { search: billingBookingNumber, salonId, page: 1, limit: 10 },
+      { userId: admin.id, roles: ["ADMIN"] },
+    );
+    assert.equal(billingSearch.customers[0].id, admin.id);
+    assert.ok(billingSearch.bookingContext.upcomingBookings.some(
+      ({ bookingNumber }) => bookingNumber === billingBookingNumber,
+    ));
     const ids = createdBookings.map(({ id }) => id);
     const filters = { branchId, customerId: admin.id, search: searchTerm };
 
     const firstPage = await bookingService.getAllBookings(salonId, { ...filters, page: 1, limit: 2 });
     assert.deepEqual(firstPage.bookings.map(({ id }) => id), [ids[5], ids[3]]);
+    assert.equal(firstPage.bookings[0].startTime.getTime(), firstPage.bookings[0].bookingDate.getTime());
+    assert.equal(
+      firstPage.bookings[0].endTime.getTime() - firstPage.bookings[0].startTime.getTime(),
+      customerDiscoveryConfig.bookingSlotIntervalMinutes * 60_000,
+    );
+    assert.equal(firstPage.bookings[0].appointmentLocalDate, shiftDate(today, -1));
     const secondPage = await bookingService.getAllBookings(salonId, { ...filters, page: 2, limit: 2 });
     assert.deepEqual(secondPage.bookings.map(({ id }) => id), [ids[2], ids[4]]);
     const thirdPage = await bookingService.getAllBookings(salonId, { ...filters, page: 3, limit: 2 });
@@ -162,6 +197,12 @@ test("booking list sorts by creation time before pagination by default", async (
     assert.equal(response.status, 200);
     const responseData = (await response.json()).data;
     assert.deepEqual(responseData.bookings.map(({ id }) => id), [ids[5], ids[3]]);
+    assert.equal(responseData.bookings[0].startTime, responseData.bookings[0].bookingDate);
+    assert.equal(responseData.bookings[0].appointmentLocalDate, shiftDate(today, -1));
+    assert.equal(
+      Date.parse(responseData.bookings[0].endTime) - Date.parse(responseData.bookings[0].startTime),
+      customerDiscoveryConfig.bookingSlotIntervalMinutes * 60_000,
+    );
     assert.equal(responseData.meta.page, 1);
     assert.equal(responseData.meta.limit, 2);
   } finally {

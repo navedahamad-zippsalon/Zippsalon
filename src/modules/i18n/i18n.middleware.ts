@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import {
     createTranslator,
-    isSupportedLanguage,
+    normalizeSupportedLanguage,
     SupportedLanguage,
     TranslationVariables,
 } from "./i18n.translations";
@@ -47,9 +47,8 @@ const acceptedLanguage = (req: Request): SupportedLanguage | undefined => {
     }).sort((left, right) => right.quality - left.quality);
 
     for (const { tag } of preferences) {
-        if (isSupportedLanguage(tag)) return tag;
-        if (tag === "hi-in" || tag.startsWith("hi-")) return "hi";
-        if (tag === "en-in" || tag.startsWith("en-")) return "en";
+        const language = normalizeSupportedLanguage(tag);
+        if (language) return language;
     }
     return undefined;
 };
@@ -58,9 +57,7 @@ const explicitRequestLanguage = (req: Request): unknown =>
     req.headers["x-language"] ?? queryLanguage(req);
 
 const normalizeLanguage = (language: unknown): SupportedLanguage | undefined => {
-    if (typeof language !== "string") return undefined;
-    const normalized = language.trim().toLowerCase();
-    return isSupportedLanguage(normalized) ? normalized : undefined;
+    return normalizeSupportedLanguage(language);
 };
 
 export const applyRequestLanguage = (

@@ -7,6 +7,7 @@ type PublicBookingStaff = {
   availabilityStatus?: string;
   availabilityStatusBeforeBusy?: string | null;
   slotBlocks?: Array<{ startTime: string; endTime: string }>;
+  attendances?: Array<{ status: string; checkOutTime: Date | null }>;
   attendance?: Array<{ status: string; checkOutTime: Date | null }>;
   staffProfile?: {
     employmentStatus?: string;
@@ -80,7 +81,7 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
       || staff.availabilityStatus === "OFFLINE"
       || (staff.availabilityStatus === "BUSY"
         && ["INACTIVE", "OFFLINE"].includes(staff.availabilityStatusBeforeBusy ?? ""))) return false;
-    const attendance = staff.attendance?.[0];
+    const attendance = staff.attendances?.[0] ?? staff.attendance?.[0];
     if (attendance?.status === "ABSENT" || attendance?.checkOutTime) return false;
     if (staff.staffProfile && staff.staffProfile.employmentStatus !== undefined
       && staff.staffProfile.employmentStatus !== "ACTIVE") return false;

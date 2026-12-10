@@ -5,6 +5,7 @@ const http = require("node:http");
 const jwt = require("jsonwebtoken");
 const { PrismaClient } = require("@prisma/client");
 const { bookingService, assertBookingAccess } = require("../dist/modules/booking/booking.service");
+const { listBillingBookings, searchBillingCustomers } = require("../dist/modules/billing/billing.service");
 const { getStaffByIdService, updateStaffService } = require("../dist/modules/staff/staff.service");
 const { updateSalonService } = require("../dist/modules/admin/admin.service");
 const { gstService } = require("../dist/modules/gst/gst.service");
@@ -19,6 +20,15 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
   const bookingIds = [];
   const subscriptionIds = [];
   const createdServiceIds = [];
+  const testTimings = {
+    MONDAY: { isOpen: true, openTime: "09:00", closeTime: "20:00" },
+    TUESDAY: { isOpen: true, openTime: "09:00", closeTime: "20:00" },
+    WEDNESDAY: { isOpen: true, openTime: "09:00", closeTime: "20:00" },
+    THURSDAY: { isOpen: true, openTime: "09:00", closeTime: "20:00" },
+    FRIDAY: { isOpen: true, openTime: "09:00", closeTime: "20:00" },
+    SATURDAY: { isOpen: true, openTime: "09:00", closeTime: "20:00" },
+    SUNDAY: { isOpen: true, openTime: "09:00", closeTime: "20:00" },
+  };
   const vendorRole = await prisma.role.findUnique({ where: { name: "VENDOR" } });
   const staffRole = await prisma.role.findUnique({ where: { name: "STAFF" } });
   const category = await prisma.serviceCategory.findFirst({ where: { isActive: true } });
@@ -53,11 +63,11 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     const customer = await makeUser("Customer", staffRole.id);
     const staffUser = await makeUser("Staff", staffRole.id);
     const salonA = await prisma.salon.create({
-      data: { name: `Booking Scope A ${suffix}`, ownerId: vendorA.id, timings: {} },
+      data: { name: `Booking Scope A ${suffix}`, ownerId: vendorA.id, timings: testTimings },
       select: { id: true },
     });
     const salonB = await prisma.salon.create({
-      data: { name: `Booking Scope B ${suffix}`, ownerId: vendorB.id, timings: {} },
+      data: { name: `Booking Scope B ${suffix}`, ownerId: vendorB.id, timings: testTimings },
       select: { id: true },
     });
     salonIds.push(salonA.id, salonB.id);
@@ -80,15 +90,15 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     });
     subscriptionIds.push(subscription.id);
     const branchA = await prisma.salon.create({
-      data: { name: `Booking Branch A ${suffix}`, ownerId: vendorA.id, parentId: salonA.id, timings: {} },
+      data: { name: `Booking Branch A ${suffix}`, ownerId: vendorA.id, parentId: salonA.id, timings: testTimings },
       select: { id: true },
     });
     const branchB = await prisma.salon.create({
-      data: { name: `Booking Branch B ${suffix}`, ownerId: vendorB.id, parentId: salonB.id, timings: {} },
+      data: { name: `Booking Branch B ${suffix}`, ownerId: vendorB.id, parentId: salonB.id, timings: testTimings },
       select: { id: true },
     });
     const branchWithSeparateOwner = await prisma.salon.create({
-      data: { name: `Booking Branch Managed by B ${suffix}`, ownerId: vendorB.id, parentId: salonA.id, timings: {} },
+      data: { name: `Booking Branch Managed by B ${suffix}`, ownerId: vendorB.id, parentId: salonA.id, timings: testTimings },
       select: { id: true },
     });
     salonIds.push(branchA.id, branchB.id, branchWithSeparateOwner.id);
@@ -170,6 +180,84 @@ test("booking create and update enforce Vendor, Salon, and Branch ownership", as
     assert.equal(vendorBooking.branchId, branchA.id);
     assert.equal(vendorBooking.paymentStatus, "PENDING");
     assert.equal(vendorBooking.services[0].price, 100);
+    const newCustomerPhone = `9${crypto.randomInt(100000000, 999999999)}`;
+    const newCustomerEmail = `billing-${suffix}@example.test`;
+    const newCustomerBooking = await bookingService.createBooking(
+      salonA.id,
+      payload({
+        customerId: undefined,
+        customerData: {
+          firstName: "Billing",
+          lastName: "Visibility",
+          mobile: newCustomerPhone,
+          countryCode: "+91",
+          email: newCustomerEmail,
+        },
+        branchId: branchA.id,
+        bookingDate: futureDate(8),
+      }),
+      vendorActor,
+    );
+    bookingIds.push(newCustomerBooking.id);
+    createdUserIds.push(newCustomerBooking.customerId);
+    const customerSalonLink = await prisma.salonCustomer.findFirst({
+      where: { salonId: salonA.id, userId: newCustomerBooking.customerId },
+      select: { id: true },
+    });
+    assert.ok(customerSalonLink, "Booking creation should link a new customer to the salon");
+    const billingBookings = await listBillingBookings(
+      { page: 1, limit: 100, salonId: salonA.id },
+      vendorActor,
+    );
+    const billingBooking = billingBookings.items.find(({ bookingId }) => bookingId === newCustomerBooking.id);
+    assert.ok(billingBooking, "A newly created confirmed booking should appear without a search term");
+    assert.equal(billingBooking.bookingStatus, "CONFIRMED");
+    assert.equal(billingBooking.billingStatus, "NOT_BILLED");
+    assert.equal(billingBooking.customer.email, newCustomerEmail);
+    assert.equal(billingBooking.customer.mobile, `+91${newCustomerPhone}`);
+    assert.equal(billingBooking.services[0].originalUnitPrice, 100);
+    assert.equal(billingBooking.salonId, salonA.id);
+    assert.equal(billingBooking.bookingSource, "WEB");
+    const repeatCustomerBooking = await bookingService.createBooking(
+      salonA.id,
+      payload({
+        customerId: undefined,
+        customerData: {
+          firstName: "Billing",
+          lastName: "Visibility",
+          mobile: newCustomerPhone,
+          countryCode: "+91",
+          email: newCustomerEmail,
+        },
+        branchId: branchA.id,
+        bookingDate: futureDate(9),
+      }),
+      vendorActor,
+    );
+    bookingIds.push(repeatCustomerBooking.id);
+    assert.equal(repeatCustomerBooking.customerId, newCustomerBooking.customerId);
+    assert.equal(await prisma.user.count({
+      where: { phone: newCustomerPhone, countryCode: "+91" },
+    }), 1);
+    const allCustomerBookings = await listBillingBookings(
+      { page: 1, limit: 20, salonId: salonA.id, customerId: newCustomerBooking.customerId },
+      vendorActor,
+    );
+    assert.deepEqual(
+      allCustomerBookings.items.map(({ bookingId }) => bookingId).sort(),
+      [newCustomerBooking.id, repeatCustomerBooking.id].sort(),
+    );
+    const searchedCustomerBookings = await searchBillingCustomers(
+      { search: newCustomerPhone, salonId: salonA.id, page: 1, limit: 20 },
+      vendorActor,
+    );
+    assert.equal(searchedCustomerBookings.bookings.length, 2);
+    assert.ok(searchedCustomerBookings.bookings.every(({ customer }) => customer.id === newCustomerBooking.customerId));
+    const billingMobileSearch = await listBillingBookings(
+      { page: 1, limit: 10, salonId: salonA.id, mobile: newCustomerPhone },
+      vendorActor,
+    );
+    assert.ok(billingMobileSearch.items.some(({ bookingId }) => bookingId === newCustomerBooking.id));
     const sameSlotBookings = await prisma.booking.count({
       where: { salonId: salonA.id, branchId: branchA.id, customerId: customer.id, bookingDate: new Date(vendorBookingDate) },
     });

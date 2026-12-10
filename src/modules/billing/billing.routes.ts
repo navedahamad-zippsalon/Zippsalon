@@ -72,7 +72,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *             couponCode: { type: string, description: Must match a coupon already applied to the completed booking }
  *             taxType: { type: string, enum: [CGST_SGST, IGST], description: Optional override is checked against configured registration and place-of-supply state codes }
  *             gstEnabled: { type: boolean, description: Backward-compatible GST checkbox field; normalized to applyGst }
- *             applyGst: { type: boolean, description: Uses configured rates and registration; toggle requires invoice creation permission and legal eligibility }
+ *             applyGst: { type: boolean, description: Applies configured salon rates, or default rates of 9% CGST + 9% SGST (18%) if unavailable; requires invoice creation permission to override the default }
  *             finalize: { type: boolean, description: Issue the invoice immediately, including when no payment is collected }
  *             payment: { $ref: '#/components/schemas/BillingInvoicePayment' }
  *             additionalServices:
@@ -133,7 +133,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *             notes: { type: string, maxLength: 1000 }
  *             taxType: { type: string, enum: [CGST_SGST, IGST], description: Optional override is checked against configured registration and place-of-supply state codes }
  *             gstEnabled: { type: boolean, description: Backward-compatible GST checkbox field; normalized to applyGst }
- *             applyGst: { type: boolean, description: Uses configured rates and registration; toggle requires invoice creation permission and legal eligibility }
+ *             applyGst: { type: boolean, description: Applies configured salon rates, or default rates of 9% CGST + 9% SGST (18%) if unavailable; requires invoice creation permission to override the default }
  *             finalize: { type: boolean, description: Issue the invoice immediately, including when no payment is collected }
  *             payment: { $ref: '#/components/schemas/BillingInvoicePayment' }
  *     BillingInvoicePayment:
@@ -173,7 +173,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: bookingId, required: true, schema: { type: string, format: uuid } }]
  *     responses:
- *       200: { description: Booking details, services, customer billing statistics, booking payments, eligibility, and full existing invoice details }
+ *       200: { description: Booking details including appointment date, start/end times and duration, service snapshots and amounts, customer billing statistics, booking payments, eligibility, and full existing invoice details }
  *       404: { description: Booking is outside the authorized salon or branch scope }
  * /api/v1/billing/services:
  *   get:
@@ -261,7 +261,8 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  * /api/v1/billing/bookings:
  *   get:
  *     tags: [Billing]
- *     summary: List salon-scoped bookings and their existing invoices
+ *     summary: List salon bookings and billing details
+ *     description: Returns all booking statuses, including CANCELLED and NO_SHOW history, newest first. Cancelled and no-show bookings are visible but are not eligible for invoice generation.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
@@ -271,21 +272,116 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: mobile, schema: { type: string } }
  *       - { in: query, name: name, schema: { type: string } }
  *       - { in: query, name: customerName, schema: { type: string } }
+ *       - { in: query, name: email, schema: { type: string, format: email } }
  *       - { in: query, name: search, schema: { type: string } }
  *       - { in: query, name: bookingDate, schema: { type: string, format: date } }
- *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: startDate, schema: { type: string, format: date } }
+ *       - { in: query, name: endDate, schema: { type: string, format: date } }
+ *       - { in: query, name: staffId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW], description: COMPLETED is an alias for the stored DONE status } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW], description: COMPLETED is an alias for the stored DONE status } }
+ *       - { in: query, name: billingStatus, schema: { type: string, enum: [NOT_BILLED, DRAFT, UNPAID, PARTIALLY_PAID, PAID, CANCELLED] } }
+ *       - { in: query, name: period, schema: { type: string, enum: [TODAY, YESTERDAY, THIS_WEEK] }, description: Uses the configured timezone }
  *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED] }, description: Booking-payment status; independent of invoice payment status }
  *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
- *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
- *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: sortBy, schema: { type: string, enum: [appointmentDate, createdAt], default: appointmentDate } }
+ *       - { in: query, name: sortOrder, schema: { type: string, enum: [asc, desc], default: desc } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
- *     responses: { 200: { description: Salon-scoped bookings with services, payments, and existing invoice information } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200:
+ *         description: Paginated salon-scoped bookings with existing invoice details. Amounts come from Booking or BillingInvoice snapshots.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     properties:
+ *                       bookingId: { type: string, format: uuid }
+ *                       salonId: { type: string, format: uuid }
+ *                       bookingNumber: { type: string, nullable: true }
+ *                       bookingStatus: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] }
+ *                       bookingSource: { type: string, nullable: true }
+ *                       appointmentDate: { type: string, format: date-time }
+ *                       appointmentLocalDate: { type: string, format: date }
+ *                       startTime: { type: string, format: date-time }
+ *                       endTime: { type: string, format: date-time }
+ *                       createdAt: { type: string, format: date-time }
+ *                       customer:
+ *                         type: object
+ *                         properties:
+ *                           id: { type: string, format: uuid }
+ *                           name: { type: string }
+ *                           mobile: { type: string }
+ *                           email: { type: string, nullable: true }
+ *                       staff: { type: object, nullable: true, additionalProperties: true }
+ *                       services:
+ *                         type: array
+ *                         items:
+ *                           type: object
+ *                           properties:
+ *                             serviceId: { type: string, format: uuid, nullable: true }
+ *                             serviceName: { type: string }
+ *                             imageUrl: { type: string, nullable: true }
+ *                             quantity: { type: integer }
+ *                             originalUnitPrice: { oneOf: [{ type: number }, { type: string }] }
+ *                             discountAmount: { oneOf: [{ type: number }, { type: string }], nullable: true }
+ *                             total: { type: number }
+ *                             totalAmount: { oneOf: [{ type: number }, { type: string }] }
+ *                             staffId: { type: string, format: uuid, nullable: true }
+ *                             staffName: { type: string, nullable: true }
+ *                       products:
+ *                         type: array
+ *                         items:
+ *                           type: object
+ *                           properties:
+ *                             productId: { type: string, format: uuid, nullable: true }
+ *                             name: { type: string }
+ *                             imageUrl: { type: string, nullable: true }
+ *                             quantity: { type: integer }
+ *                             unitPrice: { oneOf: [{ type: number }, { type: string }] }
+ *                             total: { oneOf: [{ type: number }, { type: string }] }
+ *                       inventoryUsage:
+ *                         type: object
+ *                         description: Inventory consumed or added for services in this booking; distinct from invoice product line items.
+ *                         additionalProperties: true
+ *                       amountSummary:
+ *                         type: object
+ *                         properties:
+ *                           originalSubtotal: { type: number }
+ *                           subtotal: { oneOf: [{ type: number }, { type: string }] }
+ *                           discount: { type: number }
+ *                           taxableAmount: { oneOf: [{ type: number }, { type: string }] }
+ *                           tax: { oneOf: [{ type: number }, { type: string }] }
+ *                           grandTotal: { oneOf: [{ type: number }, { type: string }] }
+ *                           amountPaid: { oneOf: [{ type: number }, { type: string }] }
+ *                           amountDue: { oneOf: [{ type: number }, { type: string }] }
+ *                       billingStatus: { type: string, enum: [NOT_BILLED, DRAFT, UNPAID, PARTIALLY_PAID, PAID, CANCELLED] }
+ *                       existingInvoiceId: { type: string, format: uuid, nullable: true }
+ *                       invoice: { type: object, nullable: true, additionalProperties: true }
+ *                 pagination:
+ *                   type: object
+ *                   properties:
+ *                     page: { type: integer }
+ *                     limit: { type: integer }
+ *                     total: { type: integer }
+ *                     totalPages: { type: integer }
+ *                     hasNextPage: { type: boolean }
+ *                     hasPreviousPage: { type: boolean }
+ *       400: { description: Invalid date range, status, sorting, or filter combination }
+ *       403: { description: Missing Billing or Booking access or requested salon/branch is unauthorized }
  * /api/v1/billing/recent-bookings:
  *   get:
  *     tags: [Billing]
  *     summary: List recent bookings for quick billing selection
- *     description: Results are ordered by booking date and creation time, and include customer, services, staff, booking payment status, and existing invoice status.
+ *     description: Returns bookings in every status, including CANCELLED and NO_SHOW history. Cancelled and no-show bookings cannot be invoiced.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: search, schema: { type: string } }
@@ -293,14 +389,15 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: customerName, schema: { type: string } }
  *       - { in: query, name: bookingDate, schema: { type: string, format: date } }
  *       - { in: query, name: mobile, schema: { type: string } }
- *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: billingStatus, schema: { type: string, enum: [NOT_BILLED, DRAFT, UNPAID, PARTIALLY_PAID, PAID, CANCELLED] } }
  *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED] } }
  *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
  *     responses:
- *       200: { description: Paginated recent bookings with customer, service, staff, payment, and invoice details }
+ *       200: { description: Paginated recent bookings with customer, service, staff, payment, invoice, appointmentLocalDate, startTime, durationMinutes, and duration-derived endTime details }
  *       403: { description: Missing Billing or Booking access or requested branch is unauthorized }
  * /api/v1/billing/coupons/validate:
  *   post:
@@ -322,7 +419,8 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: bookingId, schema: { type: string } }
  *       - { in: query, name: bookingNumber, schema: { type: string } }
  *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
- *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: billingStatus, schema: { type: string, enum: [NOT_BILLED, DRAFT, UNPAID, PARTIALLY_PAID, PAID, CANCELLED] } }
  *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
@@ -330,19 +428,21 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  * /api/v1/billing/search-customer:
  *   get:
  *     tags: [Billing]
- *     summary: Search customers by name, mobile, email, or customer ID
- *     description: Search in salon-scoped customer records using search, name, mobile, or customerId. The search term matches names, email, customer ID, or mobile.
+ *     summary: Search customers by name, mobile, email, booking number, or customer ID
+ *     description: Search in salon-scoped customer records using search, name, mobile, or customerId. The search term matches names, email, customer ID, mobile, or any accessible booking number, regardless of booking status.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
- *       - { in: query, name: search, schema: { type: string, minLength: 1 }, description: Searches customer name, email, ID, and mobile }
+ *       - { in: query, name: search, schema: { type: string, minLength: 1 }, description: Searches customer name, email, ID, mobile, and booking number }
  *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
  *       - { in: query, name: name, schema: { type: string, minLength: 1 } }
+ *       - { in: query, name: email, schema: { type: string, format: email } }
+ *       - { in: query, name: bookingNumber, schema: { type: string } }
  *       - { in: query, name: mobile, schema: { type: string, minLength: 5 } }
  *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
- *     responses: { 200: { description: Paginated customer search results } }
+ *     responses: { 200: { description: Paginated customers with matching booking history across all booking statuses } }
  * /api/v1/billing/customers/{customerId}/history:
  *   get:
  *     tags: [Billing]
@@ -404,8 +504,8 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  * /api/v1/billing/customers/{customerId}/bookings:
  *   get:
  *     tags: [Billing]
- *     summary: Get eligible unbilled completed bookings for a customer
- *     description: Returns completed, non-future bookings that have not already been invoiced, within the authorized salon and branch.
+ *     summary: Get a customer's salon-scoped booking history
+ *     description: Returns all booking statuses with service, staff, inventory usage, invoice, and payment details. Invoice eligibility is identified separately; cancelled and no-show bookings remain visible as history.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: customerId, required: true, schema: { type: string, format: uuid } }
@@ -416,7 +516,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
- *     responses: { 200: { description: Paginated eligible bookings, with booking-time services, assigned staff, discounts, advance payments, and payment status } }
+ *     responses: { 200: { description: Paginated customer bookings with booking-time services, assigned staff, inventory usage, invoice state, and payment status } }
  * /api/v1/billing/customers/{customerId}/visits:
  *   get:
  *     tags: [Billing]

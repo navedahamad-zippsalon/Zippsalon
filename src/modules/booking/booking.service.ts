@@ -1,7 +1,6 @@
 import { BillingPaymentMode, BookingStatus, BookingMedium, BookingSource, PaymentMethod, PaymentStatus, Prisma, StaffAvailabilityStatus } from '@prisma/client';
 import { prisma } from '../../infrastructure/database/prisma';
 import { acquireLock, releaseLock } from '../../infrastructure/redis/cache';
-import { gstService } from '../gst/gst.service';
 import { createClient as createRazorpayClient } from '../payment-gateway/razorpay.service';
 import crypto from 'crypto';
 import { normalizeEnumToken, normalizeFilterValue, normalizePagination } from '../../common/utils/filter-utils';
@@ -14,6 +13,7 @@ import { syncBookingInventoryConsumption } from '../inventory/service-consumptio
 import { customerDiscoveryConfig } from '../../config/customer-discovery';
 import { findAvailablePublicStaff } from '../direct-booking/public-booking-scheduling';
 import { createRazorpayRefund } from './payment-refund.service';
+import { getBookingAppointmentTimeFields } from './booking-time';
 import {
   getApplicableWorkingHoursForDay,
   getLocalDateBounds,
@@ -466,7 +466,7 @@ type StaffBookingCandidate = {
   availabilityStatus?: string;
   availabilityStatusBeforeBusy?: string | null;
   slotBlocks?: Array<{ startTime: string; endTime: string }>;
-  attendance?: Array<{ status: string; checkOutTime: Date | null }>;
+  attendances?: Array<{ status: string; checkOutTime: Date | null }>;
   staffProfile: {
     employmentStatus: string;
     serviceAssignments: Array<{ serviceId: string }>;
@@ -985,7 +985,18 @@ export const bookingService = {
     const [bookings, total, todayBookings, pendingCount, completedCount, unpaidAmounts] = await Promise.all([
       prisma.booking.findMany({
         where,
-        include: { salon: { select: { id: true, name: true, parentId: true, owner: { select: { id: true, firstName: true, lastName: true } }, parent: { select: { id: true, name: true, owner: { select: { id: true, firstName: true, lastName: true } } } } } }, branch: { select: { id: true, name: true, parentId: true } }, customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } }, staff: { select: { id: true, user: { select: { firstName: true, lastName: true } } } }, services: true },
+        include: {
+          salon: { select: { id: true, name: true, parentId: true, owner: { select: { id: true, firstName: true, lastName: true } }, parent: { select: { id: true, name: true, owner: { select: { id: true, firstName: true, lastName: true } } } } } },
+          branch: { select: { id: true, name: true, parentId: true } },
+          customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+          staff: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
+          services: {
+            include: {
+              service: { select: { baseDuration: true } },
+              combo: { select: { duration: true } },
+            },
+          },
+        },
         ...(exportAll ? {} : { skip, take: limit }),
         orderBy,
       }),
@@ -1014,7 +1025,10 @@ export const bookingService = {
     );
 
     return {
-      bookings,
+      bookings: bookings.map((booking) => ({
+        ...booking,
+        ...getBookingAppointmentTimeFields(booking),
+      })),
       meta: {
         total,
         page,
@@ -1288,7 +1302,7 @@ export const bookingService = {
     if (booking && actor && !isBookingAdmin(actor.roles)) {
       await assertBookingAccess(id, actor, 'view');
     }
-    return booking;
+    return booking ? { ...booking, ...getBookingAppointmentTimeFields(booking) } : null;
   },
 
   async getBookingDetailById(id: string, actor: BookingActor, customerId?: string) {
@@ -1383,7 +1397,7 @@ export const bookingService = {
         throw error;
       }
     }
-    return booking;
+    return booking ? { ...booking, ...getBookingAppointmentTimeFields(booking) } : null;
   },
 
   async createBooking(
@@ -1405,8 +1419,6 @@ export const bookingService = {
       coupon,
       payment 
     } = payload;
-    const taxType = payload.taxType === 'IGST' ? 'IGST' : 'CGST_SGST';
-
     if (!salonId) throw { status: 400, message: "Salon is required" };
     if (actor && payload.salonId && payload.salonId !== salonId) {
       const vendorUser = !isBookingAdmin(actor.roles) && isVendorUser(actor.roles);
@@ -1514,7 +1526,7 @@ export const bookingService = {
             where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
             select: { startTime: true, endTime: true },
           },
-          attendance: {
+          attendances: {
             where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
             select: { status: true, checkOutTime: true },
           },
@@ -1626,23 +1638,9 @@ export const bookingService = {
     const discountPercent = coupon ? (totalAmount > 0 ? couponDiscount / totalAmount * 100 : 0) : Number(discount);
     const amountPaid = (payment && payment.amount > 0) ? Number(payment.amount) : 0;
 
-    // Get GST configuration for the salon
-    const gstConfig = await gstService.getOrCreateGSTConfig(effectiveSalonId);
-
-    // Calculate GST
-    const gstCalculation = gstService.applyGSTToBooking(
-      totalAmount,
-      discountPercent,
-      gstConfig.cgstRate,
-      gstConfig.sgstRate,
-      gstConfig.igstRate,
-      taxType,
-      gstConfig.isActive && Boolean(gstConfig.gstin),
-      gstConfig.pricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE",
-      gstConfig.gstin,
-      gstConfig.placeOfSupplyStateCode,
-    );
-    if (amountPaid > gstCalculation.finalAmount) throw { status: 400, message: "Payment amount cannot exceed the final booking amount" };
+    const discountAmount = roundCurrency(totalAmount * discountPercent / 100);
+    const finalAmount = roundCurrency(totalAmount - discountAmount);
+    if (amountPaid > finalAmount) throw { status: 400, message: "Payment amount cannot exceed the final booking amount" };
 
     let staff: StaffBookingCandidate | undefined;
     let lockKey = "";
@@ -1688,7 +1686,7 @@ export const bookingService = {
                 where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
                 select: { startTime: true, endTime: true },
               },
-              attendance: {
+              attendances: {
                 where: { date: new Date(`${bookingDay}T00:00:00.000Z`) },
                 select: { status: true, checkOutTime: true },
               },
@@ -1791,17 +1789,16 @@ export const bookingService = {
             branchId: effectiveBranchId,
             customerId: finalCustomerId,
             staffId: staff?.id ?? null,
-            gstConfigurationId: gstConfig.id,
             bookingDate: new Date(bookingDate),
             totalAmount,
             discount: discountPercent,
-            discountAmount: gstCalculation.discountAmount,
-            taxableAmount: gstCalculation.taxableAmount,
-            cgstAmount: gstCalculation.cgstAmount,
-            sgstAmount: gstCalculation.sgstAmount,
-            igstAmount: gstCalculation.igstAmount,
-            totalTaxAmount: gstCalculation.totalTaxAmount,
-            finalAmount: gstCalculation.finalAmount,
+            discountAmount,
+            taxableAmount: finalAmount,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            totalTaxAmount: 0,
+            finalAmount,
             totalPaid: amountPaid,
             notes,
             couponId: coupon?.coupon?.id ?? null,
@@ -1841,7 +1838,12 @@ export const bookingService = {
         const createdBooking = await tx.booking.findUnique({
           where: { id: booking.id },
           include: {
-            services: true,
+            services: {
+              include: {
+                service: { select: { baseDuration: true } },
+                combo: { select: { duration: true } },
+              },
+            },
             payments: true,
             staff: {
               select: {
@@ -1880,6 +1882,7 @@ export const bookingService = {
           .reduce((sum, record) => sum + Number(record.amount), 0));
         return {
           ...createdBooking,
+          ...getBookingAppointmentTimeFields(createdBooking),
           bookingId: createdBooking.id,
           subtotal: createdBooking.totalAmount,
           discount: createdBooking.discountAmount,
@@ -2009,61 +2012,25 @@ export const bookingService = {
           throw { status: 409, code: 'BOOKING_UPDATE_NOT_ALLOWED', message: 'A booking with payment or financial records cannot be moved to another location.' };
         }
       }
-      let gstConfig = booking.gstConfig;
-      if (location && location.salonId !== booking.salonId) {
-        gstConfig = await tx.gSTConfiguration.upsert({
-          where: { salonId: location.salonId },
-          create: {
-            salonId: location.salonId,
-            cgstRate: 9,
-            sgstRate: 9,
-            igstRate: 18,
-            isActive: true,
-          },
-          update: {},
-        });
-        updateData.gstConfigurationId = gstConfig.id;
-      } else if (!gstConfig && (totalAmount !== undefined || discount !== undefined)) {
-        gstConfig = await tx.gSTConfiguration.upsert({
-          where: { salonId: location?.salonId ?? booking.salonId },
-          create: {
-            salonId: location?.salonId ?? booking.salonId,
-            cgstRate: 9,
-            sgstRate: 9,
-            igstRate: 18,
-            isActive: true,
-          },
-          update: {},
-        });
-      }
       if (totalAmount !== undefined || discount !== undefined || locationChanged && location?.salonId !== booking.salonId) {
         const calculatedAmount = totalAmount ?? booking.totalAmount;
         const discountPercent = discount ?? booking.discount;
-        const gstCalculation = gstService.applyGSTToBooking(
-          calculatedAmount,
-          discountPercent,
-          gstConfig?.cgstRate ?? 9,
-          gstConfig?.sgstRate ?? 9,
-          gstConfig?.igstRate ?? 18,
-          payload.taxType === 'IGST' || (payload.taxType === undefined && booking.igstAmount > 0) ? 'IGST' : 'CGST_SGST',
-          Boolean(gstConfig?.isActive && gstConfig.gstin),
-          gstConfig?.pricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE",
-          gstConfig?.gstin,
-          gstConfig?.placeOfSupplyStateCode,
-        );
+        const discountAmount = roundCurrency(calculatedAmount * discountPercent / 100);
+        const finalAmount = roundCurrency(calculatedAmount - discountAmount);
         updateData = {
           ...updateData,
           totalAmount: calculatedAmount,
           discount: discountPercent,
-          discountAmount: gstCalculation.discountAmount,
-          taxableAmount: gstCalculation.taxableAmount,
-          cgstAmount: gstCalculation.cgstAmount,
-          sgstAmount: gstCalculation.sgstAmount,
-          igstAmount: gstCalculation.igstAmount,
-          totalTaxAmount: gstCalculation.totalTaxAmount,
-          finalAmount: gstCalculation.finalAmount,
+          discountAmount,
+          taxableAmount: finalAmount,
+          cgstAmount: 0,
+          sgstAmount: 0,
+          igstAmount: 0,
+          totalTaxAmount: 0,
+          finalAmount,
+          gstConfigurationId: null,
         };
-        if (gstCalculation.finalAmount < Number(booking.totalPaid)) {
+        if (finalAmount < Number(booking.totalPaid)) {
           throw { status: 409, code: 'BOOKING_AMOUNT_BELOW_PAID', message: 'The updated booking total cannot be less than the amount already paid.' };
         }
       }
@@ -2101,7 +2068,12 @@ export const bookingService = {
         where: { id },
         data: updateData,
         include: {
-          services: true,
+          services: {
+            include: {
+              service: { select: { baseDuration: true } },
+              combo: { select: { duration: true } },
+            },
+          },
           payments: true,
           gstConfig: true,
           salon: { select: { id: true, name: true, owner: { select: { id: true, firstName: true, lastName: true } } } },
@@ -2119,7 +2091,7 @@ export const bookingService = {
           { discardDraft: updated.status === BookingStatus.CANCELLED || updated.status === BookingStatus.NO_SHOW },
         );
       }
-      return updated;
+      return { ...updated, ...getBookingAppointmentTimeFields(updated) };
     });
   },
 

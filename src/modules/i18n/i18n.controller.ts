@@ -19,6 +19,37 @@ export const listLanguages = (_req: Request, res: Response): void => {
     res.status(200).json({ success: true, data: supportedLanguages });
 };
 
+export const getLanguageConfiguration = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+): Promise<void> => {
+    try {
+        const user = await prisma.user.findUnique({
+            where: { id: currentUserId(req) },
+            select: { preferredLanguage: true },
+        });
+        if (!user) {
+            res.status(404).json({
+                success: false,
+                message: req.t?.("errors.user_not_found") ?? "User not found.",
+                messageKey: "errors.user_not_found",
+            });
+            return;
+        }
+        res.status(200).json({
+            success: true,
+            data: {
+                availableLanguages: supportedLanguages.map(({ code, name, nativeName }) => ({ code, name, nativeName })),
+                defaultLanguage: "en",
+                selectedLanguage: languageFromDatabase(user.preferredLanguage),
+            },
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export const getLanguageCoverage = (_req: Request, res: Response): void => {
     res.status(200).json({ success: true, data: getTranslationReport() });
 };

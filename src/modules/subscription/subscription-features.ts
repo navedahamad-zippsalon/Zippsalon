@@ -6,6 +6,7 @@ export const SUBSCRIPTION_FEATURE_DEFINITIONS = [
   { key: "inventory_management", displayName: "Inventory Management", permissions: ["inventory.view", "inventory.create", "inventory.edit", "inventory.delete", "inventory.navbar"] },
   { key: "storage", displayName: "Storage", permissions: [] },
   { key: "billing", displayName: "Billing", permissions: ["billing.view", "billing.invoice.create", "billing.invoice.edit", "billing.add_services", "billing.add_products", "billing.invoice.delete", "billing.invoice.download", "billing.invoice.print", "billing.invoice.share", "billing.payment.collect", "billing.payment.refund", "billing.reports.view", "billing.discount.apply"] },
+  { key: "gst_configuration", displayName: "GST Configuration", permissions: ["gst.view", "gst.create", "gst.edit", "gst.delete", "gst.settings.manage"] },
   {
     key: "reports",
     displayName: "Reports",
@@ -93,6 +94,7 @@ export const DEFAULT_PLAN_ENABLED_FEATURE_KEYS = {
     "staff_management",
     "posts",
     "billing",
+    "gst_configuration",
     "payment_wallet",
   ],
   BASIC: SUBSCRIPTION_FEATURE_DEFINITIONS
@@ -119,6 +121,7 @@ const moduleMenuPaths: Record<string, string> = {
   customer_management: "/customers",
   booking_management: "/bookings",
   billing: "/billing",
+  gst_configuration: "/gst/configuration",
   expenses_management: "/expenses",
   reports: "/reports-analytics",
   payment_wallet: "/booking-finance",

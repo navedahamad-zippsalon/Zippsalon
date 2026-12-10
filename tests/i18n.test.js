@@ -5,6 +5,7 @@ const {
   addMenuTranslations,
   languageFromDatabase,
   languageToDatabase,
+  normalizeSupportedLanguage,
   getMissingTranslations,
   getTranslationReport,
   getTranslationCoverage,
@@ -18,18 +19,23 @@ const {
   applyRequestLanguage,
   languageMiddleware,
 } = require("../dist/modules/i18n/i18n.middleware");
+const { languagePreferenceSchema } = require("../dist/modules/i18n/i18n.validation");
 
 test("supported language values round-trip through the database enum", () => {
-  assert.equal(languageToDatabase("hi-en"), "hi_en");
-  assert.equal(languageFromDatabase("hi_en"), "hi-en");
+  assert.equal(languageToDatabase("hi-Latn"), "hi_en");
+  assert.equal(languageFromDatabase("hi_en"), "hi-Latn");
+  assert.equal(normalizeSupportedLanguage("HI-Latn-IN"), "hi-Latn");
+  assert.equal(normalizeSupportedLanguage("hi-en"), "hi-Latn");
+  assert.equal(languagePreferenceSchema.parse({ language: "hi-Latn" }).language, "hi-Latn");
+  assert.equal(languagePreferenceSchema.parse({ language: "hi-en" }).language, "hi-Latn");
   assert.equal(languageFromDatabase("unknown"), "en");
 });
 
-test("translation fallback uses English, then the supplied label, then the key", () => {
+test("translation fallback uses the selected catalog, English, the supplied label, then a safe message", () => {
   assert.equal(translate("hi", "navigation.dashboard"), "डैशबोर्ड");
-  assert.equal(translate("hi-en", "common.no_data"), "Abhi koi data available nahi hai.");
+  assert.equal(translate("hi-Latn", "common.no_data"), "Abhi koi data available nahi hai.");
   assert.equal(translate("hi", "navigation.custom_menu", "Custom menu"), "Custom menu");
-  assert.equal(translate("hi", "navigation.custom_menu"), "navigation.custom_menu");
+  assert.equal(translate("hi", "navigation.custom_menu"), "Translation unavailable");
 });
 
 test("menu metadata keeps its original label and adds translated labels recursively", () => {
@@ -47,11 +53,11 @@ test("menu metadata keeps its original label and adds translated labels recursiv
 
 test("request language precedence is explicit, saved preference, cookie, Accept-Language", () => {
   const req = {
-    headers: { "x-language": "hi-en", cookie: "language=hi", "accept-language": "en" },
+    headers: { "x-language": "hi-Latn", cookie: "language=hi", "accept-language": "en" },
     query: {},
   };
   applyRequestLanguage(req, "hi");
-  assert.equal(req.language, "hi-en");
+  assert.equal(req.language, "hi-Latn");
 
   req.headers["x-language"] = undefined;
   applyRequestLanguage(req, "hi");
@@ -70,6 +76,10 @@ test("Accept-Language regions resolve to supported base languages", () => {
   const req = { headers: { "accept-language": "hi-IN, en;q=0.8" }, query: {} };
   applyRequestLanguage(req);
   assert.equal(req.language, "hi");
+
+  const hinglishRequest = { headers: { "accept-language": "hi-Latn-IN, en;q=0.8" }, query: {} };
+  applyRequestLanguage(hinglishRequest);
+  assert.equal(hinglishRequest.language, "hi-Latn");
 });
 
 test("unsupported explicit request languages fall back to English", () => {
@@ -94,16 +104,16 @@ test("unsupported explicit request languages fall back to English", () => {
   assert.equal(req.language, "en");
 
   const requestWithSavedPreference = { headers: { "x-language": "fr" }, query: {} };
-  applyRequestLanguage(requestWithSavedPreference, "hi-en");
+  applyRequestLanguage(requestWithSavedPreference, "hi-Latn");
   assert.equal(requestWithSavedPreference.language, "en");
 });
 
 test("translation catalogs include all keys in all languages and report full coverage", () => {
-  assert.deepEqual(getMissingTranslations(), { en: [], hi: [], "hi-en": [] });
-  assert.deepEqual(getTranslationCoverage(), { en: 100, hi: 100, "hi-en": 100 });
+  assert.deepEqual(getMissingTranslations(), { en: [], hi: [], "hi-Latn": [] });
+  assert.deepEqual(getTranslationCoverage(), { en: 100, hi: 100, "hi-Latn": 100 });
   const report = getTranslationReport();
   assert.ok(report.totalKeys > 100);
-  for (const language of ["en", "hi", "hi-en"]) {
+  for (const language of ["en", "hi", "hi-Latn"]) {
     assert.equal(report.languages[language].translated, report.totalKeys);
     assert.equal(report.languages[language].coverage, 100);
   }
@@ -111,45 +121,45 @@ test("translation catalogs include all keys in all languages and report full cov
 
 test("translation interpolation preserves provided values and localizes Hinglish", () => {
   assert.equal(
-    translationService.translate("customer.deleted_successfully", "hi-en", { name: "Aarav" }),
+    translationService.translate("customer.deleted_successfully", "hi-Latn", { name: "Aarav" }),
     "Customer Aarav successfully delete ho gaya hai.",
   );
   assert.equal(
-    translationService.translate("validation.min_length", "hi-en", { field: "Name", min: 4 }),
+    translationService.translate("validation.min_length", "hi-Latn", { field: "Name", min: 4 }),
     "Name mein kam se kam 4 characters hone chahiye.",
   );
   assert.equal(
-    translationService.translatePlural("customer.found", 1, "hi-en"),
+    translationService.translatePlural("customer.found", 1, "hi-Latn"),
     "1 customer mila.",
   );
   assert.equal(
-    translationService.translatePlural("customer.found", 5, "hi-en"),
+    translationService.translatePlural("customer.found", 5, "hi-Latn"),
     "5 customers mile.",
   );
 });
 
-test("missing Hinglish entries never fall back to English or default display labels", () => {
-  assert.equal(translate("hi-en", "example.missing_paragraph", "English fallback text"), "example.missing_paragraph");
-  const menu = addMenuTranslations({ label: "Untranslated label" }, "hi-en");
-  assert.equal(menu.localizedLabel, "navigation.untranslated_label");
-  assert.deepEqual(getMissingTranslations(), { en: [], hi: [], "hi-en": [] });
-  assert.deepEqual(getTranslationReport().runtimeMissing["hi-en"], [
+test("missing translations fall back to English or the supplied display label", () => {
+  assert.equal(translate("hi-Latn", "example.missing_paragraph", "English fallback text"), "English fallback text");
+  const menu = addMenuTranslations({ label: "Untranslated label" }, "hi-Latn");
+  assert.equal(menu.localizedLabel, "Untranslated label");
+  assert.deepEqual(getMissingTranslations(), { en: [], hi: [], "hi-Latn": [] });
+  assert.deepEqual(getTranslationReport().runtimeMissing["hi-Latn"], [
     "example.missing_paragraph",
     "navigation.untranslated_label",
   ]);
 });
 
-test("language resolution normalizes casing and keeps hi-en distinct from English", () => {
-  const hinglish = { headers: { "x-language": "HI-EN", "accept-language": "en" }, query: {} };
+test("language resolution normalizes casing and keeps Hinglish distinct from English", () => {
+  const hinglish = { headers: { "x-language": "HI-LATN", "accept-language": "en" }, query: {} };
   applyRequestLanguage(hinglish);
-  assert.equal(hinglish.language, "hi-en");
+  assert.equal(hinglish.language, "hi-Latn");
   assert.equal(hinglish.t("errors.invalid_credentials"), "Login details sahi nahi hain.");
 });
 
 test("API error and validation payloads use localized messages and stable message keys", () => {
   const request = {
-    language: "hi-en",
-    t: createTranslator("hi-en"),
+    language: "hi-Latn",
+    t: createTranslator("hi-Latn"),
     path: "/api/v1/example",
     method: "POST",
   };

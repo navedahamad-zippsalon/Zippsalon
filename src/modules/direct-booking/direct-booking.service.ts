@@ -3,16 +3,17 @@ import { BillingPaymentMode, BookingMedium, BookingStatus, PaymentMethod, Paymen
 import { prisma } from "../../infrastructure/database/prisma";
 import { acquireLock, releaseLock } from "../../infrastructure/redis/cache";
 import { createClient as createRazorpayClient } from "../payment-gateway/razorpay.service";
-import { gstService } from "../gst/gst.service";
 import { hasFeature, subscriptionMenuIds } from "../subscription/subscription.service";
 import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 import { publicConfiguration } from "../payment-gateway/razorpay.service";
 import { decrypt } from "../whatsapp/utils/encryption";
 import { MetaWhatsAppProvider } from "../whatsapp/providers/meta-whatsapp.provider";
 import { findSalonCustomerByMobile, resolveSalonCustomer } from "../customer/customer.service";
+import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import {
   getLocalDateBounds,
+  getLocalDateTimeParts,
   getLocalWeekday,
   getApplicableWorkingHoursForDay,
   getWorkingHoursViolation,
@@ -135,7 +136,7 @@ async function publicStaff(staffIds: string[], date: string) {
         where: { date: new Date(`${date}T00:00:00.000Z`) },
         select: { startTime: true, endTime: true },
       },
-      attendance: {
+      attendances: {
         where: { date: new Date(`${date}T00:00:00.000Z`) },
         select: { status: true, checkOutTime: true },
       },
@@ -162,7 +163,9 @@ async function notifyDirectBooking(link: any, booking: any, customerMobile: stri
     if (!connection) return;
     const token = decrypt(connection.encryptedAccessToken);
     const provider = new MetaWhatsAppProvider(token, connection.phoneNumberId, connection.businessAccountId, connection.apiVersion);
-    const message = `Booking confirmed with ${link.salon.name}. Booking ID: ${booking.bookingNumber || booking.id}. Date: ${booking.bookingDate.toISOString().slice(0, 10)}.`;
+    const appointmentDate = booking.appointmentLocalDate
+      ?? getLocalDateTimeParts(booking.bookingDate, customerDiscoveryConfig.timeZone).date;
+    const message = `Booking confirmed with ${link.salon.name}. Booking ID: ${booking.bookingNumber || booking.id}. Date: ${appointmentDate}.`;
     await provider.sendTextMessage(customerMobile.replace(/^\+/, ""), message);
   } catch (_error) {
     // Public booking creation must remain successful when optional notifications are unavailable.
@@ -462,7 +465,7 @@ export const directBookingService = {
           where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
           select: { startTime: true, endTime: true },
         },
-        attendance: {
+        attendances: {
           where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
           select: { status: true, checkOutTime: true },
         },
@@ -582,7 +585,7 @@ export const directBookingService = {
                 where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
                 select: { startTime: true, endTime: true },
               },
-              attendance: {
+              attendances: {
                 where: { date: new Date(`${String(payload.bookingDate).slice(0, 10)}T00:00:00.000Z`) },
                 select: { status: true, checkOutTime: true },
               },
@@ -679,19 +682,6 @@ export const directBookingService = {
           dob: dobFromAge(payload.customer.age),
         });
 
-        const gstConfig = await gstService.getOrCreateGSTConfig(link.salonId);
-        const gstCalculation = gstService.applyGSTToBooking(
-          totalAmount,
-          0,
-          gstConfig.cgstRate,
-          gstConfig.sgstRate,
-          gstConfig.igstRate,
-          "CGST_SGST",
-          gstConfig.isActive && Boolean(gstConfig.gstin),
-          gstConfig.pricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE",
-          gstConfig.gstin,
-          gstConfig.placeOfSupplyStateCode,
-        );
         const bookingNumber = `ZP-${new Date().getUTCFullYear()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
         const source = payload.source === "WHATSAPP" ? "WHATSAPP" : "DIRECT_LINK";
 
@@ -703,19 +693,18 @@ export const directBookingService = {
             branchId,
             customerId: customer.id,
             staffId: finalStaff.id,
-            gstConfigurationId: gstConfig.id,
             bookingDate: bookingDateTime,
             status: BookingStatus.PENDING,
             medium: BookingMedium.ONLINE,
             bookingSource: source as any,
             totalAmount,
-            finalAmount: gstCalculation.finalAmount,
-            discountAmount: gstCalculation.discountAmount,
-            taxableAmount: gstCalculation.taxableAmount,
-            cgstAmount: gstCalculation.cgstAmount,
-            sgstAmount: gstCalculation.sgstAmount,
-            igstAmount: gstCalculation.igstAmount,
-            totalTaxAmount: gstCalculation.totalTaxAmount,
+            finalAmount: totalAmount,
+            discountAmount: 0,
+            taxableAmount: totalAmount,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            totalTaxAmount: 0,
             guestBooking: {
               mobile,
               firstName: payload.customer.firstName ?? null,
@@ -740,26 +729,36 @@ export const directBookingService = {
             },
           },
         });
+        const bookingResponse = {
+          ...booking,
+          ...getBookingAppointmentTimeFields({
+            bookingDate: booking.bookingDate,
+            services: serviceIds.map((serviceId) => ({
+              quantity: 1,
+              service: { baseDuration: currentServiceById.get(serviceId)!.baseDuration },
+            })),
+          }, timeZone),
+        };
 
         if (payload.paymentMethod === "pay_later") {
           await tx.payment.create({
-            data: { bookingId: booking.id, amount: gstCalculation.finalAmount, method: PaymentMethod.CASH, paymentMode: BillingPaymentMode.MANUAL, status: PaymentStatus.PENDING },
+            data: { bookingId: booking.id, amount: totalAmount, method: PaymentMethod.CASH, paymentMode: BillingPaymentMode.MANUAL, status: PaymentStatus.PENDING },
           });
-          return { booking, payment: { method: "pay_later", status: "PENDING" }, checkout: null };
+          return { booking: bookingResponse, payment: { method: "pay_later", status: "PENDING" }, checkout: null };
         }
 
         const { client, config } = await createRazorpayClient("VENDOR", link.salon.ownerId);
         const order = await client.orders.create({
-          amount: Math.round(gstCalculation.finalAmount * 100),
+          amount: Math.round(totalAmount * 100),
           currency: "INR",
           receipt: bookingNumber,
           notes: { bookingId: booking.id, salonId: link.salonId, bookingSource: source },
         });
         await tx.payment.create({
-          data: { bookingId: booking.id, amount: gstCalculation.finalAmount, method: PaymentMethod.RAZORPAY, paymentMode: BillingPaymentMode.ONLINE, status: PaymentStatus.PENDING, transactionId: order.id },
+          data: { bookingId: booking.id, amount: totalAmount, method: PaymentMethod.RAZORPAY, paymentMode: BillingPaymentMode.ONLINE, status: PaymentStatus.PENDING, transactionId: order.id },
         });
         return {
-          booking,
+          booking: bookingResponse,
           payment: { method: "pay_online", status: "PENDING" },
           checkout: { keyId: config.keyId, orderId: order.id, amount: order.amount, currency: order.currency },
         };

@@ -250,7 +250,7 @@ additionalOpenapiPaths["/api/v1/public/booking/check-customer"] = {
   post: { summary: "Check whether a mobile number exists for a salon", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["mobile", "salonId"], properties: { mobile: { type: "string" }, salonId: { type: "string", format: "uuid" } } } } } }, responses: { "200": { description: "Boolean existence result without exposing customer details" } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/create"] = {
-  post: { summary: "Create a guest direct-link booking", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["slug", "customer", "services", "bookingDate", "startTime", "paymentMethod"], properties: { slug: { type: "string" }, branchId: { type: "string", nullable: true }, customer: { type: "object", required: ["mobile"], properties: { mobile: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" }, gender: { type: "string" }, age: { type: "integer" }, address: { type: "string" } } }, services: { type: "array", items: { type: "object", required: ["serviceId"], properties: { serviceId: { type: "string", format: "uuid" } } } }, staffId: { type: "string" }, bookingDate: { type: "string", format: "date" }, startTime: { type: "string", example: "15:00" }, paymentMethod: { type: "string", enum: ["pay_later", "pay_online"] }, idempotencyKey: { type: "string" }, source: { type: "string", enum: ["DIRECT_LINK", "WHATSAPP"] } } } } } }, responses: { "201": { description: "Guest booking created; Razorpay checkout returned for pay_online" } } },
+  post: { summary: "Create a guest direct-link booking", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["slug", "customer", "services", "bookingDate", "startTime", "paymentMethod"], properties: { slug: { type: "string" }, branchId: { type: "string", nullable: true }, customer: { type: "object", required: ["mobile"], properties: { mobile: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" }, gender: { type: "string" }, age: { type: "integer" }, address: { type: "string" } } }, services: { type: "array", items: { type: "object", required: ["serviceId"], properties: { serviceId: { type: "string", format: "uuid" } } } }, staffId: { type: "string" }, bookingDate: { type: "string", format: "date" }, startTime: { type: "string", example: "15:00" }, paymentMethod: { type: "string", enum: ["pay_later", "pay_online"] }, idempotencyKey: { type: "string" }, source: { type: "string", enum: ["DIRECT_LINK", "WHATSAPP"] } } } } } }, responses: { "201": { description: "Guest booking created with appointmentLocalDate, startTime, durationMinutes, and service-duration-derived endTime; Razorpay checkout is returned for pay_online" } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/verify-payment"] = {
   post: { summary: "Verify Razorpay payment signature for a guest booking", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["bookingId", "razorpayOrderId", "razorpayPaymentId", "razorpaySignature"], properties: { bookingId: { type: "string", format: "uuid" }, razorpayOrderId: { type: "string" }, razorpayPaymentId: { type: "string" }, razorpaySignature: { type: "string" } } } } } }, responses: { "200": { description: "Verified payment status" }, "400": { description: "Invalid signature" } } },
@@ -276,7 +276,36 @@ additionalOpenapiPaths["/api/v1/me/language"] = {
     security: [{ bearerAuth: [] }],
     requestBody: {
       required: true,
-      content: { "application/json": { schema: { type: "object", required: ["language"], properties: { language: { type: "string", enum: ["en", "hi", "hi-en"] } } } } },
+      content: { "application/json": { schema: { type: "object", required: ["language"], properties: { language: { type: "string", enum: ["en", "hi", "hi-Latn", "hi-en"], description: "hi-en is accepted as a backward-compatible alias for hi-Latn." } } } } },
+    },
+    responses: { "200": { description: "Language preference updated" }, "400": { description: "Unsupported language" }, "401": { description: "Unauthorized" } },
+  },
+};
+additionalOpenapiPaths["/api/v1/settings/languages"] = {
+  get: {
+    summary: "Get available languages and the authenticated user's selected language",
+    tags: ["Languages"],
+    security: [{ bearerAuth: [] }],
+    responses: {
+      "200": { description: "Available languages, the default language, and the saved user language" },
+      "401": { description: "Authentication required" },
+    },
+  },
+};
+additionalOpenapiPaths["/api/v1/settings/language"] = {
+  get: {
+    summary: "Get the authenticated user's saved language",
+    tags: ["Languages"],
+    security: [{ bearerAuth: [] }],
+    responses: { "200": { description: "Saved language preference" }, "401": { description: "Unauthorized" } },
+  },
+  put: {
+    summary: "Update the authenticated user's language preference",
+    tags: ["Languages"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: { type: "object", required: ["language"], properties: { language: { type: "string", enum: ["en", "hi", "hi-Latn", "hi-en"] } } } } },
     },
     responses: { "200": { description: "Language preference updated" }, "400": { description: "Unsupported language" }, "401": { description: "Unauthorized" } },
   },

@@ -1,5 +1,6 @@
 import {
   BookingStatus,
+  BookingServiceStatus,
   BillingInvoiceStatus,
   BillingPaymentMode,
   BillingPaymentStatus,
@@ -17,9 +18,12 @@ import { inventoryService } from "../inventory/inventory.service";
 import { resolveSalonCustomer } from "../customer/customer.service";
 import { whatsappService } from "../whatsapp/whatsapp.service";
 import { normalizePhone } from "../whatsapp/utils/phone";
-import { calculateInvoiceTotals } from "./billing-calculation";
+import { calculateInvoiceTotals, calculateItemizedInvoiceTotals, resolveInvoiceGstRates } from "./billing-calculation";
 import { validateCoupon as validateCustomerCoupon } from "../customer/customer-commerce.service";
-export { calculateInvoiceTotals } from "./billing-calculation";
+import { getBookingAppointmentTimeFields } from "../booking/booking-time";
+import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import { getLocalDateBounds, getLocalDateTimeParts } from "../salon/branch-working-hours";
+export { calculateInvoiceTotals, resolveInvoiceGstRates } from "./billing-calculation";
 
 export type BillingActor = { userId: string; roles: string[]; salonId?: string };
 type InvoiceListQuery = {
@@ -85,14 +89,20 @@ type BillingBookingsQuery = {
   mobile?: string;
   name?: string;
   customerName?: string;
+  email?: string;
   bookingDate?: string;
   startDate?: string;
   endDate?: string;
+  staffId?: string;
   status?: BookingStatus;
   bookingStatus?: BookingStatus;
+  billingStatus?: "NOT_BILLED" | "DRAFT" | "UNPAID" | "PARTIALLY_PAID" | "PAID" | "CANCELLED";
   paymentStatus?: Exclude<BillingPaymentStatus, "CANCELLED">;
   invoiceStatus?: BillingInvoiceStatus;
   unbilledOnly?: boolean;
+  period?: "TODAY" | "YESTERDAY" | "THIS_WEEK";
+  sortBy?: "appointmentDate" | "createdAt";
+  sortOrder?: "asc" | "desc";
   salonId?: string;
   branchId?: string;
   page: number;
@@ -108,6 +118,8 @@ type CustomerSearchQuery = {
   customerId?: string;
   search?: string;
   name?: string;
+  email?: string;
+  bookingNumber?: string;
   mobile?: string;
   salonId?: string;
   branchId?: string;
@@ -389,6 +401,78 @@ function createTaxCalculationSnapshot(input: {
   };
 }
 
+function createItemizedTaxCalculationSnapshot(input: {
+  applyGst: boolean;
+  config: { gstin: string | null } | null;
+  taxType: "CGST_SGST" | "IGST";
+  pricingMode: "INCLUSIVE" | "EXCLUSIVE";
+  placeOfSupplyStateCode: string | null;
+  totals: ReturnType<typeof calculateItemizedInvoiceTotals>;
+  items: Array<{
+    id?: string;
+    itemType: string;
+    serviceName: string;
+    serviceId?: string | null;
+    productId?: string | null;
+    sku?: string | null;
+    quantity: number;
+    unitPrice: number | string | Prisma.Decimal;
+    amount: number | string | Prisma.Decimal;
+    discountAmount: number | string | Prisma.Decimal;
+  }>;
+}) {
+  return {
+    gstEnabled: input.applyGst,
+    registrationType: input.config?.gstin ? "REGISTERED" : "UNREGISTERED",
+    gstin: input.config?.gstin ?? null,
+    taxType: input.applyGst ? input.taxType : null,
+    pricingMode: input.pricingMode,
+    placeOfSupplyStateCode: input.applyGst ? input.placeOfSupplyStateCode : null,
+    rates: {
+      service: input.totals.serviceGstRate.toString(),
+      product: input.totals.productGstRate.toString(),
+      cgst: input.totals.cgstRate.toString(),
+      sgst: input.totals.sgstRate.toString(),
+      igst: input.totals.igstRate.toString(),
+    },
+    amounts: {
+      taxable: input.totals.taxableAmount.toString(),
+      serviceTaxable: input.totals.serviceTaxableAmount.toString(),
+      productTaxable: input.totals.productTaxableAmount.toString(),
+      serviceGst: input.totals.serviceGst.toString(),
+      productGst: input.totals.productGst.toString(),
+      cgst: input.totals.cgst.toString(),
+      sgst: input.totals.sgst.toString(),
+      igst: input.totals.igst.toString(),
+      totalTax: input.totals.totalGst.toString(),
+      grandTotal: input.totals.grandTotal.toString(),
+    },
+    items: input.items.map((item, index) => {
+      const taxLine = input.totals.items[index];
+      return {
+        ...(item.id ? { invoiceItemId: item.id } : {}),
+        itemType: item.itemType,
+        taxCategory: taxLine.taxCategory,
+        gstRate: taxLine.gstRate.toString(),
+        serviceName: item.serviceName,
+        serviceId: item.serviceId ?? null,
+        productId: item.productId ?? null,
+        sku: item.sku ?? null,
+        quantity: item.quantity,
+        unitPrice: money(item.unitPrice).toString(),
+        amount: money(item.amount).toString(),
+        discountAmount: money(item.discountAmount).toString(),
+        taxableAmount: taxLine.taxableAmount.toString(),
+        cgst: taxLine.cgstAmount.toString(),
+        sgst: taxLine.sgstAmount.toString(),
+        igst: taxLine.igstAmount.toString(),
+        totalTax: taxLine.gstAmount.toString(),
+        finalAmount: taxLine.finalAmount.toString(),
+      };
+    }),
+  };
+}
+
 export function calculateRefundTaxBreakdown(
   invoice: {
     taxMode: string;
@@ -437,6 +521,86 @@ function rangeWhere(startDate?: string, endDate?: string): Prisma.DateTimeFilter
     ...(end ? endDateOnly ? { lt: end } : { lte: end } : {}),
   };
 }
+
+function shiftDateOnly(date: string, days: number) {
+  const shifted = new Date(`${date}T00:00:00.000Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function getBillingBookingDateRange(query: BillingBookingsQuery): Prisma.DateTimeFilter | undefined {
+  if (query.period) {
+    const timeZone = customerDiscoveryConfig.timeZone;
+    const today = getLocalDateTimeParts(new Date(), timeZone).date;
+    const weekday = new Date(`${today}T00:00:00.000Z`).getUTCDay();
+    const weekStart = shiftDateOnly(today, -(weekday === 0 ? 6 : weekday - 1));
+    const startDate = query.period === "TODAY"
+      ? today
+      : query.period === "YESTERDAY"
+        ? shiftDateOnly(today, -1)
+        : weekStart;
+    const endDate = query.period === "TODAY"
+      ? shiftDateOnly(today, 1)
+      : query.period === "YESTERDAY"
+        ? today
+        : shiftDateOnly(weekStart, 7);
+    return {
+      gte: getLocalDateBounds(startDate, timeZone).start,
+      lt: getLocalDateBounds(endDate, timeZone).start,
+    };
+  }
+
+  const startDate = query.bookingDate ?? query.startDate;
+  const endDate = query.bookingDate ?? query.endDate;
+  if (!startDate && !endDate) return undefined;
+
+  const dateOnly = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const start = startDate
+    ? dateOnly(startDate)
+      ? getLocalDateBounds(startDate, customerDiscoveryConfig.timeZone).start
+      : new Date(startDate)
+    : undefined;
+  const end = endDate
+    ? dateOnly(endDate)
+      ? getLocalDateBounds(endDate, customerDiscoveryConfig.timeZone).end
+      : new Date(endDate)
+    : undefined;
+  const endIsDateOnly = Boolean(endDate && dateOnly(endDate));
+
+  return {
+    ...(start ? { gte: start } : {}),
+    ...(end ? endIsDateOnly ? { lt: end } : { lte: end } : {}),
+  };
+}
+
+function billingStatusWhere(status: BillingBookingsQuery["billingStatus"]): Prisma.BookingWhereInput | undefined {
+  if (!status) return undefined;
+  switch (status) {
+    case "NOT_BILLED":
+      return { billingInvoice: { is: null } };
+    case "DRAFT":
+      return { billingInvoice: { is: { status: BillingInvoiceStatus.DRAFT } } };
+    case "UNPAID":
+      return { billingInvoice: { is: { status: BillingInvoiceStatus.ISSUED, paymentStatus: BillingPaymentStatus.UNPAID } } };
+    case "PARTIALLY_PAID":
+      return { billingInvoice: { is: { paymentStatus: BillingPaymentStatus.PARTIALLY_PAID } } };
+    case "PAID":
+      return { billingInvoice: { is: { paymentStatus: BillingPaymentStatus.PAID } } };
+    case "CANCELLED":
+      return { billingInvoice: { is: { status: BillingInvoiceStatus.CANCELLED } } };
+  }
+}
+
+function billingBookingOrderBy(query: BillingBookingsQuery): Prisma.BookingOrderByWithRelationInput[] {
+  const direction: Prisma.SortOrder = query.sortOrder ?? "desc";
+  const orderBy: Prisma.BookingOrderByWithRelationInput[] = [];
+  if (query.sortBy === "createdAt") orderBy.push({ createdAt: direction }, { bookingDate: "desc" });
+  else orderBy.push({ bookingDate: direction }, { createdAt: "desc" });
+  orderBy.push({ id: "desc" });
+  return orderBy;
+}
+
+const ALL_BOOKING_STATUSES = Object.values(BookingStatus);
 
 async function baseInvoiceScope(actor: BillingActor): Promise<Prisma.BillingInvoiceWhereInput> {
   if (isAdmin(actor.roles)) return {};
@@ -563,12 +727,14 @@ function bookingPaymentSummary(booking: {
 }
 
 export async function listBillingBookings(query: BillingBookingsQuery, actor: BillingActor) {
+  if (query.salonId || query.branchId) {
+    query = await scopeCustomerQueryToSalon(query, actor);
+  }
   await assertBookingModuleAccess(actor, query.branchId ?? query.salonId);
   const scope = await baseBookingScope(actor);
-  const bookingDate = query.bookingDate
-    ? rangeWhere(query.bookingDate, query.bookingDate)
-    : undefined;
-  const dateRange = rangeWhere(query.startDate, query.endDate);
+  const dateRange = getBillingBookingDateRange(query);
+  const requestedStatus = query.bookingStatus ?? query.status;
+  const billingStatusFilter = billingStatusWhere(query.billingStatus);
   const searchConditions: Prisma.BookingWhereInput[] = [];
   if (query.bookingId || query.bookingNumber) {
     const bookingReference = query.bookingNumber ?? query.bookingId ?? "";
@@ -589,6 +755,7 @@ export async function listBillingBookings(query: BillingBookingsQuery, actor: Bi
   for (const name of [query.name, query.customerName]) {
     if (name) searchConditions.push({ customer: { AND: customerNameConditions(name) } });
   }
+  if (query.email) searchConditions.push({ customer: { email: { contains: query.email, mode: "insensitive" } } });
   if (query.search) {
     const searchDigits = normalizeMobile(query.search);
     searchConditions.push({
@@ -596,24 +763,33 @@ export async function listBillingBookings(query: BillingBookingsQuery, actor: Bi
         { bookingNumber: { contains: query.search, mode: "insensitive" } },
         { id: { contains: query.search, mode: "insensitive" } },
         { customer: { AND: customerNameConditions(query.search) } },
+        { customer: { email: { contains: query.search, mode: "insensitive" } } },
         ...(searchDigits.length >= 5
           ? [{ customer: { phone: { contains: searchDigits.slice(-10) } } }]
           : []),
       ],
     });
   }
-  const where: Prisma.BookingWhereInput = {
-    AND: [
+  const whereConditions: Prisma.BookingWhereInput[] = [
       scope,
       ...(query.customerId ? [{ customerId: query.customerId }] : []),
       ...(query.salonId ? [{ salonId: query.salonId }] : []),
       ...(query.branchId ? [{ branchId: query.branchId }] : []),
-      ...((query.bookingStatus ?? query.status) ? [{ status: query.bookingStatus ?? query.status }] : []),
-      ...(bookingDate ? [{ bookingDate }] : dateRange ? [{ bookingDate: dateRange }] : []),
+      { status: { in: requestedStatus ? [requestedStatus] : ALL_BOOKING_STATUSES } },
+      ...(query.staffId ? [{
+        OR: [
+          { staffId: query.staffId },
+          { services: { some: { staffId: query.staffId, status: { not: BookingServiceStatus.CANCELLED } } } },
+        ],
+      }] : []),
+      ...(dateRange ? [{ bookingDate: dateRange }] : []),
+      ...(billingStatusFilter ? [billingStatusFilter] : []),
       ...(query.invoiceStatus ? [{ billingInvoice: { is: { status: query.invoiceStatus } } }] : []),
       ...(query.unbilledOnly ? [{ billingInvoice: { is: null } }] : []),
       ...searchConditions,
-    ],
+  ];
+  const where: Prisma.BookingWhereInput = {
+    AND: whereConditions,
   };
   const paginationIds = query.paymentStatus
     ? await findBookingsByPaymentStatus(query, actor)
@@ -623,20 +799,96 @@ export async function listBillingBookings(query: BillingBookingsQuery, actor: Bi
       paginationIds.total,
       await prisma.booking.findMany({
         where: { AND: [where, { id: { in: paginationIds.ids } }] },
-        orderBy: [{ bookingDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+        orderBy: billingBookingOrderBy(query),
         include: {
-          customer: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true } },
+          customer: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true, gender: true } },
           services: {
             where: { status: { not: "CANCELLED" } },
             include: {
-              service: { select: { id: true, name: true, basePrice: true } },
+              service: {
+                select: {
+                  id: true,
+                  name: true,
+                  basePrice: true,
+                  baseDuration: true,
+                  images: { take: 1, select: { url: true } },
+                },
+              },
+              combo: { select: { duration: true } },
               staff: { include: { user: { select: { firstName: true, lastName: true } } } },
             },
           },
+          inventoryConsumption: { select: { consumedAt: true } },
+          bookingInventoryConsumptionItems: {
+            include: {
+              service: { select: { id: true, name: true } },
+              bookingService: { select: { id: true, name: true } },
+              stock: {
+                include: {
+                  variant: {
+                    include: {
+                      product: { include: { images: { take: 1, select: { url: true } } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          extraInventoryConsumptions: {
+            include: {
+              service: { select: { id: true, name: true } },
+              bookingService: { select: { id: true, name: true } },
+              stock: {
+                include: {
+                  variant: {
+                    include: {
+                      product: { include: { images: { take: 1, select: { url: true } } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          salon: { select: { id: true, name: true } },
           staff: { include: { user: { select: { firstName: true, lastName: true } } } },
           branch: { select: { id: true, name: true } },
           billingInvoice: {
-            select: { id: true, invoiceNumber: true, status: true, paymentStatus: true, grandTotal: true, amountPaid: true, balanceDue: true },
+            select: {
+              id: true,
+              invoiceNumber: true,
+              status: true,
+              paymentStatus: true,
+              subtotal: true,
+              discount: true,
+              couponDiscount: true,
+              taxableAmount: true,
+              cgst: true,
+              sgst: true,
+              igst: true,
+              totalGst: true,
+              grandTotal: true,
+              amountPaid: true,
+              balanceDue: true,
+              items: {
+                where: { status: "ACTIVE" },
+                select: {
+                  id: true,
+                  itemType: true,
+                  productId: true,
+                  sku: true,
+                  imageUrl: true,
+                  serviceName: true,
+                  serviceId: true,
+                  bookingServiceId: true,
+                  source: true,
+                  discountAmount: true,
+                  quantity: true,
+                  unitPrice: true,
+                  amount: true,
+                },
+              },
+              payments: { select: { amount: true, method: true, status: true, completedAt: true } },
+            },
           },
           payments: {
             select: {
@@ -656,22 +908,98 @@ export async function listBillingBookings(query: BillingBookingsQuery, actor: Bi
       prisma.booking.count({ where }),
       prisma.booking.findMany({
         where,
-        orderBy: [{ bookingDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+        orderBy: billingBookingOrderBy(query),
         skip: (query.page - 1) * query.limit,
         take: query.limit,
         include: {
-          customer: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true } },
+          customer: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true, gender: true } },
           services: {
             where: { status: { not: "CANCELLED" } },
             include: {
-              service: { select: { id: true, name: true, basePrice: true } },
+              service: {
+                select: {
+                  id: true,
+                  name: true,
+                  basePrice: true,
+                  baseDuration: true,
+                  images: { take: 1, select: { url: true } },
+                },
+              },
+              combo: { select: { duration: true } },
               staff: { include: { user: { select: { firstName: true, lastName: true } } } },
             },
           },
+          inventoryConsumption: { select: { consumedAt: true } },
+          bookingInventoryConsumptionItems: {
+            include: {
+              service: { select: { id: true, name: true } },
+              bookingService: { select: { id: true, name: true } },
+              stock: {
+                include: {
+                  variant: {
+                    include: {
+                      product: { include: { images: { take: 1, select: { url: true } } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          extraInventoryConsumptions: {
+            include: {
+              service: { select: { id: true, name: true } },
+              bookingService: { select: { id: true, name: true } },
+              stock: {
+                include: {
+                  variant: {
+                    include: {
+                      product: { include: { images: { take: 1, select: { url: true } } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          salon: { select: { id: true, name: true } },
           staff: { include: { user: { select: { firstName: true, lastName: true } } } },
           branch: { select: { id: true, name: true } },
           billingInvoice: {
-            select: { id: true, invoiceNumber: true, status: true, paymentStatus: true, grandTotal: true, amountPaid: true, balanceDue: true },
+            select: {
+              id: true,
+              invoiceNumber: true,
+              status: true,
+              paymentStatus: true,
+              subtotal: true,
+              discount: true,
+              couponDiscount: true,
+              taxableAmount: true,
+              cgst: true,
+              sgst: true,
+              igst: true,
+              totalGst: true,
+              grandTotal: true,
+              amountPaid: true,
+              balanceDue: true,
+              items: {
+                where: { status: "ACTIVE" },
+                select: {
+                  id: true,
+                  itemType: true,
+                  productId: true,
+                  sku: true,
+                  imageUrl: true,
+                  serviceName: true,
+                  serviceId: true,
+                  bookingServiceId: true,
+                  source: true,
+                  discountAmount: true,
+                  quantity: true,
+                  unitPrice: true,
+                  amount: true,
+                },
+              },
+              payments: { select: { amount: true, method: true, status: true, completedAt: true } },
+            },
           },
           payments: {
             select: {
@@ -690,41 +1018,166 @@ export async function listBillingBookings(query: BillingBookingsQuery, actor: Bi
   return {
     items: bookings.map((booking) => {
       const payment = bookingPaymentSummary(booking);
+      const invoice = booking.billingInvoice;
+      const invoiceItems = invoice?.items ?? [];
+      const billingStatus = !invoice
+        ? "NOT_BILLED"
+        : invoice.status === BillingInvoiceStatus.CANCELLED
+          ? "CANCELLED"
+          : invoice.status === BillingInvoiceStatus.DRAFT
+            ? "DRAFT"
+            : invoice.paymentStatus === BillingPaymentStatus.PAID
+              ? "PAID"
+              : invoice.paymentStatus === BillingPaymentStatus.PARTIALLY_PAID
+                ? "PARTIALLY_PAID"
+                : "UNPAID";
+      const amountSummary = {
+        originalSubtotal: booking.totalAmount,
+        subtotal: invoice?.subtotal ?? booking.totalAmount,
+        discount: invoice ? Number(invoice.discount) + Number(invoice.couponDiscount) : booking.discountAmount,
+        taxableAmount: invoice?.taxableAmount ?? booking.taxableAmount,
+        cgst: invoice?.cgst ?? booking.cgstAmount,
+        sgst: invoice?.sgst ?? booking.sgstAmount,
+        igst: invoice?.igst ?? booking.igstAmount,
+        tax: invoice?.totalGst ?? booking.totalTaxAmount,
+        grandTotal: invoice?.grandTotal ?? booking.finalAmount,
+        amountPaid: invoice?.amountPaid ?? payment.amountPaid,
+        amountDue: invoice?.balanceDue ?? payment.outstandingAmount,
+      };
+      const canGenerateInvoice = booking.status === BookingStatus.DONE
+        && booking.bookingDate <= new Date()
+        && !invoice;
+      const paymentMethod = invoice?.payments.find((entry) =>
+        entry.status === PaymentStatus.COMPLETED || entry.status === PaymentStatus.REFUNDED)?.method
+        ?? booking.payments.find((entry) =>
+          entry.status === PaymentStatus.COMPLETED || entry.status === PaymentStatus.REFUNDED)?.method
+        ?? null;
+      const inventoryUsage = {
+        finalized: Boolean(booking.inventoryConsumption?.consumedAt),
+        items: booking.bookingInventoryConsumptionItems.map((item) => ({
+          id: item.id,
+          productId: item.stock.variant.product.id,
+          productName: item.stock.variant.product.name,
+          imageUrl: item.stock.variant.product.images[0]?.url ?? null,
+          variantId: item.stock.variant.id,
+          variantName: item.stock.variant.name,
+          sku: item.stock.variant.sku,
+          stockId: item.stockId,
+          serviceId: item.serviceId,
+          serviceName: item.service.name,
+          bookingServiceId: item.bookingServiceId,
+          bookingServiceName: item.bookingService.name,
+          quantity: Number(item.quantity),
+          unit: item.unit,
+          stockQuantity: Number(item.stockQuantity),
+          stockUnit: item.stock.variant.stockUnit,
+          staffId: item.staffId,
+        })),
+        extraItems: booking.extraInventoryConsumptions.map((item) => ({
+          id: item.id,
+          productId: item.stock.variant.product.id,
+          productName: item.stock.variant.product.name,
+          imageUrl: item.stock.variant.product.images[0]?.url ?? null,
+          variantId: item.stock.variant.id,
+          variantName: item.stock.variant.name,
+          sku: item.stock.variant.sku,
+          stockId: item.stockId,
+          serviceId: item.serviceId,
+          serviceName: item.service?.name ?? null,
+          bookingServiceId: item.bookingServiceId,
+          bookingServiceName: item.bookingService?.name ?? null,
+          quantity: Number(item.quantity),
+          unit: item.unit,
+          stockQuantity: Number(item.stockQuantity),
+          stockUnit: item.stock.variant.stockUnit,
+          staffId: item.staffId,
+          reason: item.reason,
+        })),
+      };
       return {
       id: booking.id,
       bookingId: booking.id,
+      salonId: booking.salonId,
       bookingNumber: booking.bookingNumber,
       bookingDate: booking.bookingDate,
       bookingTime: booking.bookingDate,
+      ...getBookingAppointmentTimeFields(booking),
       createdAt: booking.createdAt,
       status: booking.status,
       bookingStatus: booking.status,
+      bookingSource: booking.bookingSource,
+      salon: booking.salon,
       customer: {
         id: booking.customer.id,
         name: `${booking.customer.firstName} ${booking.customer.lastName ?? ""}`.trim(),
+        firstName: booking.customer.firstName,
+        lastName: booking.customer.lastName,
         phone: `${booking.customer.countryCode}${booking.customer.phone}`,
+        mobile: `${booking.customer.countryCode}${booking.customer.phone}`,
         email: booking.customer.email,
+        gender: booking.customer.gender,
       },
-      services: booking.services.map((item) => ({
-        id: item.serviceId,
-        name: item.name,
-        price: item.price,
-        quantity: item.quantity,
-        staffId: item.staffId ?? booking.staffId,
-        staffName: item.staff
+      services: booking.services.map((item) => {
+        const invoiceItem = invoiceItems.find(({ bookingServiceId }) => bookingServiceId === item.id);
+        const staffName = item.staff
           ? `${item.staff.user.firstName} ${item.staff.user.lastName ?? ""}`.trim()
           : booking.staff
             ? `${booking.staff.user.firstName} ${booking.staff.user.lastName ?? ""}`.trim()
-            : null,
-      })),
+            : null;
+        const total = Number(item.price) * item.quantity;
+        return {
+          id: item.serviceId,
+          serviceId: item.serviceId,
+          bookingServiceId: item.id,
+          name: item.name,
+          serviceName: item.name,
+          imageUrl: item.service?.images[0]?.url ?? null,
+          duration: item.service?.baseDuration ?? item.combo?.duration ?? null,
+          status: item.status,
+          price: item.price,
+          unitPrice: item.price,
+          originalUnitPrice: item.price,
+          quantity: item.quantity,
+          discountAmount: invoiceItem?.discountAmount ?? null,
+          total,
+          totalAmount: invoiceItem?.amount ?? total,
+          staffId: item.staffId ?? booking.staffId,
+          staffName,
+          assignedStaff: staffName ? { id: item.staffId ?? booking.staffId, name: staffName } : null,
+        };
+      }),
+      products: invoiceItems
+        .filter((item) => item.itemType === "PRODUCT")
+        .map((item) => ({
+          invoiceItemId: item.id,
+          productId: item.productId,
+          name: item.serviceName,
+          imageUrl: item.imageUrl,
+          sku: item.sku,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          discountAmount: item.discountAmount,
+          total: item.amount,
+          source: item.source,
+        })),
+      inventoryUsage,
       branch: booking.branch,
       staff: booking.staff
         ? { id: booking.staff.id, name: `${booking.staff.user.firstName} ${booking.staff.user.lastName ?? ""}`.trim() }
         : null,
       totalAmount: booking.totalAmount,
+      discount: booking.discount,
+      discountAmount: booking.discountAmount,
+      taxableAmount: booking.taxableAmount,
+      totalTaxAmount: booking.totalTaxAmount,
       finalAmount: booking.finalAmount,
+      amountSummary,
+      amountPaid: amountSummary.amountPaid,
+      amountDue: amountSummary.amountDue,
+      billingStatus,
       payment,
-      paymentStatus: payment.paymentStatus,
+      paymentStatus: invoice?.paymentStatus ?? payment.paymentStatus,
+      paymentMethod,
       bookingPaymentStatus: payment.paymentStatus,
       paymentDetails: booking.payments.map((payment) => ({
         amount: payment.amount,
@@ -739,6 +1192,12 @@ export async function listBillingBookings(query: BillingBookingsQuery, actor: Bi
       invoiceExists: Boolean(booking.billingInvoice),
       existingInvoiceId: booking.billingInvoice?.id ?? null,
       invoiceStatus: booking.billingInvoice?.status ?? null,
+      canGenerateInvoice,
+      invoiceGenerationReason: invoice
+        ? "INVOICE_ALREADY_EXISTS"
+        : booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW
+          ? "BOOKING_NOT_BILLABLE"
+          : canGenerateInvoice ? null : "BOOKING_NOT_COMPLETED",
       };
     }),
     pagination: {
@@ -807,9 +1266,37 @@ async function findBookingsByPaymentStatus(
   if (query.branchId) conditions.push(Prisma.sql`b."branchId" = ${query.branchId}`);
   if (query.customerId) conditions.push(Prisma.sql`b."customerId" = ${query.customerId}`);
   const bookingStatus = query.bookingStatus ?? query.status;
-  if (bookingStatus) conditions.push(Prisma.sql`b."status" = ${bookingStatus}`);
+  if (bookingStatus) {
+    conditions.push(Prisma.sql`b."status" = CAST(${bookingStatus} AS "BookingStatus")`);
+  } else {
+    conditions.push(Prisma.sql`b."status" IN (${Prisma.join(
+      ALL_BOOKING_STATUSES.map((status) => Prisma.sql`CAST(${status} AS "BookingStatus")`),
+    )})`);
+  }
+  if (query.staffId) {
+    conditions.push(Prisma.sql`(
+      b."staffId" = ${query.staffId}
+      OR EXISTS (
+        SELECT 1 FROM "BookingService" scoped_service
+        WHERE scoped_service."bookingId" = b."id"
+          AND scoped_service."staffId" = ${query.staffId}
+          AND scoped_service."status" <> 'CANCELLED'
+      )
+    )`);
+  }
   if (query.invoiceStatus) conditions.push(Prisma.sql`i."status" = ${query.invoiceStatus}`);
   if (query.unbilledOnly) conditions.push(Prisma.sql`i."id" IS NULL`);
+  if (query.billingStatus) {
+    const billingStatusConditions: Record<NonNullable<BillingBookingsQuery["billingStatus"]>, Prisma.Sql> = {
+      NOT_BILLED: Prisma.sql`i."id" IS NULL`,
+      DRAFT: Prisma.sql`i."status" = 'DRAFT'`,
+      UNPAID: Prisma.sql`i."status" = 'ISSUED' AND i."paymentStatus" = 'UNPAID'`,
+      PARTIALLY_PAID: Prisma.sql`i."paymentStatus" = 'PARTIALLY_PAID'`,
+      PAID: Prisma.sql`i."paymentStatus" = 'PAID'`,
+      CANCELLED: Prisma.sql`i."status" = 'CANCELLED'`,
+    };
+    conditions.push(billingStatusConditions[query.billingStatus]);
+  }
   if (query.bookingId || query.bookingNumber) {
     const bookingReference = query.bookingNumber ?? query.bookingId ?? "";
     const pattern = `%${bookingReference}%`;
@@ -828,6 +1315,7 @@ async function findBookingsByPaymentStatus(
   };
   if (query.name) addCustomerNameCondition(query.name);
   if (query.customerName) addCustomerNameCondition(query.customerName);
+  if (query.email) conditions.push(Prisma.sql`c."email" ILIKE ${`%${query.email}%`}`);
   const phone = query.phone ?? query.mobile;
   if (phone) {
     const pattern = `%${normalizeMobile(phone).slice(-10)}%`;
@@ -839,6 +1327,7 @@ async function findBookingsByPaymentStatus(
     const matches: Prisma.Sql[] = [
       Prisma.sql`b."bookingNumber" ILIKE ${pattern}`,
       Prisma.sql`b."id" ILIKE ${pattern}`,
+      Prisma.sql`c."email" ILIKE ${pattern}`,
       Prisma.sql`(${Prisma.join(query.search.trim().split(/\s+/).filter(Boolean).map((token) => {
         const namePattern = `%${token}%`;
         return Prisma.sql`(c."firstName" ILIKE ${namePattern} OR c."lastName" ILIKE ${namePattern})`;
@@ -850,16 +1339,11 @@ async function findBookingsByPaymentStatus(
     }
     conditions.push(Prisma.sql`(${Prisma.join(matches, " OR ")})`);
   }
-  if (query.bookingDate) {
-    const start = new Date(query.bookingDate);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(query.bookingDate)) {
-      const end = new Date(start);
-      end.setUTCDate(end.getUTCDate() + 1);
-      conditions.push(Prisma.sql`b."bookingDate" >= ${start} AND b."bookingDate" < ${end}`);
-    } else {
-      conditions.push(Prisma.sql`b."bookingDate" = ${start}`);
-    }
-  }
+  const dateRange = getBillingBookingDateRange(query);
+  if (dateRange?.gte) conditions.push(Prisma.sql`b."bookingDate" >= ${dateRange.gte}`);
+  if (dateRange?.gt) conditions.push(Prisma.sql`b."bookingDate" > ${dateRange.gt}`);
+  if (dateRange?.lt) conditions.push(Prisma.sql`b."bookingDate" < ${dateRange.lt}`);
+  if (dateRange?.lte) conditions.push(Prisma.sql`b."bookingDate" <= ${dateRange.lte}`);
   const whereSql = Prisma.join(conditions, " AND ");
   const paymentStatusSql = Prisma.sql`CASE
     WHEN GREATEST(COALESCE(bt."amountPaid", 0), 0) <= 0 AND COALESCE(bt."hasRefund", FALSE) THEN 'REFUNDED'
@@ -884,7 +1368,8 @@ async function findBookingsByPaymentStatus(
       FROM payment_totals pt
       GROUP BY pt."bookingId"
     ), filtered AS (
-      SELECT b."id", b."bookingDate", b."createdAt"
+      SELECT b."id", b."bookingDate", b."createdAt",
+        CASE WHEN i."id" IS NULL THEN 0 ELSE 1 END AS "invoicePriority"
       FROM "Booking" b
       JOIN "User" c ON c."id" = b."customerId"
       LEFT JOIN "BillingInvoice" i ON i."bookingId" = b."id"
@@ -897,7 +1382,10 @@ async function findBookingsByPaymentStatus(
     prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       ${ctes}
       SELECT "id" FROM filtered
-      ORDER BY "bookingDate" DESC, "createdAt" DESC, "id" DESC
+      ORDER BY "invoicePriority" ASC,
+        ${Prisma.raw(query.sortBy === "createdAt" ? '"createdAt"' : '"bookingDate"')} ${Prisma.raw(query.sortOrder === "asc" ? "ASC" : "DESC")},
+        ${Prisma.raw(query.sortBy === "createdAt" ? '"bookingDate" DESC' : '"createdAt" DESC')},
+        "id" DESC
       LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}
     `),
   ]);
@@ -946,6 +1434,7 @@ async function findCompletedBookings(query: BookingSearchQuery, actor: BillingAc
   });
   return { where, items: bookings.map((booking) => ({
     bookingId: booking.id,
+    salonId: booking.salonId,
     bookingNumber: booking.bookingNumber,
     customer: {
       id: booking.customer.id,
@@ -979,10 +1468,10 @@ async function findCompletedBookings(query: BookingSearchQuery, actor: BillingAc
         amount: Number(item.price) * item.quantity,
       })),
     bookingDate: booking.bookingDate,
-    appointmentDate: booking.bookingDate,
-    appointmentTime: booking.bookingDate,
+    ...getBookingAppointmentTimeFields(booking),
     branch: booking.branch,
     bookingStatus: booking.status,
+    bookingSource: booking.bookingSource,
     bookingNotes: booking.notes,
     totalAmount: booking.totalAmount,
     discount: booking.discount,
@@ -997,7 +1486,7 @@ async function findCompletedBookings(query: BookingSearchQuery, actor: BillingAc
 export async function getCustomerBookings(customerId: string, actor: BillingActor, query: CustomerBookingsQuery) {
   query = await scopeCustomerQueryToSalon(query, actor);
   const customer = await assertCustomerHistoryAccess(customerId, actor, query);
-  const { where, items } = await findCompletedBookings({
+  const result = await listBillingBookings({
     customerId,
     salonId: query.salonId,
     branchId: query.branchId,
@@ -1007,7 +1496,6 @@ export async function getCustomerBookings(customerId: string, actor: BillingActo
     page: query.page,
     limit: query.limit,
   }, actor);
-  const total = await prisma.booking.count({ where });
   return {
     customer: {
       id: customer.id,
@@ -1020,15 +1508,8 @@ export async function getCustomerBookings(customerId: string, actor: BillingActo
       address: customer.address,
       source: customer.salonCustomers[0]?.source ?? null,
     },
-    bookings: items,
-    pagination: {
-      page: query.page,
-      limit: query.limit,
-      total,
-      totalPages: Math.ceil(total / query.limit),
-      hasNextPage: query.page * query.limit < total,
-      hasPreviousPage: query.page > 1,
-    },
+    bookings: result.items,
+    pagination: result.pagination,
   };
 }
 
@@ -1159,8 +1640,27 @@ async function scopeCustomerQueryToSalon<T extends { salonId?: string; branchId?
   actor: BillingActor,
   accessibleSalons?: Array<{ id: string; parentId: string | null }>,
 ): Promise<T> {
-  if (query.salonId || query.branchId) return query;
   const salons = accessibleSalons ?? await getAccessibleCustomerSalons(actor);
+  if (query.salonId || query.branchId) {
+    const selected = query.branchId
+      ? salons.find(({ id }) => id === query.branchId)
+      : salons.find(({ id }) => id === query.salonId);
+    if (!selected) {
+      throw { status: 403, code: "SALON_ACCESS_DENIED", message: "The selected salon or branch is outside your billing access." };
+    }
+    const rootSalonId = selected.parentId ?? selected.id;
+    if (query.salonId) {
+      const requestedSalon = salons.find(({ id }) => id === query.salonId);
+      if (!requestedSalon || (requestedSalon.parentId ?? requestedSalon.id) !== rootSalonId) {
+        throw { status: 403, code: "SALON_ACCESS_DENIED", message: "The selected branch does not belong to the requested salon." };
+      }
+    }
+    return {
+      ...query,
+      salonId: rootSalonId,
+      branchId: selected.parentId ? selected.id : undefined,
+    };
+  }
   const selected = actor.salonId ? salons.find(({ id }) => id === actor.salonId) : undefined;
   if (actor.salonId && !selected) {
     throw { status: 403, code: "SALON_ACCESS_DENIED", message: "The selected salon is outside your billing access." };
@@ -1316,7 +1816,11 @@ export async function searchBillingCustomers(query: CustomerSearchQuery, actor: 
   const customerSalonIds = accessibleCustomerSalonIds(accessibleSalons, query);
   const bookingFilters: Prisma.BookingWhereInput[] = [
     bookingScope,
-    { status: "DONE" },
+    ...(query.salonId ? [{ salonId: query.salonId }] : []),
+    ...(query.branchId ? [{ branchId: query.branchId }] : []),
+  ];
+  const customerBookingSearchFilters: Prisma.BookingWhereInput[] = [
+    bookingScope,
     ...(query.salonId ? [{ salonId: query.salonId }] : []),
     ...(query.branchId ? [{ branchId: query.branchId }] : []),
   ];
@@ -1329,6 +1833,7 @@ export async function searchBillingCustomers(query: CustomerSearchQuery, actor: 
   const terms: Prisma.UserWhereInput[] = [];
   if (query.customerId) terms.push({ id: query.customerId });
   if (query.name) terms.push(...customerNameConditions(query.name));
+  if (query.email) terms.push({ email: { contains: query.email, mode: "insensitive" } });
   if (query.mobile) {
     const digits = normalizeMobile(query.mobile);
     terms.push({ phone: { contains: digits.slice(-10) } });
@@ -1343,7 +1848,7 @@ export async function searchBillingCustomers(query: CustomerSearchQuery, actor: 
         customerBookings: {
           some: {
             AND: [
-              ...bookingFilters,
+              ...customerBookingSearchFilters,
               {
                 OR: [
                   { id: { contains: query.search, mode: "insensitive" } },
@@ -1376,6 +1881,18 @@ export async function searchBillingCustomers(query: CustomerSearchQuery, actor: 
         ...bookingSearch,
         ...invoiceSearch,
       ],
+    });
+  }
+  if (query.bookingNumber) {
+    terms.push({
+      customerBookings: {
+        some: {
+          AND: [
+            ...customerBookingSearchFilters,
+            { bookingNumber: { contains: query.bookingNumber, mode: "insensitive" } },
+          ],
+        },
+      },
     });
   }
   const where: Prisma.UserWhereInput = {
@@ -1441,11 +1958,18 @@ export async function searchBillingCustomers(query: CustomerSearchQuery, actor: 
   const bookingAccess = isAdmin(actor.roles)
     || (await getEffectivePermissions(actor.userId, query.branchId ?? query.salonId)).includes("bookings.view");
   const [bookings, bookingContext] = await Promise.all([
-    query.mobile
-      ? searchCompletedBookings({ mobile: query.mobile, salonId: query.salonId, branchId: query.branchId }, actor)
-      : selectedCustomerId
-        ? searchCompletedBookings({ customerId: selectedCustomerId, salonId: query.salonId, branchId: query.branchId }, actor)
-        : Promise.resolve([]),
+    listBillingBookings({
+      ...(selectedCustomerId ? { customerId: selectedCustomerId } : {}),
+      ...(query.bookingNumber ? { bookingNumber: query.bookingNumber } : {}),
+      ...(query.search ? { search: query.search } : {}),
+      ...(query.name ? { name: query.name } : {}),
+      ...(query.email ? { email: query.email } : {}),
+      ...(query.mobile ? { mobile: query.mobile } : {}),
+      salonId: query.salonId,
+      branchId: query.branchId,
+      page: query.page,
+      limit: query.limit,
+    }, actor).then((result) => result.items),
     selectedCustomerId && bookingAccess
       ? getCustomerBookingContext(selectedCustomerId, actor, {
         salonId: query.salonId,
@@ -1511,7 +2035,6 @@ async function assertCustomerHistoryAccess(customerId: string, actor: BillingAct
           customerBookings: {
             some: { AND: [
               bookingScope,
-              { status: "DONE" },
               ...(query.salonId ? [{ salonId: query.salonId }] : []),
               ...(query.branchId ? [{ branchId: query.branchId }] : []),
             ] },
@@ -1711,10 +2234,11 @@ async function getCustomerBookingContext(customerId: string, actor: BillingActor
             id: true,
             name: true,
             description: true,
+            baseDuration: true,
             images: { take: 1, select: { url: true } },
           },
         },
-        combo: { select: { id: true, name: true, description: true, price: true } },
+        combo: { select: { id: true, name: true, description: true, price: true, duration: true } },
         staff: { select: { user: { select: { firstName: true, lastName: true } } } },
       },
     },
@@ -1746,6 +2270,7 @@ async function getCustomerBookingContext(customerId: string, actor: BillingActor
     bookingNumber: booking.bookingNumber,
     bookingDate: booking.bookingDate,
     bookingTime: booking.bookingDate,
+    ...getBookingAppointmentTimeFields(booking),
     bookingStatus: booking.status,
     branch: booking.branch,
     totalAmount: booking.totalAmount,
@@ -1894,7 +2419,7 @@ export async function initializeCustomerBilling(customerId: string, actor: Billi
       ? getCustomerBookingContext(customerId, actor, query)
       : Promise.resolve(null),
   ]);
-  const eligibleBookings = bookingData?.bookings ?? [];
+  const eligibleBookings = bookingData?.bookings.filter((booking) => booking.canGenerateInvoice) ?? [];
   return {
     customer: summary.customer,
     statistics: {
@@ -2048,10 +2573,42 @@ export async function getCompletedBookingForBilling(bookingId: string, actor: Bi
           staff: { include: { user: { select: { firstName: true, lastName: true } } } },
         },
       },
+      inventoryConsumption: { select: { consumedAt: true } },
+      bookingInventoryConsumptionItems: {
+        include: {
+          service: { select: { id: true, name: true } },
+          bookingService: { select: { id: true, name: true } },
+          stock: {
+            include: {
+              variant: {
+                include: {
+                  product: { include: { images: { take: 1, select: { url: true } } } },
+                },
+              },
+            },
+          },
+        },
+      },
+      extraInventoryConsumptions: {
+        include: {
+          service: { select: { id: true, name: true } },
+          bookingService: { select: { id: true, name: true } },
+          stock: {
+            include: {
+              variant: {
+                include: {
+                  product: { include: { images: { take: 1, select: { url: true } } } },
+                },
+              },
+            },
+          },
+        },
+      },
       salon: { include: { address: true, contacts: { orderBy: { isPrimary: "desc" }, take: 1 }, images: { take: 1 } } },
       branch: { select: { id: true, name: true } },
       gstConfig: {
         select: {
+          salonId: true,
           gstin: true,
           placeOfSupplyStateCode: true,
           pricingMode: true,
@@ -2059,6 +2616,7 @@ export async function getCompletedBookingForBilling(bookingId: string, actor: Bi
           sgstRate: true,
           igstRate: true,
           isActive: true,
+          isEnabled: true,
         },
       },
       payments: {
@@ -2099,11 +2657,54 @@ export async function getCompletedBookingForBilling(bookingId: string, actor: Bi
   const professionalName = booking.staff
     ? `${booking.staff.user.firstName} ${booking.staff.user.lastName ?? ""}`.trim()
     : null;
+  const inventoryUsage = {
+    finalized: Boolean(booking.inventoryConsumption?.consumedAt),
+    items: booking.bookingInventoryConsumptionItems.map((item) => ({
+      id: item.id,
+      productId: item.stock.variant.product.id,
+      productName: item.stock.variant.product.name,
+      imageUrl: item.stock.variant.product.images[0]?.url ?? null,
+      variantId: item.stock.variant.id,
+      variantName: item.stock.variant.name,
+      sku: item.stock.variant.sku,
+      stockId: item.stockId,
+      serviceId: item.serviceId,
+      serviceName: item.service.name,
+      bookingServiceId: item.bookingServiceId,
+      bookingServiceName: item.bookingService.name,
+      quantity: Number(item.quantity),
+      unit: item.unit,
+      stockQuantity: Number(item.stockQuantity),
+      stockUnit: item.stock.variant.stockUnit,
+      staffId: item.staffId,
+    })),
+    extraItems: booking.extraInventoryConsumptions.map((item) => ({
+      id: item.id,
+      productId: item.stock.variant.product.id,
+      productName: item.stock.variant.product.name,
+      imageUrl: item.stock.variant.product.images[0]?.url ?? null,
+      variantId: item.stock.variant.id,
+      variantName: item.stock.variant.name,
+      sku: item.stock.variant.sku,
+      stockId: item.stockId,
+      serviceId: item.serviceId,
+      serviceName: item.service?.name ?? null,
+      bookingServiceId: item.bookingServiceId,
+      bookingServiceName: item.bookingService?.name ?? null,
+      quantity: Number(item.quantity),
+      unit: item.unit,
+      stockQuantity: Number(item.stockQuantity),
+      stockUnit: item.stock.variant.stockUnit,
+      staffId: item.staffId,
+      reason: item.reason,
+    })),
+  };
   return {
     bookingId: booking.id,
     bookingNumber: booking.bookingNumber,
     bookingDate: booking.bookingDate,
     bookingTime: booking.bookingDate,
+    ...getBookingAppointmentTimeFields(booking),
     bookingStatus: booking.status,
     createdAt: booking.createdAt,
     bookingSource: booking.bookingSource,
@@ -2134,6 +2735,7 @@ export async function getCompletedBookingForBilling(bookingId: string, actor: Bi
       quantity: item.quantity,
       amount: Number(item.price) * item.quantity,
     })),
+    inventoryUsage,
     bookingNotes: booking.notes,
     totalAmount: booking.totalAmount,
     discount: booking.discount,
@@ -2441,6 +3043,7 @@ async function generateIndependentInvoice(
     prisma.gSTConfiguration.findFirst({
       where: { salonId: location.branchId ?? location.salonId },
       select: {
+        salonId: true,
         gstin: true,
         placeOfSupplyStateCode: true,
         pricingMode: true,
@@ -2448,14 +3051,16 @@ async function generateIndependentInvoice(
         sgstRate: true,
         igstRate: true,
         isActive: true,
+        isEnabled: true,
       },
     }),
   ]);
   if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
-  const effectiveGstConfig = gstConfig ?? (location.branchId
+  const configWithoutRates = gstConfig ?? (location.branchId
     ? await prisma.gSTConfiguration.findUnique({
       where: { salonId: location.salonId },
       select: {
+        salonId: true,
         gstin: true,
         placeOfSupplyStateCode: true,
         pricingMode: true,
@@ -2463,9 +3068,19 @@ async function generateIndependentInvoice(
         sgstRate: true,
         igstRate: true,
         isActive: true,
+        isEnabled: true,
       },
     })
     : null);
+  const effectiveGstConfig = configWithoutRates
+    ? {
+      ...configWithoutRates,
+      rates: await prisma.salonGSTRate.findMany({
+        where: { salonId: configWithoutRates.salonId },
+        select: { category: true, gstRate: true, isActive: true },
+      }),
+    }
+    : null;
 
   const requestedStaffIds = [...new Set(input.items.map((item) => item.staffId).filter((id): id is string => Boolean(id)))];
   const assignedStaff = requestedStaffIds.length
@@ -2592,14 +3207,17 @@ async function generateIndependentInvoice(
     && !permissions.includes("billing.discount.apply")) {
     throw { status: 403, code: "PERMISSION_DENIED", message: "You do not have permission to change invoice prices or discounts." };
   }
-  const taxEnabled = Boolean(effectiveGstConfig?.isActive && effectiveGstConfig.gstin);
-  if (input.applyGst && !taxEnabled) {
-    throw { status: 422, code: "GST_NOT_CONFIGURED", message: "GST can only be applied when an active GST registration is configured for this salon." };
-  }
+  const taxEnabled = Boolean(effectiveGstConfig?.isEnabled);
   await assertGstOverridePermission(actor, location.branchId ?? location.salonId, input.applyGst, taxEnabled, "billing.invoice.create");
   const applyGst = input.applyGst ?? taxEnabled;
-  assertGstTreatmentAllowed(applyGst, effectiveGstConfig);
   const taxSettings = resolveInvoiceTaxSettings(effectiveGstConfig, applyGst, input.taxType);
+  const configuredRates = new Map((effectiveGstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
+  const serviceGstRate = applyGst && configuredRates.get("SERVICE")?.isActive
+    ? Number(configuredRates.get("SERVICE")?.gstRate)
+    : 0;
+  const productGstRate = applyGst && configuredRates.get("PRODUCT")?.isActive
+    ? Number(configuredRates.get("PRODUCT")?.gstRate)
+    : 0;
   const initialPayment = input.payment;
   if (initialPayment?.method === PaymentMethod.RAZORPAY) {
     throw { status: 422, code: "USE_BOOKING_GATEWAY_PAYMENT", message: "Record an independent invoice payment using an available manual payment method." };
@@ -2643,16 +3261,47 @@ async function generateIndependentInvoice(
       input.discountPercent,
     );
     const totalDiscountCents = lineDiscountCents + manualDiscountCents;
-    const totals = calculateInvoiceTotals({
-      subtotalCents,
+    const itemizedTotals = calculateItemizedInvoiceTotals({
+      items: invoiceItems.map((item) => ({
+        itemType: item.itemType,
+        amountCents: cents(item.amount),
+        lineDiscountCents: cents(item.discountAmount),
+      })),
       discountCents: totalDiscountCents,
       couponDiscountCents,
-      cgstRate: applyGst ? Number(effectiveGstConfig?.cgstRate ?? 0) : 0,
-      sgstRate: applyGst ? Number(effectiveGstConfig?.sgstRate ?? 0) : 0,
-      igstRate: applyGst ? Number(effectiveGstConfig?.igstRate ?? 0) : 0,
+      serviceGstRate,
+      productGstRate,
       taxType: taxSettings.taxType,
       pricingMode: taxSettings.pricingMode,
     });
+    const totals = {
+      taxableAmount: itemizedTotals.taxableAmount,
+      cgstRate: itemizedTotals.cgstRate,
+      sgstRate: itemizedTotals.sgstRate,
+      igstRate: itemizedTotals.igstRate,
+      cgst: itemizedTotals.cgst,
+      sgst: itemizedTotals.sgst,
+      igst: itemizedTotals.igst,
+      totalGst: itemizedTotals.totalGst,
+      grandTotal: itemizedTotals.grandTotal,
+      serviceTaxableAmount: itemizedTotals.serviceTaxableAmount,
+      productTaxableAmount: itemizedTotals.productTaxableAmount,
+      serviceGstRate: itemizedTotals.serviceGstRate,
+      productGstRate: itemizedTotals.productGstRate,
+      serviceGst: itemizedTotals.serviceGst,
+      productGst: itemizedTotals.productGst,
+    };
+    const calculatedInvoiceItems = invoiceItems.map((item, index) => ({
+      ...item,
+      taxCategory: itemizedTotals.items[index].taxCategory,
+      gstRate: itemizedTotals.items[index].gstRate,
+      taxableAmount: itemizedTotals.items[index].taxableAmount,
+      gstAmount: itemizedTotals.items[index].gstAmount,
+      cgstAmount: itemizedTotals.items[index].cgstAmount,
+      sgstAmount: itemizedTotals.items[index].sgstAmount,
+      igstAmount: itemizedTotals.items[index].igstAmount,
+      finalAmount: itemizedTotals.items[index].finalAmount,
+    }));
     const paidCents = initialPayment ? cents(initialPayment.amount) : 0;
     if (initialPayment && (!Number.isSafeInteger(paidCents) || paidCents <= 0)) {
       throw { status: 400, code: "INVALID_PAYMENT_AMOUNT", message: "Initial payment must be a positive amount with at most two decimal places." };
@@ -2698,18 +3347,14 @@ async function generateIndependentInvoice(
         taxType: applyGst ? taxSettings.taxType : null,
         taxPricingMode: taxSettings.pricingMode,
         placeOfSupplyStateCode: applyGst ? taxSettings.placeOfSupplyStateCode : null,
-        taxCalculationSnapshot: createTaxCalculationSnapshot({
+        taxCalculationSnapshot: createItemizedTaxCalculationSnapshot({
           applyGst,
           config: effectiveGstConfig,
           taxType: taxSettings.taxType,
           pricingMode: taxSettings.pricingMode,
           placeOfSupplyStateCode: taxSettings.placeOfSupplyStateCode,
-          cgstRate: Number(effectiveGstConfig?.cgstRate ?? 0),
-          sgstRate: Number(effectiveGstConfig?.sgstRate ?? 0),
-          igstRate: Number(effectiveGstConfig?.igstRate ?? 0),
-          discountedBaseCents: subtotalCents - totalDiscountCents - couponDiscountCents,
-          items: invoiceItems,
-          totals,
+          items: calculatedInvoiceItems,
+          totals: itemizedTotals,
         }),
         couponId: coupon?.id ?? null,
         couponCode: coupon?.code ?? null,
@@ -2721,7 +3366,7 @@ async function generateIndependentInvoice(
         originalGrandTotal: totals.grandTotal,
         amountPaid,
         balanceDue,
-        items: { create: invoiceItems },
+        items: { create: calculatedInvoiceItems },
       },
       include: { items: { orderBy: { createdAt: "asc" } } },
     });
@@ -2783,6 +3428,7 @@ async function generateBookingInvoice(
           branch: { select: { id: true, name: true } },
           gstConfig: {
             select: {
+              salonId: true,
               gstin: true,
               placeOfSupplyStateCode: true,
               pricingMode: true,
@@ -2790,6 +3436,7 @@ async function generateBookingInvoice(
               sgstRate: true,
               igstRate: true,
               isActive: true,
+              isEnabled: true,
             },
           },
           payments: {
@@ -2801,6 +3448,22 @@ async function generateBookingInvoice(
         },
       });
       if (!booking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+      const gstConfigWithoutRates = booking.gstConfig
+        ?? await tx.gSTConfiguration.findUnique({
+          where: { salonId: booking.branchId ?? booking.salonId },
+        })
+        ?? (booking.branchId
+          ? await tx.gSTConfiguration.findUnique({ where: { salonId: booking.salonId } })
+          : null);
+      const invoiceGstConfig = gstConfigWithoutRates
+        ? {
+          ...gstConfigWithoutRates,
+          rates: await tx.salonGSTRate.findMany({
+            where: { salonId: gstConfigWithoutRates.salonId },
+            select: { category: true, gstRate: true, isActive: true },
+          }),
+        }
+        : null;
       const existingInvoice = await tx.billingInvoice.findUnique({
         where: { bookingId },
         select: { id: true },
@@ -2988,24 +3651,58 @@ async function generateBookingInvoice(
           throw { status: 403, code: "PERMISSION_DENIED", message: "You do not have permission to change invoice prices or discounts." };
         }
       }
-      const taxEnabled = Boolean(booking.gstConfig?.isActive && booking.gstConfig.gstin);
-      if (input.applyGst && !taxEnabled) {
-        throw { status: 422, code: "GST_NOT_CONFIGURED", message: "GST can only be applied when an active GST registration is configured for this salon." };
-      }
+      const taxEnabled = Boolean(invoiceGstConfig?.isEnabled);
       await assertGstOverridePermission(actor, booking.branchId ?? booking.salonId, input.applyGst, taxEnabled, "billing.invoice.create");
       const applyGst = input.applyGst ?? taxEnabled;
-      assertGstTreatmentAllowed(applyGst, booking.gstConfig);
-      const taxSettings = resolveInvoiceTaxSettings(booking.gstConfig, applyGst, input.taxType);
-      const totals = calculateInvoiceTotals({
-        subtotalCents,
+      const taxSettings = resolveInvoiceTaxSettings(invoiceGstConfig, applyGst, input.taxType);
+      const configuredRates = new Map((invoiceGstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
+      const serviceGstRate = applyGst && configuredRates.get("SERVICE")?.isActive
+        ? Number(configuredRates.get("SERVICE")?.gstRate)
+        : 0;
+      const productGstRate = applyGst && configuredRates.get("PRODUCT")?.isActive
+        ? Number(configuredRates.get("PRODUCT")?.gstRate)
+        : 0;
+      const itemizedTotals = calculateItemizedInvoiceTotals({
+        items: invoiceItems.map((item) => ({
+          itemType: item.itemType,
+          amountCents: cents(item.amount),
+          lineDiscountCents: cents(item.discountAmount),
+        })),
         discountCents: manualDiscountCents,
         couponDiscountCents,
-        cgstRate: applyGst ? Number(booking.gstConfig?.cgstRate ?? 0) : 0,
-        sgstRate: applyGst ? Number(booking.gstConfig?.sgstRate ?? 0) : 0,
-        igstRate: applyGst ? Number(booking.gstConfig?.igstRate ?? 0) : 0,
+        serviceGstRate,
+        productGstRate,
         taxType: taxSettings.taxType,
         pricingMode: taxSettings.pricingMode,
       });
+      const totals = {
+        taxableAmount: itemizedTotals.taxableAmount,
+        cgstRate: itemizedTotals.cgstRate,
+        sgstRate: itemizedTotals.sgstRate,
+        igstRate: itemizedTotals.igstRate,
+        cgst: itemizedTotals.cgst,
+        sgst: itemizedTotals.sgst,
+        igst: itemizedTotals.igst,
+        totalGst: itemizedTotals.totalGst,
+        grandTotal: itemizedTotals.grandTotal,
+        serviceTaxableAmount: itemizedTotals.serviceTaxableAmount,
+        productTaxableAmount: itemizedTotals.productTaxableAmount,
+        serviceGstRate: itemizedTotals.serviceGstRate,
+        productGstRate: itemizedTotals.productGstRate,
+        serviceGst: itemizedTotals.serviceGst,
+        productGst: itemizedTotals.productGst,
+      };
+      const calculatedInvoiceItems = invoiceItems.map((item, index) => ({
+        ...item,
+        taxCategory: itemizedTotals.items[index].taxCategory,
+        gstRate: itemizedTotals.items[index].gstRate,
+        taxableAmount: itemizedTotals.items[index].taxableAmount,
+        gstAmount: itemizedTotals.items[index].gstAmount,
+        cgstAmount: itemizedTotals.items[index].cgstAmount,
+        sgstAmount: itemizedTotals.items[index].sgstAmount,
+        igstAmount: itemizedTotals.items[index].igstAmount,
+        finalAmount: itemizedTotals.items[index].finalAmount,
+      }));
       const grandTotal = totals.grandTotal;
       const initialPayment = input.payment;
       if (initialPayment?.method === PaymentMethod.RAZORPAY) {
@@ -3054,25 +3751,21 @@ async function generateBookingInvoice(
           salonPhone: salonContact ? `${salonContact.countryCode}${salonContact.phone}` : null,
           salonEmail: salonContact?.email ?? null,
           salonLogo: booking.salon.images[0]?.url ?? null,
-          salonGstin: booking.gstConfig?.gstin ?? null,
+          salonGstin: invoiceGstConfig?.gstin ?? null,
           branchName: booking.branch?.name ?? null,
           staffName,
           taxMode: applyGst ? "GST" : "NON_GST",
           taxType: applyGst ? taxSettings.taxType : null,
           taxPricingMode: taxSettings.pricingMode,
           placeOfSupplyStateCode: applyGst ? taxSettings.placeOfSupplyStateCode : null,
-          taxCalculationSnapshot: createTaxCalculationSnapshot({
+          taxCalculationSnapshot: createItemizedTaxCalculationSnapshot({
             applyGst,
-            config: booking.gstConfig,
+            config: invoiceGstConfig,
             taxType: taxSettings.taxType,
             pricingMode: taxSettings.pricingMode,
             placeOfSupplyStateCode: taxSettings.placeOfSupplyStateCode,
-            cgstRate: Number(booking.gstConfig?.cgstRate ?? 0),
-            sgstRate: Number(booking.gstConfig?.sgstRate ?? 0),
-            igstRate: Number(booking.gstConfig?.igstRate ?? 0),
-            discountedBaseCents: subtotalCents - manualDiscountCents - couponDiscountCents,
-            items: invoiceItems,
-            totals,
+            items: calculatedInvoiceItems,
+            totals: itemizedTotals,
           }),
           couponId: booking.coupon?.id ?? null,
           couponCode: booking.coupon?.code ?? null,
@@ -3082,7 +3775,7 @@ async function generateBookingInvoice(
           ...totals,
           originalGrandTotal: grandTotal,
           balanceDue: grandTotal,
-          items: { create: invoiceItems },
+          items: { create: calculatedInvoiceItems },
         },
         include: { items: true },
       });
@@ -3387,12 +4080,18 @@ export async function getBillingGSTConfiguration(actor: BillingActor) {
     ? await prisma.gSTConfiguration.findUnique({ where: { salonId: location.branchId } })
     : null;
   const config = branchConfig ?? await prisma.gSTConfiguration.findUnique({ where: { salonId: location.salonId } });
+  const rates = config
+    ? await prisma.salonGSTRate.findMany({ where: { salonId: config.salonId }, orderBy: { category: "asc" } })
+    : [];
   return {
     salonId: location.salonId,
     branchId: location.branchId,
-    configured: Boolean(config?.isActive && config.gstin),
+    configured: Boolean(config?.isEnabled),
     registrationType: config?.gstin ? "REGISTERED" : "UNREGISTERED",
-    config,
+    config: config ? {
+      ...config,
+      rates: rates.map((rate) => ({ ...rate, gstRate: Number(rate.gstRate) })),
+    } : null,
   };
 }
 
@@ -4280,77 +4979,84 @@ export async function reviseInvoice(
         couponDiscountCents = coupon.discountCents;
       }
     }
-    let taxMode = current.taxMode;
-    let taxType: "CGST_SGST" | "IGST" = Number(current.igstRate) > 0 ? "IGST" : "CGST_SGST";
-    let pricingMode: "INCLUSIVE" | "EXCLUSIVE" = current.taxPricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE";
-    let placeOfSupplyStateCode = current.placeOfSupplyStateCode;
-    let cgstRate = Number(current.cgstRate);
-    let sgstRate = Number(current.sgstRate);
-    let igstRate = Number(current.igstRate);
-    let taxConfigSnapshot: { gstin: string | null } | null = current.salonGstin
-      ? { gstin: current.salonGstin }
-      : null;
-    if (input.applyGst !== undefined || input.taxType !== undefined) {
-      const locationId = current.branchId ?? current.salonId;
-      const localConfig = await tx.gSTConfiguration.findUnique({ where: { salonId: locationId } });
-      const gstConfig = localConfig ?? (current.branchId
-        ? await tx.gSTConfiguration.findUnique({ where: { salonId: current.salonId } })
-        : null);
-      taxConfigSnapshot = gstConfig;
-      const configuredGst = Boolean(gstConfig?.isActive && gstConfig.gstin);
-      const applyGst = input.applyGst ?? current.taxMode === "GST";
-      if (applyGst && !configuredGst) {
-        throw { status: 422, code: "GST_NOT_CONFIGURED", message: "GST can only be applied when an active GST registration is configured for this salon." };
+    const locationId = current.branchId ?? current.salonId;
+    const localConfig = await tx.gSTConfiguration.findUnique({ where: { salonId: locationId } });
+    const gstConfigWithoutRates = localConfig ?? (current.branchId
+      ? await tx.gSTConfiguration.findUnique({ where: { salonId: current.salonId } })
+      : null);
+    const gstConfig = gstConfigWithoutRates
+      ? {
+        ...gstConfigWithoutRates,
+        rates: await tx.salonGSTRate.findMany({
+          where: { salonId: gstConfigWithoutRates.salonId },
+          select: { category: true, gstRate: true, isActive: true },
+        }),
       }
-      await assertGstOverridePermission(actor, locationId, applyGst, configuredGst);
-      assertGstTreatmentAllowed(applyGst, gstConfig);
-      const settings = resolveInvoiceTaxSettings(gstConfig, applyGst, input.taxType);
-      taxMode = applyGst ? "GST" : "NON_GST";
-      taxType = settings.taxType;
-      pricingMode = settings.pricingMode;
-      placeOfSupplyStateCode = applyGst ? settings.placeOfSupplyStateCode : null;
-      cgstRate = applyGst ? Number(gstConfig?.cgstRate ?? 0) : 0;
-      sgstRate = applyGst ? Number(gstConfig?.sgstRate ?? 0) : 0;
-      igstRate = applyGst ? Number(gstConfig?.igstRate ?? 0) : 0;
-    }
-    const totals = calculateInvoiceTotals({
-      subtotalCents,
+      : null;
+    const configuredGst = Boolean(gstConfig?.isEnabled);
+    const applyGst = input.applyGst ?? (current.taxMode === "GST" && configuredGst);
+    await assertGstOverridePermission(actor, locationId, input.applyGst, configuredGst);
+    const taxSettings = resolveInvoiceTaxSettings(gstConfig, applyGst, input.taxType);
+    const configuredRates = new Map((gstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
+    const itemizedTotals = calculateItemizedInvoiceTotals({
+      items: current.items.map((item) => ({
+        itemType: item.itemType,
+        amountCents: cents(item.amount),
+        lineDiscountCents: cents(item.discountAmount),
+      })),
       discountCents,
       couponDiscountCents,
-      cgstRate,
-      sgstRate,
-      igstRate,
-      taxType,
-      pricingMode,
+      serviceGstRate: applyGst && configuredRates.get("SERVICE")?.isActive
+        ? Number(configuredRates.get("SERVICE")?.gstRate)
+        : 0,
+      productGstRate: applyGst && configuredRates.get("PRODUCT")?.isActive
+        ? Number(configuredRates.get("PRODUCT")?.gstRate)
+        : 0,
+      taxType: taxSettings.taxType,
+      pricingMode: taxSettings.pricingMode,
     });
-    const taxSnapshotItems = await tx.billingInvoiceItem.findMany({
-      where: { invoiceId, status: "ACTIVE" },
-      select: {
-        id: true,
-        itemType: true,
-        serviceName: true,
-        serviceId: true,
-        productId: true,
-        sku: true,
-        quantity: true,
-        unitPrice: true,
-        amount: true,
-        discountAmount: true,
-      },
+    const totals = {
+      taxableAmount: itemizedTotals.taxableAmount,
+      cgstRate: itemizedTotals.cgstRate,
+      sgstRate: itemizedTotals.sgstRate,
+      igstRate: itemizedTotals.igstRate,
+      cgst: itemizedTotals.cgst,
+      sgst: itemizedTotals.sgst,
+      igst: itemizedTotals.igst,
+      totalGst: itemizedTotals.totalGst,
+      grandTotal: itemizedTotals.grandTotal,
+      serviceTaxableAmount: itemizedTotals.serviceTaxableAmount,
+      productTaxableAmount: itemizedTotals.productTaxableAmount,
+      serviceGstRate: itemizedTotals.serviceGstRate,
+      productGstRate: itemizedTotals.productGstRate,
+      serviceGst: itemizedTotals.serviceGst,
+      productGst: itemizedTotals.productGst,
+    };
+    const taxCalculationSnapshot = createItemizedTaxCalculationSnapshot({
+      applyGst,
+      config: gstConfig,
+      taxType: taxSettings.taxType,
+      pricingMode: taxSettings.pricingMode,
+      placeOfSupplyStateCode: taxSettings.placeOfSupplyStateCode,
+      items: current.items,
+      totals: itemizedTotals,
     });
-    const taxCalculationSnapshot = createTaxCalculationSnapshot({
-      applyGst: taxMode === "GST",
-      config: taxConfigSnapshot,
-      taxType,
-      pricingMode,
-      placeOfSupplyStateCode,
-      cgstRate,
-      sgstRate,
-      igstRate,
-      discountedBaseCents: subtotalCents - discountCents - couponDiscountCents,
-      items: taxSnapshotItems,
-      totals,
-    });
+    for (const [index, item] of current.items.entries()) {
+      const lineTax = itemizedTotals.items[index];
+      await tx.billingInvoiceItem.update({
+        where: { id: item.id },
+        data: {
+          taxCategory: lineTax.taxCategory,
+          gstRate: lineTax.gstRate,
+          taxableAmount: lineTax.taxableAmount,
+          gstAmount: lineTax.gstAmount,
+          cgstAmount: lineTax.cgstAmount,
+          sgstAmount: lineTax.sgstAmount,
+          igstAmount: lineTax.igstAmount,
+          finalAmount: lineTax.finalAmount,
+        },
+      });
+    }
     if (cents(totals.grandTotal) < cents(current.amountPaid)) {
       throw { status: 409, code: "INVOICE_CREDIT_REQUIRED", message: "The revised total is below the amount already paid. Use the refund or customer-credit workflow before revising this invoice." };
     }
@@ -4363,10 +5069,10 @@ export async function reviseInvoice(
         couponCode,
         couponDiscount: fromCents(couponDiscountCents),
         revisionNumber: nextRevisionNumber,
-        taxMode,
-        taxType: taxMode === "GST" ? taxType : null,
-        taxPricingMode: pricingMode,
-        placeOfSupplyStateCode,
+        taxMode: applyGst ? "GST" : "NON_GST",
+        taxType: applyGst ? taxSettings.taxType : null,
+        taxPricingMode: taxSettings.pricingMode,
+        placeOfSupplyStateCode: applyGst ? taxSettings.placeOfSupplyStateCode : null,
         taxCalculationSnapshot,
         ...totals,
       },

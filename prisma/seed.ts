@@ -210,6 +210,11 @@ async function main() {
         { action: "billing.payment.collect", description: "Collect invoice payments" },
         { action: "billing.payment.refund", description: "Refund invoice payments" },
         { action: "billing.reports.view", description: "View billing reports" },
+        { action: "gst.view", description: "View salon GST configuration" },
+        { action: "gst.create", description: "Create salon GST rates" },
+        { action: "gst.edit", description: "Edit salon GST rates" },
+        { action: "gst.delete", description: "Deactivate salon GST rates" },
+        { action: "gst.settings.manage", description: "Manage salon GST settings" },
         { action: "booking-finance.view", description: "View booking financial transactions and settlements" },
         { action: "payment-wallet.overview.view", description: "View payment and wallet overview" },
         { action: "payment-wallet.payments.view", description: "View booking payments" },
@@ -418,6 +423,7 @@ async function main() {
             "billing.invoice.download", "billing.invoice.print", "billing.invoice.share", "billing.payment.collect",
             "billing.payment.refund", "billing.reports.view",
         ] },
+        { label: 'GST Configuration', path: '/gst/configuration', icon: 'ReceiptIndianRupee', order: 11, permissions: ['gst.view'] },
         { label: 'Leads', path: '/leads', icon: 'UserPlus', order: 10, permissions: ["leads.view"] },
         { label: 'Access Control', path: '/access-control', icon: 'Shield', order: 11, permissions: ["access-control.view"] },
         { label: 'Settings', path: '/settings', icon: 'Settings', order: 12, permissions: ["settings.view"] },
@@ -480,6 +486,42 @@ async function main() {
                     update: {},
                     create: { planId: plan.id, menuId: billingMenu.id, userType, enabled: true },
                 });
+            }
+        }
+
+        const gstMenu = await prisma.menu.findFirst({
+            where: { path: '/gst/configuration', parentId: null },
+            select: { id: true },
+        });
+        if (gstMenu) {
+            const plans = await prisma.subscriptionPlan.findMany({ select: { id: true } });
+            const gstPermissions = await prisma.permission.findMany({
+                where: { action: { startsWith: 'gst.' } },
+                select: { id: true },
+            });
+            for (const plan of plans) {
+                for (const permission of gstPermissions) {
+                    for (const userType of ['VENDOR', 'STAFF'] as const) {
+                        await prisma.subscriptionPlanPermission.upsert({
+                            where: {
+                                planId_permissionId_userType: {
+                                    planId: plan.id,
+                                    permissionId: permission.id,
+                                    userType,
+                                },
+                            },
+                            update: {},
+                            create: { planId: plan.id, permissionId: permission.id, userType },
+                        });
+                    }
+                }
+                for (const userType of ['VENDOR', 'STAFF'] as const) {
+                    await prisma.subscriptionPlanMenu.upsert({
+                        where: { planId_menuId_userType: { planId: plan.id, menuId: gstMenu.id, userType } },
+                        update: { enabled: true },
+                        create: { planId: plan.id, menuId: gstMenu.id, userType, enabled: true },
+                    });
+                }
             }
         }
     }
@@ -934,11 +976,19 @@ async function main() {
         await prisma.gSTConfiguration.create({
             data: {
                 salonId: s.id,
+                businessName: s.name,
                 cgstRate: 9.0,
                 sgstRate: 9.0,
                 igstRate: 18.0,
                 isActive: true,
+                isEnabled: true,
             }
+        });
+        await prisma.salonGSTRate.createMany({
+            data: [
+                { salonId: s.id, category: "SERVICE", gstRate: 5, isActive: true },
+                { salonId: s.id, category: "PRODUCT", gstRate: 18, isActive: true },
+            ],
         });
     }
 

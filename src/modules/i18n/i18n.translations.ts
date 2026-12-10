@@ -3,7 +3,7 @@ import logger from "../../infrastructure/logger/logger";
 export const supportedLanguages = [
     { code: "en", name: "English", nativeName: "English", enabled: true },
     { code: "hi", name: "Hindi", nativeName: "हिन्दी", enabled: true },
-    { code: "hi-en", name: "Hinglish", nativeName: "Hinglish", enabled: true },
+    { code: "hi-Latn", name: "Hinglish", nativeName: "Hinglish", enabled: true },
 ] as const;
 
 export type SupportedLanguage = typeof supportedLanguages[number]["code"];
@@ -333,7 +333,7 @@ const sharedTranslations = {
         "navigation.settings": "सेटिंग्स",
         "navigation.menus_fetched": "मेनू सफलतापूर्वक प्राप्त किए गए।",
     },
-    "hi-en": {
+    "hi-Latn": {
         "common.save": "Save Karein",
         "common.cancel": "Cancel Karein",
         "common.delete": "Delete Karein",
@@ -594,8 +594,8 @@ const translations: Record<SupportedLanguage, TranslationMap> = {
         "navigation.categories": "श्रेणियाँ",
         "navigation.brands": "ब्रांड",
     },
-    "hi-en": {
-        ...sharedTranslations["hi-en"],
+    "hi-Latn": {
+        ...sharedTranslations["hi-Latn"],
         "common.language": "Language",
         "common.language_changed": "Language successfully change ho gayi hai.",
         "common.loading": "Load ho raha hai...",
@@ -645,16 +645,30 @@ const translations: Record<SupportedLanguage, TranslationMap> = {
     },
 };
 
-export const languageFromDatabase = (language: string | null | undefined): SupportedLanguage => {
-    if (language === "hi_en") return "hi-en";
-    return isSupportedLanguage(language) ? language : "en";
-};
+export const languageFromDatabase = (language: string | null | undefined): SupportedLanguage =>
+    normalizeSupportedLanguage(language) ?? "en";
 
 export const languageToDatabase = (language: SupportedLanguage): "en" | "hi" | "hi_en" =>
-    language === "hi-en" ? "hi_en" : language;
+    language === "hi-Latn" ? "hi_en" : language;
 
 export const isSupportedLanguage = (value: unknown): value is SupportedLanguage =>
     typeof value === "string" && supportedLanguages.some(({ code }) => code === value);
+
+export const normalizeSupportedLanguage = (value: unknown): SupportedLanguage | undefined => {
+    if (typeof value !== "string") return undefined;
+    const language = value.trim().toLowerCase();
+    if (language === "en" || language.startsWith("en-")) return "en";
+    if (
+        language === "hi-latn"
+        || language.startsWith("hi-latn-")
+        || language === "hi-en"
+        || language === "hi_en"
+    ) {
+        return "hi-Latn";
+    }
+    if (language === "hi" || language.startsWith("hi-")) return "hi";
+    return undefined;
+};
 
 export const translate = (
     language: SupportedLanguage,
@@ -663,8 +677,7 @@ export const translate = (
     variables?: TranslationVariables,
 ): string => {
     if (!translations[language][key]) reportMissingTranslation(language, key);
-    const text = translations[language][key]
-        ?? (language === "hi-en" ? key : translations.en[key] ?? fallback ?? key);
+    const text = translations[language][key] ?? translations.en[key] ?? fallback ?? "Translation unavailable";
     return interpolate(text, variables);
 };
 
@@ -672,7 +685,7 @@ const missingTranslationWarnings = new Set<string>();
 const runtimeMissingTranslations: Record<SupportedLanguage, Set<string>> = {
     en: new Set(),
     hi: new Set(),
-    "hi-en": new Set(),
+    "hi-Latn": new Set(),
 };
 const reportMissingTranslation = (language: SupportedLanguage, key: string): void => {
     const warningKey = `${language}:${key}`;
@@ -776,7 +789,7 @@ export const addMenuTranslations = <T extends { label?: unknown; children?: unkn
         ...menu,
         key: typeof existingKey === "string" ? existingKey : menuKey,
         translationKey,
-        localizedLabel: t(translationKey),
+        localizedLabel: t(translationKey, menu.label),
         ...(Array.isArray(menu.children) ? { children } : {}),
     };
 };

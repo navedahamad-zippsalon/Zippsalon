@@ -2,25 +2,56 @@ import { prisma } from "../../infrastructure/database/prisma";
 import { BookingSource } from "@prisma/client";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { getEffectivePermissions } from "../rbac/rbac.service";
-import { updateGSTConfigSchema } from "../../validators/gst";
-import { calculateInvoiceTotals } from "../billing/billing-calculation";
+import {
+  gstCalculateSchema,
+  gstConfigCreateSchema,
+  gstConfigUpdateSchema,
+  gstRateCreateSchema,
+  gstRateUpdateSchema,
+  updateGSTConfigSchema,
+} from "../../validators/gst";
+import { calculateInvoiceTotals, calculateItemizedInvoiceTotals } from "../billing/billing-calculation";
 
 type GSTActor = { userId: string; roles: string[] };
 type GSTConfigInput = ReturnType<typeof updateGSTConfigSchema.parse>;
+type GSTConfigCreateInput = ReturnType<typeof gstConfigCreateSchema.parse>;
+type GSTConfigUpdateInput = ReturnType<typeof gstConfigUpdateSchema.parse>;
+type GSTRateCreateInput = ReturnType<typeof gstRateCreateSchema.parse>;
+type GSTRateUpdateInput = ReturnType<typeof gstRateUpdateSchema.parse>;
 
 const isAdmin = (roles: string[]) => roles.includes("ADMIN") || roles.includes("SUPER_ADMIN");
 
-async function assertGSTConfigAccess(salonId: string, actor: GSTActor, canEdit = false) {
+const DEFAULT_GST_RATES = { SERVICE: 5, PRODUCT: 18 } as const;
+
+async function assertGSTConfigAccess(salonId: string, actor: GSTActor, permission?: string) {
   if (isAdmin(actor.roles)) return;
   if (!await hasSalonPermission(salonId, actor.userId, actor.roles)) {
     throw { status: 403, code: "SALON_ACCESS_DENIED", message: "You do not have access to this salon's GST configuration." };
   }
-  if (canEdit) {
+  if (permission) {
     const permissions = await getEffectivePermissions(actor.userId, salonId);
-    if (!permissions.includes("billing.invoice.edit")) {
-      throw { status: 403, code: "PERMISSION_DENIED", message: "You do not have permission to change this salon's GST configuration." };
+    if (!permissions.includes(permission)) {
+      throw { status: 403, code: "PERMISSION_DENIED", message: "You do not have permission to manage this salon's GST configuration." };
     }
   }
+}
+
+function configResponse(config: Awaited<ReturnType<typeof loadGSTConfig>>) {
+  if (!config) return null;
+  const { salon, ...settings } = config;
+  return {
+    ...settings,
+    isGstRegistered: Boolean(settings.gstin),
+    stateCode: settings.placeOfSupplyStateCode ?? settings.gstin?.slice(0, 2) ?? null,
+    rates: salon.gstRates.map((rate) => ({ ...rate, gstRate: Number(rate.gstRate) })),
+  };
+}
+
+async function loadGSTConfig(salonId: string) {
+  return prisma.gSTConfiguration.findUnique({
+    where: { salonId },
+    include: { salon: { include: { gstRates: { orderBy: { category: "asc" } } } } },
+  });
 }
 
 const gstService = {
@@ -29,23 +60,31 @@ const gstService = {
    */
   async getOrCreateGSTConfig(salonId: string, actor?: GSTActor) {
     if (actor) await assertGSTConfigAccess(salonId, actor);
-    let config = await prisma.gSTConfiguration.findUnique({
-      where: { salonId },
-    });
-
-    if (!config) {
-      config = await prisma.gSTConfiguration.create({
-        data: {
+    const salon = await prisma.salon.findUnique({ where: { id: salonId }, select: { name: true } });
+    if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
+    await prisma.$transaction(async (tx) => {
+      await tx.gSTConfiguration.upsert({
+        where: { salonId },
+        create: {
           salonId,
-          cgstRate: 9.0,
-          sgstRate: 9.0,
-          igstRate: 18.0,
+          businessName: salon.name,
+          cgstRate: 9,
+          sgstRate: 9,
+          igstRate: 18,
           isActive: true,
+          isEnabled: true,
         },
+        update: {},
       });
-    }
-
-    return config;
+      for (const [category, gstRate] of Object.entries(DEFAULT_GST_RATES) as Array<["SERVICE" | "PRODUCT", number]>) {
+        await tx.salonGSTRate.upsert({
+          where: { salonId_category: { salonId, category } },
+          create: { salonId, category, gstRate, isActive: true },
+          update: {},
+        });
+      }
+    });
+    return configResponse(await loadGSTConfig(salonId));
   },
 
   /**
@@ -53,22 +92,23 @@ const gstService = {
    */
   async getGSTConfig(salonId: string, actor?: GSTActor) {
     if (actor) await assertGSTConfigAccess(salonId, actor);
-    return prisma.gSTConfiguration.findUnique({
-      where: { salonId },
-    });
+    return configResponse(await loadGSTConfig(salonId));
   },
 
   /**
    * Update GST configuration
    */
   async updateGSTConfig(salonId: string, payload: GSTConfigInput, actor?: GSTActor) {
-    if (actor) await assertGSTConfigAccess(salonId, actor, true);
+    if (actor) await assertGSTConfigAccess(salonId, actor, "gst.settings.manage");
     const { gstin, placeOfSupplyStateCode, pricingMode, cgstRate, sgstRate, igstRate, isActive } = payload;
 
-    const config = await prisma.gSTConfiguration.upsert({
+    const salon = await prisma.salon.findUnique({ where: { id: salonId }, select: { name: true } });
+    if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
+    await prisma.gSTConfiguration.upsert({
       where: { salonId },
       create: {
         salonId,
+        businessName: salon.name,
         gstin,
         placeOfSupplyStateCode,
         pricingMode,
@@ -76,6 +116,7 @@ const gstService = {
         sgstRate: sgstRate ?? 9.0,
         igstRate: igstRate ?? 18.0,
         isActive: isActive !== undefined ? isActive : true,
+        isEnabled: isActive !== undefined ? isActive : true,
       },
       update: {
         ...(gstin !== undefined && { gstin }),
@@ -85,10 +126,165 @@ const gstService = {
         ...(sgstRate !== undefined && { sgstRate }),
         ...(igstRate !== undefined && { igstRate }),
         ...(isActive !== undefined && { isActive }),
+        ...(isActive !== undefined && { isEnabled: isActive }),
       },
     });
 
-    return config;
+    return configResponse(await loadGSTConfig(salonId));
+  },
+
+  async saveSalonGSTConfig(salonId: string, payload: GSTConfigCreateInput | GSTConfigUpdateInput, actor: GSTActor) {
+    await assertGSTConfigAccess(salonId, actor, "gst.settings.manage");
+    const salon = await prisma.salon.findUnique({ where: { id: salonId }, select: { name: true } });
+    if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
+    const configValues = {
+      ...(payload.businessName !== undefined && { businessName: payload.businessName }),
+      ...(payload.businessAddress !== undefined && { businessAddress: payload.businessAddress }),
+      ...(payload.businessState !== undefined && { businessState: payload.businessState }),
+      ...(payload.gstin !== undefined && { gstin: payload.gstin }),
+      ...(payload.placeOfSupplyStateCode !== undefined && { placeOfSupplyStateCode: payload.placeOfSupplyStateCode }),
+      ...(payload.pricingMode !== undefined && { pricingMode: payload.pricingMode }),
+      ...(payload.isEnabled !== undefined && { isEnabled: payload.isEnabled }),
+      ...(payload.isEnabled !== undefined && { isActive: payload.isEnabled }),
+    };
+    await prisma.gSTConfiguration.upsert({
+      where: { salonId },
+      create: {
+        salonId,
+        businessName: payload.businessName ?? salon.name,
+        businessAddress: payload.businessAddress ?? null,
+        businessState: payload.businessState ?? null,
+        gstin: payload.gstin ?? null,
+        placeOfSupplyStateCode: payload.placeOfSupplyStateCode ?? null,
+        pricingMode: payload.pricingMode ?? "EXCLUSIVE",
+        isEnabled: payload.isEnabled ?? true,
+        isActive: payload.isEnabled ?? true,
+        cgstRate: 9,
+        sgstRate: 9,
+        igstRate: 18,
+      },
+      update: configValues,
+    });
+    await this.getOrCreateGSTConfig(salonId);
+    return configResponse(await loadGSTConfig(salonId));
+  },
+
+  async toggleSalonGSTConfig(salonId: string, isEnabled: boolean, actor: GSTActor) {
+    await assertGSTConfigAccess(salonId, actor, "gst.settings.manage");
+    await this.getOrCreateGSTConfig(salonId);
+    const config = await prisma.gSTConfiguration.update({
+      where: { salonId },
+      data: { isEnabled, isActive: isEnabled },
+    });
+    return configResponse(await loadGSTConfig(config.salonId));
+  },
+
+  async listGSTRates(salonId: string, actor: GSTActor) {
+    await assertGSTConfigAccess(salonId, actor);
+    await this.getOrCreateGSTConfig(salonId);
+    return (await prisma.salonGSTRate.findMany({
+      where: { salonId },
+      orderBy: { category: "asc" },
+    })).map((rate) => ({ ...rate, gstRate: Number(rate.gstRate) }));
+  },
+
+  async createGSTRate(payload: GSTRateCreateInput, actor: GSTActor) {
+    await assertGSTConfigAccess(payload.salonId, actor, "gst.create");
+    await this.getOrCreateGSTConfig(payload.salonId);
+    const rate = await prisma.salonGSTRate.upsert({
+      where: { salonId_category: { salonId: payload.salonId, category: payload.category } },
+      create: {
+        salonId: payload.salonId,
+        category: payload.category,
+        gstRate: payload.gstRate,
+        isActive: payload.isActive ?? true,
+      },
+      update: { gstRate: payload.gstRate, ...(payload.isActive !== undefined && { isActive: payload.isActive }) },
+    });
+    return { ...rate, gstRate: Number(rate.gstRate) };
+  },
+
+  async updateGSTRate(rateId: string, payload: GSTRateUpdateInput, actor: GSTActor) {
+    await assertGSTConfigAccess(payload.salonId, actor, "gst.edit");
+    const existing = await prisma.salonGSTRate.findFirst({ where: { id: rateId, salonId: payload.salonId } });
+    if (!existing) throw { status: 404, code: "GST_RATE_NOT_FOUND", message: "GST rate not found for this salon." };
+    const rate = await prisma.salonGSTRate.update({
+      where: { id: rateId },
+      data: {
+        ...(payload.category !== undefined && { category: payload.category }),
+        ...(payload.gstRate !== undefined && { gstRate: payload.gstRate }),
+        ...(payload.isActive !== undefined && { isActive: payload.isActive }),
+      },
+    });
+    return { ...rate, gstRate: Number(rate.gstRate) };
+  },
+
+  async deactivateGSTRate(rateId: string, salonId: string, actor: GSTActor) {
+    await assertGSTConfigAccess(salonId, actor, "gst.delete");
+    const existing = await prisma.salonGSTRate.findFirst({ where: { id: rateId, salonId } });
+    if (!existing) throw { status: 404, code: "GST_RATE_NOT_FOUND", message: "GST rate not found for this salon." };
+    const rate = await prisma.salonGSTRate.update({ where: { id: rateId }, data: { isActive: false } });
+    return { ...rate, gstRate: Number(rate.gstRate) };
+  },
+
+  async calculateConfiguredGST(payload: ReturnType<typeof gstCalculateSchema.parse>, actor: GSTActor) {
+    const config = await this.getOrCreateGSTConfig(payload.salonId, actor);
+    const rates = new Map(config?.rates.map((rate) => [rate.category, rate]) ?? []);
+    const serviceRate = config?.isEnabled && rates.get("SERVICE")?.isActive
+      ? Number(rates.get("SERVICE")?.gstRate)
+      : 0;
+    const productRate = config?.isEnabled && rates.get("PRODUCT")?.isActive
+      ? Number(rates.get("PRODUCT")?.gstRate)
+      : 0;
+    const registeredState = config?.gstin?.slice(0, 2);
+    const supplyState = config?.placeOfSupplyStateCode ?? registeredState;
+    const taxType = registeredState && supplyState
+      ? registeredState === supplyState ? "CGST_SGST" : "IGST"
+      : payload.taxType ?? "CGST_SGST";
+    if (payload.taxType && (registeredState && supplyState) && payload.taxType !== taxType) {
+      throw { status: 422, code: "GST_TAX_TYPE_MISMATCH", message: "The requested GST type does not match the configured place of supply." };
+    }
+    const lineItems = payload.items.map((item) => ({
+      itemType: item.category,
+      amountCents: Math.round(item.amount * 100),
+      lineDiscountCents: Math.round((item.discountAmount ?? 0) * 100),
+    }));
+    const discountCents = Math.round(payload.discountAmount * 100);
+    const couponDiscountCents = Math.round(payload.couponDiscountAmount * 100);
+    const totals = calculateItemizedInvoiceTotals({
+      items: lineItems,
+      discountCents,
+      couponDiscountCents,
+      serviceGstRate: serviceRate,
+      productGstRate: productRate,
+      taxType,
+      pricingMode: config?.pricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE",
+    });
+    return {
+      gstEnabled: payload.applyGst ?? Boolean(config?.isEnabled),
+      registrationType: config?.isGstRegistered ? "REGISTERED" : "UNREGISTERED",
+      taxType,
+      serviceGstRate: Number(totals.serviceGstRate),
+      productGstRate: Number(totals.productGstRate),
+      serviceTaxableAmount: Number(totals.serviceTaxableAmount),
+      productTaxableAmount: Number(totals.productTaxableAmount),
+      serviceGst: Number(totals.serviceGst),
+      productGst: Number(totals.productGst),
+      ...Object.fromEntries(["taxableAmount", "cgst", "sgst", "igst", "totalGst", "grandTotal"].map((key) => [
+        key,
+        Number(totals[key as keyof typeof totals]),
+      ])),
+      items: totals.items.map((item) => ({
+        ...item,
+        gstRate: Number(item.gstRate),
+        taxableAmount: Number(item.taxableAmount),
+        gstAmount: Number(item.gstAmount),
+        cgstAmount: Number(item.cgstAmount),
+        sgstAmount: Number(item.sgstAmount),
+        igstAmount: Number(item.igstAmount),
+        finalAmount: Number(item.finalAmount),
+      })),
+    };
   },
 
   /**

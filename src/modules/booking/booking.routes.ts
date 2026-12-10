@@ -53,7 +53,7 @@ const couponAccessWhenUsed = (req: import('express').Request, res: import('expre
  *       - { in: query, name: sortBy, description: Defaults to createdAt; supported values are bookingDate, createdAt, updatedAt, finalAmount, and status., schema: { type: string, enum: [bookingDate, createdAt, updatedAt, finalAmount, status] } }
  *       - { in: query, name: sortOrder, schema: { type: string, enum: [asc, desc], default: desc } }
  *     responses:
- *       200: { description: Paginated bookings, sorted in the database before pagination }
+ *       200: { description: Paginated bookings, sorted in the database before pagination. Each booking includes bookingDate, appointmentDate, the configured-timezone appointmentLocalDate, startTime, durationMinutes, and a service-duration-derived endTime. }
  */
 router.get('/', allow('bookings.view'), validate({ query: bookingListQuerySchema }), bookingController.getAllBookings);
 router.get('/all', allow('bookings.view'), validate({ query: bookingListQuerySchema }), bookingController.getAllBookings);
@@ -120,7 +120,7 @@ router.get('/salon/:salonId', allow('bookings.view'), validate({ query: bookingL
  *           type: string
  *     responses:
  *       200:
- *         description: Booking details include medium (APP, ONLINE, or IN_SALON); ONLINE represents Web.
+ *         description: Booking details include medium (APP, ONLINE, or IN_SALON); ONLINE represents Web. Appointment date, start, end, and duration fields are included without replacing bookingDate.
  */
 router.get('/:id', allow('bookings.view'), validate({ params: uuidParam("id") }), bookingController.getBookingById);
 

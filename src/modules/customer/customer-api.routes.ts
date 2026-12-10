@@ -49,6 +49,11 @@ const bookingDetailPermission = (req: import("express").Request, res: import("ex
  *               data:
  *                 id: "BOOKING_ID"
  *                 status: "CONFIRMED"
+ *                 bookingDate: "2026-12-01T03:30:00.000Z"
+ *                 appointmentLocalDate: "2026-12-01"
+ *                 startTime: "2026-12-01T03:30:00.000Z"
+ *                 endTime: "2026-12-01T04:45:00.000Z"
+ *                 durationMinutes: 75
  *                 subtotal: 1000
  *                 discount: 100
  *                 gstAmount: 162
