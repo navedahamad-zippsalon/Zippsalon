@@ -219,7 +219,8 @@ router.get("/salons/:salonId", c.salonDetails);
 /** @swagger
  * /api/v1/customer/salons/{salonId}/availability:
  *   get:
- *     summary: Get available booking slots for a salon
+ *     summary: Get staff-wise available booking slots for a salon
+ *     description: Pending booking requests do not reserve staff time. Confirmed and in-progress bookings reserve only their assigned staff for the combined service duration; cancelled, no-show, and completed bookings do not block availability.
  *     tags: [Customer]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
@@ -229,7 +230,7 @@ router.get("/salons/:salonId", c.salonDetails);
  *       - { in: query, name: staffId, schema: { type: string, example: ANY_AVAILABLE } }
  *       - { in: query, name: date, schema: { type: string, format: date } }
  *       - { in: query, name: appointmentDate, schema: { type: string, format: date, description: Alias for date } }
- *     responses: { 200: { description: Available time slots } }
+ *     responses: { 200: { description: Available time slots calculated using service duration, staff schedules, attendance, and salon or branch hours. Public responses do not include customer details. } }
  */
 router.get(
   "/salons/:salonId/availability",

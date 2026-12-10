@@ -352,6 +352,7 @@ router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), v
  * /api/v1/bookings/{id}/status:
  *   patch:
  *     summary: Change booking status and process inventory only when completed
+ *     description: Confirming a pending booking rechecks staff schedules, branch hours, and overlapping confirmed or in-progress appointments inside a transaction. Pending requests do not reserve staff time.
  *     tags: [Bookings]
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
@@ -364,7 +365,7 @@ router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), v
  *             required: [status]
  *             properties:
  *               status: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] }
- *     responses: { 200: { description: Booking status updated }, 409: { description: Insufficient inventory prevents completion } }
+ *     responses: { 200: { description: Booking status updated }, 409: { description: Invalid status transition, the target staff member or time is unavailable, or insufficient inventory prevents completion } }
  * /api/v1/bookings/{id}/services/{bookingServiceId}/status:
  *   patch:
  *     summary: Mark one booking service completed, pending, or cancelled

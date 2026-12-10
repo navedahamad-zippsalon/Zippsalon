@@ -87,6 +87,7 @@ test("shared staff eligibility uses actual booking service duration for interval
   };
   const bookings = [{
     staffId: "staff-2",
+    status: "CONFIRMED",
     bookingDate: new Date("2026-12-07T03:30:00.000Z"),
     services: [{ quantity: 1, service: { baseDuration: 60 }, combo: null }],
   }];

@@ -27,7 +27,9 @@ type PublicBookingStaff = {
 };
 
 type PublicBookingConflict = {
+  id?: string;
   staffId: string | null;
+  status?: string;
   bookingDate: Date;
   services: Array<{
     quantity?: number;
@@ -37,6 +39,40 @@ type PublicBookingConflict = {
 };
 
 export type AvailableTimeSlot = { start: string; end: string };
+
+export const STAFF_BOOKING_BLOCKING_STATUSES = ["CONFIRMED", "CHECKED_IN"] as const;
+
+export function isStaffAvailabilityBlockingStatus(status: string | null | undefined) {
+  return status === "CONFIRMED" || status === "CHECKED_IN";
+}
+
+function blocksStaffAvailability(status: string | null | undefined) {
+  return status === undefined || isStaffAvailabilityBlockingStatus(status);
+}
+
+function countsTowardDailyLimit(status: string | null | undefined) {
+  return status === undefined || (status !== "PENDING" && status !== "CANCELLED" && status !== "NO_SHOW");
+}
+
+export function hasStaffBookingConflict(
+  staffId: string,
+  start: Date,
+  end: Date,
+  bookings: PublicBookingConflict[],
+  excludeBookingId?: string,
+) {
+  return bookings.some((booking) => {
+    if ((excludeBookingId !== undefined && booking.id === excludeBookingId)
+      || booking.staffId !== staffId
+      || !blocksStaffAvailability(booking.status)) return false;
+    const duration = booking.services.reduce(
+      (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes) * (item.quantity ?? 1),
+      0,
+    );
+    const bookingEnd = booking.bookingDate.getTime() + duration * 60_000;
+    return start.getTime() < bookingEnd && end.getTime() > booking.bookingDate.getTime();
+  });
+}
 
 export function generateWorkingTimeSlots(
   openingTime: string,
@@ -104,18 +140,11 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
     if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined
       && dayStart && dayEnd
       && bookings.filter((booking) => booking.staffId === staff.id
+        && countsTowardDailyLimit(booking.status)
         && booking.bookingDate >= dayStart && booking.bookingDate < dayEnd).length >= schedule.maximumDailyBookings) {
       return false;
     }
 
-    return !bookings.some((booking) => {
-      if (booking.staffId !== staff.id) return false;
-      const duration = booking.services.reduce(
-        (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes) * (item.quantity ?? 1),
-        0,
-      );
-      const bookingEnd = booking.bookingDate.getTime() + duration * 60_000;
-      return start.getTime() < bookingEnd && end.getTime() > booking.bookingDate.getTime();
-    });
+    return !hasStaffBookingConflict(staff.id, start, end, bookings);
   });
 }

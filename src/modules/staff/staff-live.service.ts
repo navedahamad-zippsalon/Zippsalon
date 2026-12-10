@@ -3,9 +3,11 @@ import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { prisma } from "../../infrastructure/database/prisma";
 import {
+  getApplicableWorkingHoursForDay,
   getLocalDateBounds,
   getLocalDateTimeParts,
   getLocalWeekday,
+  getWorkingHoursViolation,
   localDateTimeToUtc,
   normalizeWorkingTime,
 } from "../salon/branch-working-hours";
@@ -83,7 +85,7 @@ function slotKeyFromId(slotId: string) {
 }
 
 const staffInclude = {
-  salon: { select: { id: true, name: true, ownerId: true, parentId: true, parent: { select: { ownerId: true } } } },
+  salon: { select: { id: true, name: true, ownerId: true, parentId: true, timings: true, parent: { select: { ownerId: true, timings: true } } } },
   user: { select: { id: true, firstName: true, lastName: true } },
   staffProfile: {
     include: {
@@ -399,7 +401,7 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
       where: {
         staffId: staff.id,
         bookingDate: { gte: rangeStart, lt: rangeEnd },
-        status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
+        status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.DONE] },
       },
       include: {
         customer: { select: { firstName: true, lastName: true, phone: true, email: true } },
@@ -430,6 +432,11 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
   const slotInterval = customerDiscoveryConfig.bookingSlotIntervalMinutes;
   const daySchedules = days.map((date) => {
     const shift = shiftForDate(staff.staffProfile?.workingSchedule, date);
+    const venueHours = getApplicableWorkingHoursForDay(
+      staff.salon.parent?.timings ?? staff.salon.timings,
+      staff.salon.parentId ? staff.salon.timings : undefined,
+      shift.weekday,
+    );
     const attendance = attendanceByDate.get(date) ?? null;
     const dayBookings = bookings.filter((booking) => getLocalDateTimeParts(booking.bookingDate, customerDiscoveryConfig.timeZone).date === date);
     const blockRows = blockByDate.get(date) ?? [];
@@ -483,7 +490,9 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
         isEnabled: true,
       };
     });
-    const activeAvailability = staff.availabilityStatus !== StaffAvailabilityStatus.INACTIVE
+    const activeAvailability = staff.isActive
+      && staff.staffProfile?.employmentStatus === "ACTIVE"
+      && staff.availabilityStatus !== StaffAvailabilityStatus.INACTIVE
       && staff.availabilityStatus !== StaffAvailabilityStatus.OFFLINE
       && !(staff.availabilityStatus === StaffAvailabilityStatus.BUSY
         && (staff.availabilityStatusBeforeBusy === StaffAvailabilityStatus.INACTIVE
@@ -493,7 +502,8 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
       && staff.staffProfile?.workingSchedule?.appointmentAvailability !== false;
     const startMinutes = shift.startTime ? timeToMinutes(shift.startTime) : undefined;
     const endMinutes = shift.endTime ? timeToMinutes(shift.endTime) : undefined;
-    if (shift.working && activeAvailability && startMinutes !== undefined && endMinutes !== undefined && date >= today) {
+    if (shift.working && venueHours?.isOpen && activeAvailability
+      && startMinutes !== undefined && endMinutes !== undefined && date >= today) {
       for (let minute = startMinutes; minute + slotInterval <= endMinutes; minute += slotInterval) {
         const startTime = minutesToTime(minute);
         const endTime = minutesToTime(minute + slotInterval);
@@ -501,8 +511,11 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
           && startTime < shift.breakEndTime && endTime > shift.breakStartTime) continue;
         const slotStart = localDateTimeToUtc(date, startTime, customerDiscoveryConfig.timeZone);
         const slotEnd = localDateTimeToUtc(date, endTime, customerDiscoveryConfig.timeZone);
+        if (getWorkingHoursViolation(venueHours, slotStart, slotInterval, customerDiscoveryConfig.timeZone)) continue;
         if (date === today && slotStart < now) continue;
-        if (occupied.some((interval) => slotStart < interval.endAt && slotEnd > interval.startAt)) continue;
+        if (occupied.some((interval) =>
+          interval.booking.status !== BookingStatus.DONE
+          && slotStart < interval.endAt && slotEnd > interval.startAt)) continue;
         const blocked = blockRows.some((block) => startTime < block.endTime && endTime > block.startTime);
         slots.push({
           slotId: slotIdFor(staff.id, date, startTime, endTime),
@@ -641,7 +654,7 @@ export async function updateStaffSlotService(
       where: {
         staffId: staff.id,
         bookingDate: { gte: localDateRange(key.date).start, lt: localDateRange(nextDate(key.date)).start },
-        status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
+        status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN] },
       },
       include: {
         services: { include: { service: { select: { baseDuration: true } }, combo: { select: { duration: true } } } },

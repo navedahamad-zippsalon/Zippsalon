@@ -125,8 +125,8 @@ async function getLocationServices(link: any, location: { branchId: string | nul
   return services;
 }
 
-async function publicStaff(staffIds: string[], date: string) {
-  return prisma.salonStaff.findMany({
+async function publicStaff(staffIds: string[], date: string, db: Prisma.TransactionClient | typeof prisma = prisma) {
+  return db.salonStaff.findMany({
     where: { id: { in: staffIds }, isActive: true },
     select: {
       id: true, salonId: true, role: true,
@@ -795,12 +795,114 @@ export const directBookingService = {
     if (supplied.length !== expectedBytes.length || !crypto.timingSafeEqual(expectedBytes, supplied)) {
       fail(400, "PAYMENT_VERIFICATION_FAILED", "Payment signature verification failed.");
     }
+    const branchModuleEnabled = await isBranchModuleEnabledForSalon(booking.salonId);
     return prisma.$transaction(async (tx) => {
-      const claimed = await tx.payment.updateMany({ where: { id: payment.id, status: { not: PaymentStatus.COMPLETED } }, data: { status: PaymentStatus.COMPLETED, transactionId: payload.razorpayPaymentId, completedAt: new Date(), failureReason: null } });
+      if (booking.staffId) {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${booking.staffId} FOR UPDATE`);
+      }
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${booking.id} FOR UPDATE`);
+      const currentBooking = await tx.booking.findUnique({
+        where: { id: booking.id },
+        include: {
+          services: {
+            where: { status: { not: "CANCELLED" } },
+            include: {
+              service: { select: { baseDuration: true } },
+              combo: { select: { duration: true, items: { select: { serviceId: true } } } },
+            },
+          },
+        },
+      });
+      if (!currentBooking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+      if (currentBooking.staffId !== booking.staffId
+        || currentBooking.salonId !== booking.salonId
+        || currentBooking.branchId !== booking.branchId
+        || currentBooking.bookingDate.getTime() !== booking.bookingDate.getTime()) {
+        fail(409, "BOOKING_AVAILABILITY_CHANGED", "Booking assignment changed. Refresh and retry payment verification.");
+      }
+      if (currentBooking.status === BookingStatus.CANCELLED || currentBooking.status === BookingStatus.NO_SHOW) {
+        fail(409, "BOOKING_NOT_PAYABLE", "Cancelled bookings cannot accept payments.");
+      }
+      if (currentBooking.status === BookingStatus.PENDING && currentBooking.bookingDate <= new Date()) {
+        fail(409, "BOOKING_DATE_PASSED", "A past booking cannot be confirmed.");
+      }
+      if (currentBooking.status !== BookingStatus.CONFIRMED
+        && currentBooking.status !== BookingStatus.CHECKED_IN
+        && currentBooking.staffId) {
+        const timeZone = customerDiscoveryConfig.timeZone;
+        const start = currentBooking.bookingDate;
+        const duration = currentBooking.services.reduce((sum, item) =>
+          sum + (item.service?.baseDuration ?? item.combo?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes) * item.quantity, 0);
+        const end = new Date(start.getTime() + duration * 60_000);
+        const localStart = getLocalDateTimeParts(start, timeZone);
+        const localEnd = getLocalDateTimeParts(end, timeZone);
+        const { start: dayStart, end: dayEnd } = getLocalDateBounds(localStart.date, timeZone);
+        const [salon, branch] = await Promise.all([
+          tx.salon.findUnique({ where: { id: currentBooking.salonId }, select: { timings: true, isActive: true } }),
+          currentBooking.branchId
+            ? tx.salon.findUnique({ where: { id: currentBooking.branchId }, select: { timings: true, isActive: true, parentId: true } })
+            : Promise.resolve(null),
+        ]);
+        if (!salon?.isActive || (currentBooking.branchId
+          && (!branch?.isActive || branch.parentId !== currentBooking.salonId))) {
+          fail(409, "BOOKING_SLOT_UNAVAILABLE", "The selected salon or branch is no longer available.");
+        }
+        const workingHours = getApplicableWorkingHoursForDay(
+          salon?.timings,
+          currentBooking.branchId ? branch?.timings : undefined,
+          localStart.weekday,
+        );
+        if (getWorkingHoursViolation(workingHours, start, duration, timeZone)) {
+          fail(409, "BOOKING_SLOT_UNAVAILABLE", "The selected appointment is no longer within salon or branch hours.");
+        }
+        const staff = await publicStaff([currentBooking.staffId], localStart.date, tx);
+        const conflicts = await tx.booking.findMany({
+          where: {
+            id: { not: currentBooking.id },
+            staffId: currentBooking.staffId,
+            bookingDate: { gte: new Date(dayStart.getTime() - 24 * 60 * 60_000), lt: dayEnd },
+            status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.DONE] },
+          },
+          include: { services: { include: { service: true, combo: true } } },
+        });
+        const staffSalon = staff[0]
+          ? await tx.salon.findUnique({ where: { id: staff[0].salonId }, select: { id: true, parentId: true } })
+          : null;
+        const staffInScope = staff[0] && (currentBooking.branchId
+          ? staff[0].salonId === currentBooking.branchId
+          : staff[0].salonId === currentBooking.salonId
+            || (!branchModuleEnabled && staffSalon?.parentId === currentBooking.salonId));
+        const serviceIds = [
+          ...currentBooking.services.map((item) => item.serviceId).filter((id): id is string => Boolean(id)),
+          ...currentBooking.services.flatMap((item) => item.combo?.items.map((service) => service.serviceId) ?? []),
+        ];
+        const available = Boolean(staffInScope && localEnd.date === localStart.date && findAvailablePublicStaff(
+          staff,
+          serviceIds,
+          localStart.weekday,
+          start,
+          end,
+          conflicts,
+          localStart.time,
+          localEnd.time,
+          dayStart,
+          dayEnd,
+        ));
+        if (!available) {
+          fail(409, "BOOKING_SLOT_UNAVAILABLE", "The selected staff member or appointment time is no longer available.");
+        }
+      }
+      const claimed = await tx.payment.updateMany({
+        where: { id: payment.id, status: { not: PaymentStatus.COMPLETED } },
+        data: { status: PaymentStatus.COMPLETED, transactionId: payload.razorpayPaymentId, completedAt: new Date(), failureReason: null },
+      });
       if (claimed.count) {
-        await tx.booking.update({ where: { id: booking.id }, data: { totalPaid: { increment: payment.amount }, status: BookingStatus.CONFIRMED } });
+        await tx.booking.update({
+          where: { id: booking.id },
+          data: { totalPaid: { increment: payment.amount }, status: BookingStatus.CONFIRMED },
+        });
       }
       return tx.payment.findUnique({ where: { id: payment.id } });
-    });
+    }, { isolationLevel: "Serializable" });
   },
 };

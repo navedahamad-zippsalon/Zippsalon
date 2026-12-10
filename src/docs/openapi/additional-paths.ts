@@ -187,7 +187,7 @@ additionalOpenapiPaths["/api/v1/customer/salons/top-rated"] = {
 additionalOpenapiPaths["/api/v1/customer/availability"] = {
   get: {
     summary: "Get available appointment slots for a salon or branch",
-    description: "Uses the selected local appointment date, applicable weekly operating hours, service duration, staff schedules, and existing bookings.",
+    description: "Uses the selected local appointment date, applicable weekly operating hours, service duration, staff schedules, attendance, and staff-specific confirmed or in-progress bookings. Pending requests, completed bookings, cancellations, and no-shows do not reserve time. The public response contains no customer details.",
     tags: ["Customer"],
     security: [{ bearerAuth: [] }],
     parameters: [
@@ -201,9 +201,9 @@ additionalOpenapiPaths["/api/v1/customer/availability"] = {
     responses: {
       "200": { description: "Available and unavailable appointment slots with applicable operating hours." },
       "400": { description: "Invalid salon, date, service, branch, or staff parameters." },
+      "409": { description: "Working hours are missing or unavailable for the selected date." },
       "401": { description: "Authentication required." },
       "403": { description: "Availability permission denied." },
-      "409": { description: "Operating hours are missing for the selected date." },
     },
   },
 };
@@ -244,7 +244,7 @@ additionalOpenapiPaths["/api/v1/public/booking/{slug}/staff"] = {
   get: { summary: "List public available staff", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", schema: { type: "string" } }], responses: { "200": { description: "Staff list including Any Available Staff" } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/{slug}/availability"] = {
-  get: { summary: "Get available direct-booking slots", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", required: true, schema: { type: "string" } }, { in: "query", name: "staffId", schema: { type: "string" } }, { in: "query", name: "date", schema: { type: "string", format: "date" } }, { in: "query", name: "appointmentDate", schema: { type: "string", format: "date" } }], responses: { "200": { description: "Available and unavailable time slots, opening hours, duration, and configurable interval" } } },
+  get: { summary: "Get available direct-booking slots", description: "Pending requests and completed appointments do not reserve staff time. Confirmed and in-progress bookings reserve only the assigned staff member for the full service duration. Availability is rechecked when a booking is confirmed.", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", required: true, schema: { type: "string" } }, { in: "query", name: "staffId", schema: { type: "string" } }, { in: "query", name: "date", schema: { type: "string", format: "date" } }, { in: "query", name: "appointmentDate", schema: { type: "string", format: "date" } }], responses: { "200": { description: "Available and unavailable time slots, opening hours, duration, and configurable interval" }, "409": { description: "Configured salon or branch operating hours are unavailable." } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/check-customer"] = {
   post: { summary: "Check whether a mobile number exists for a salon", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["mobile", "salonId"], properties: { mobile: { type: "string" }, salonId: { type: "string", format: "uuid" } } } } } }, responses: { "200": { description: "Boolean existence result without exposing customer details" } } },
@@ -253,7 +253,7 @@ additionalOpenapiPaths["/api/v1/public/booking/create"] = {
   post: { summary: "Create a guest direct-link booking", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["slug", "customer", "services", "bookingDate", "startTime", "paymentMethod"], properties: { slug: { type: "string" }, branchId: { type: "string", nullable: true }, customer: { type: "object", required: ["mobile"], properties: { mobile: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" }, gender: { type: "string" }, age: { type: "integer" }, address: { type: "string" } } }, services: { type: "array", items: { type: "object", required: ["serviceId"], properties: { serviceId: { type: "string", format: "uuid" } } } }, staffId: { type: "string" }, bookingDate: { type: "string", format: "date" }, startTime: { type: "string", example: "15:00" }, paymentMethod: { type: "string", enum: ["pay_later", "pay_online"] }, idempotencyKey: { type: "string" }, source: { type: "string", enum: ["DIRECT_LINK", "WHATSAPP"] } } } } } }, responses: { "201": { description: "Guest booking created with appointmentLocalDate, startTime, durationMinutes, and service-duration-derived endTime; Razorpay checkout is returned for pay_online" } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/verify-payment"] = {
-  post: { summary: "Verify Razorpay payment signature for a guest booking", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["bookingId", "razorpayOrderId", "razorpayPaymentId", "razorpaySignature"], properties: { bookingId: { type: "string", format: "uuid" }, razorpayOrderId: { type: "string" }, razorpayPaymentId: { type: "string" }, razorpaySignature: { type: "string" } } } } } }, responses: { "200": { description: "Verified payment status" }, "400": { description: "Invalid signature" } } },
+  post: { summary: "Verify Razorpay payment signature for a guest booking", description: "Rechecks the assigned staff member's schedule, salon or branch hours, and overlapping confirmed or in-progress appointments before confirming the booking.", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["bookingId", "razorpayOrderId", "razorpayPaymentId", "razorpaySignature"], properties: { bookingId: { type: "string", format: "uuid" }, razorpayOrderId: { type: "string" }, razorpayPaymentId: { type: "string" }, razorpaySignature: { type: "string" } } } } } }, responses: { "200": { description: "Verified payment status" }, "400": { description: "Invalid signature" }, "409": { description: "Booking is cancelled, past, or the selected staff time is no longer available." } } },
 };
 additionalOpenapiPaths["/api/v1/languages/coverage"] = {
   get: {

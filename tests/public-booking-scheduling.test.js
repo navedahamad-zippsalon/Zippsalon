@@ -53,6 +53,7 @@ test("public booking chooses an available staff member qualified for every selec
   const end = new Date("2026-12-07T05:30:00.000Z");
   const bookings = [{
     staffId: "busy-staff",
+    status: "CONFIRMED",
     bookingDate: new Date("2026-12-07T04:30:00.000Z"),
     services: [{ service: { baseDuration: 60 } }],
   }];
@@ -61,6 +62,45 @@ test("public booking chooses an available staff member qualified for every selec
     findAvailablePublicStaff(candidates, ["service-a", "service-b"], "monday", start, end, bookings, "10:00", "11:00")?.id,
     "available-staff",
   );
+});
+
+test("only confirmed and in-progress bookings reserve a staff member's time", () => {
+  const staff = {
+    id: "staff",
+    isActive: true,
+    staffProfile: {
+      employmentStatus: "ACTIVE",
+      serviceAssignments: [{ serviceId: "service-a" }],
+      workingSchedule: { workingDays: ["MONDAY"], weeklyOffDays: [] },
+    },
+  };
+  const start = new Date("2026-12-07T04:30:00.000Z");
+  const end = new Date("2026-12-07T05:00:00.000Z");
+  const booking = (status, staffId = "staff") => ({
+    id: `booking-${status}`,
+    staffId,
+    status,
+    bookingDate: start,
+    services: [{ service: { baseDuration: 30 } }],
+  });
+  const availableFor = (status, staffId) => findAvailablePublicStaff(
+    [staff],
+    ["service-a"],
+    "MONDAY",
+    start,
+    end,
+    [booking(status, staffId)],
+    "10:00",
+    "10:30",
+  );
+
+  assert.equal(availableFor("PENDING"), staff);
+  assert.equal(availableFor("DONE"), staff);
+  assert.equal(availableFor("CANCELLED"), staff);
+  assert.equal(availableFor("NO_SHOW"), staff);
+  assert.equal(availableFor("CONFIRMED"), undefined);
+  assert.equal(availableFor("CHECKED_IN"), undefined);
+  assert.equal(availableFor("CONFIRMED", "another-staff"), staff);
 });
 
 test("public booking does not offer staff with an inactive or unavailable schedule", () => {
@@ -120,4 +160,27 @@ test("public booking checks staff leave status, daily limits, and quantity-aware
     ),
     undefined,
   );
+
+  const pendingRequest = { ...booking, status: "PENDING" };
+  const confirmedAppointment = { ...booking, status: "CONFIRMED", bookingDate: new Date("2026-12-07T03:30:00.000Z") };
+  const laterStart = new Date("2026-12-07T05:30:00.000Z");
+  const laterEnd = new Date("2026-12-07T06:00:00.000Z");
+  const limitedStaff = [{
+    id: "staff",
+    staffProfile: { workingSchedule: { maximumDailyBookings: 1 } },
+  }];
+  const availableWithDailyLimit = (appointments) => findAvailablePublicStaff(
+    limitedStaff,
+    ["service"],
+    "MONDAY",
+    laterStart,
+    laterEnd,
+    appointments,
+    "11:00",
+    "11:30",
+    dayStart,
+    dayEnd,
+  );
+  assert.equal(availableWithDailyLimit([pendingRequest]), limitedStaff[0]);
+  assert.equal(availableWithDailyLimit([confirmedAppointment]), undefined);
 });

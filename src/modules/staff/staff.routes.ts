@@ -373,7 +373,8 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  *             schema: { $ref: '#/components/schemas/Error' }
  * /api/v1/staff/availability/slots:
  *   get:
- *     summary: Generate staff open slots from the configured shift, breaks, bookings and slot overrides
+ *     summary: Generate staff open slots from shifts, branch hours, breaks, confirmed bookings and slot overrides
+ *     description: Pending requests and completed bookings do not reserve staff time. Confirmed and in-progress appointments block only the assigned staff member for their service duration; inactive staff, leave, check-out, and closed salon or branch hours produce no open slots.
  *     tags: [Staff Slot Management]
  *     security: [{ bearerAuth: [] }]
  *     parameters:

@@ -359,6 +359,7 @@ export async function availability(req: Request, res: Response, next: NextFuncti
         },
         select: {
           staffId: true,
+          status: true,
           bookingDate: true,
           services: { select: { quantity: true, service: { select: { baseDuration: true } }, combo: { select: { duration: true } } } },
         },

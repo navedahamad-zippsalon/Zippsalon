@@ -284,7 +284,7 @@ These are returned by `GET /api/v1/rbac/permissions/me` for authenticated staff 
 
 1. **Get Available Services**: `GET /api/v1/services/salon/:salonId`
 2. **Get Salon Staff**: `GET /api/v1/staff?salonId=:salonId`
-3. **Get Available Slots**: `GET /api/v1/customer/salons/:salonId/availability?appointmentDate=YYYY-MM-DD&serviceIds=<comma-separated-ids>&branchId=<optional>&staffId=<optional>`. `date` is still accepted as an alias. Slots use configured salon/branch hours and the `BOOKING_SLOT_INTERVAL_MINUTES` setting (default `30`); responses retain `slots` and also include `availableSlots`.
+3. **Get Available Slots**: `GET /api/v1/customer/salons/:salonId/availability?appointmentDate=YYYY-MM-DD&serviceIds=<comma-separated-ids>&branchId=<optional>&staffId=<optional>`. `date` is still accepted as an alias. Slots use configured salon/branch hours and the `BOOKING_SLOT_INTERVAL_MINUTES` setting (default `30`); responses retain `slots` and also include `availableSlots`. Pending requests and completed bookings do not reserve a staff member; confirmed and in-progress bookings block only their assigned staff for the combined service duration. Confirmation rechecks availability transactionally.
 4. **Create Booking**: `POST /api/v1/bookings/salon/:salonId`
 ```json
 {
