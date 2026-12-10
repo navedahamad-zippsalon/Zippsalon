@@ -14,6 +14,7 @@ import { customerDiscoveryConfig, isWithinMaximumAdvanceBookingWindow } from '..
 import {
   findAvailablePublicStaff,
   isStaffAvailabilityBlockingStatus,
+  isPendingReservationExpired,
 } from '../direct-booking/public-booking-scheduling';
 import { createRazorpayRefund } from './payment-refund.service';
 import { getBookingAppointmentTimeFields } from './booking-time';
@@ -533,6 +534,8 @@ const staffHasAvailability = async (
       staffId: true,
       status: true,
       bookingDate: true,
+      createdAt: true,
+      totalPaid: true,
       services: { select: { quantity: true, service: { select: { baseDuration: true } }, combo: { select: { duration: true } } } },
     },
   });
@@ -1628,6 +1631,8 @@ export const bookingService = {
             staffId: true,
             status: true,
             bookingDate: true,
+            createdAt: true,
+            totalPaid: true,
             services: {
               select: {
                 quantity: true,
@@ -2053,7 +2058,7 @@ export const bookingService = {
         await lockBooking(tx, id);
         const latestBooking = await tx.booking.findUnique({
           where: { id },
-          select: { status: true, staffId: true, bookingDate: true },
+          select: { status: true, staffId: true, bookingDate: true, createdAt: true, totalPaid: true },
         });
         if (!latestBooking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
         if (payload.status !== undefined
@@ -2067,8 +2072,17 @@ export const bookingService = {
           throw { status: 409, code: "BOOKING_AVAILABILITY_CHANGED", message: "Booking details changed while confirming. Refresh and try again." };
         }
         if (targetStatus === BookingStatus.CONFIRMED
-          && booking.status === BookingStatus.PENDING
-          && (rescheduledDate ?? booking.bookingDate) <= new Date()) {
+          && latestBooking.status === BookingStatus.PENDING
+          && isPendingReservationExpired(latestBooking.createdAt, Number(latestBooking.totalPaid))) {
+          throw {
+            status: 409,
+            code: "BOOKING_RESERVATION_EXPIRED",
+            message: "The booking request expired before staff confirmation. Create a new booking to reserve this time.",
+          };
+        }
+        if (targetStatus === BookingStatus.CONFIRMED
+          && latestBooking.status === BookingStatus.PENDING
+          && (rescheduledDate ?? latestBooking.bookingDate) <= new Date()) {
           throw { status: 409, code: "BOOKING_DATE_PASSED", message: "A past booking cannot be confirmed." };
         }
         if (targetStatus === BookingStatus.CONFIRMED
@@ -2713,6 +2727,59 @@ export const bookingService = {
     };
   },
 
+  async cancelExpiredPendingBookings(now = new Date(), batchSize = 50) {
+    const reservationExpiryMs = customerDiscoveryConfig.reservationExpiryMinutes * 60_000;
+    const cutoff = new Date(now.getTime() - reservationExpiryMs);
+    const candidates = await prisma.booking.findMany({
+      where: {
+        status: BookingStatus.PENDING,
+        totalPaid: 0,
+        createdAt: { lt: cutoff },
+      },
+      select: { id: true },
+      orderBy: { createdAt: "asc" },
+      take: batchSize,
+    });
+    let cancelled = 0;
+    for (const candidate of candidates) {
+      try {
+        const booking = await prisma.$transaction(async (tx) => {
+          const locks = await tx.$queryRaw<Array<{ id: string }>>(
+            Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${candidate.id} FOR UPDATE SKIP LOCKED`,
+          );
+          if (!locks.length) return null;
+          const current = await tx.booking.findUnique({
+            where: { id: candidate.id },
+            select: { id: true, status: true, totalPaid: true, createdAt: true },
+          });
+          if (!current
+            || current.status !== BookingStatus.PENDING
+            || Number(current.totalPaid) !== 0
+            || current.createdAt >= cutoff) return null;
+          const completedPayments = await tx.payment.count({
+            where: { bookingId: current.id, status: PaymentStatus.COMPLETED },
+          });
+          if (completedPayments > 0) return null;
+          return cancelBookingInTransaction(
+            tx,
+            current.id,
+            `Staff confirmation was not received within ${customerDiscoveryConfig.reservationExpiryMinutes} minutes`,
+          );
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        if (booking) {
+          cancelled += 1;
+          await publishBookingSlotChange(candidate.id);
+        }
+      } catch (error) {
+        console.error("booking_pending_reservation_expiry_error", {
+          bookingId: candidate.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { cancelled, examined: candidates.length };
+  },
+
   async cancelExpiredUnpaidOnlineBookings(now = new Date(), batchSize = 50) {
     const cutoff = new Date(now.getTime() - ONLINE_PAYMENT_EXPIRY_MS);
     const candidates = await prisma.payment.findMany({
@@ -2798,7 +2865,10 @@ export const bookingService = {
             'Online payment not completed within 15 minutes',
           );
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-        if (booking) cancelled += 1;
+        if (booking) {
+          cancelled += 1;
+          await publishBookingSlotChange(booking.id);
+        }
       } catch (error) {
         console.error('booking_unpaid_online_settlement_error', {
           bookingId: candidate.bookingId,

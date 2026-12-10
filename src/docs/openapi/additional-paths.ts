@@ -119,7 +119,7 @@ export const additionalOpenapiPaths: Record<string, Record<string, unknown>> = {
 additionalOpenapiPaths["/api/v1/admin/slot-configuration"] = {
   get: {
     summary: "Get global booking slot settings",
-    description: "Super Admin only. Returns the platform-wide slot interval, post-service buffer, advance-booking limit, and realtime availability switch.",
+    description: "Super Admin only. Returns the platform-wide slot interval, post-service buffer, advance-booking limit, pending reservation expiry, and realtime availability switch.",
     tags: ["Admin"],
     security: [{ bearerAuth: [] }],
     responses: {
@@ -145,6 +145,7 @@ additionalOpenapiPaths["/api/v1/admin/slot-configuration"] = {
               slotIntervalMinutes: { type: "integer", enum: [15, 30, 45, 60] },
               bufferMinutes: { type: "integer", minimum: 0, maximum: 180 },
               maximumAdvanceBookingDays: { type: "integer", minimum: 1, maximum: 365 },
+              reservationExpiryMinutes: { type: "integer", minimum: 1, maximum: 1440, default: 15 },
               realtimeEnabled: { type: "boolean" },
             },
           },
@@ -230,7 +231,7 @@ additionalOpenapiPaths["/api/v1/customer/salons/top-rated"] = {
 additionalOpenapiPaths["/api/v1/customer/availability"] = {
   get: {
     summary: "Get available appointment slots for a salon or branch",
-    description: "Uses the selected local appointment date, applicable weekly operating hours, service duration, staff schedules, attendance, and staff-specific confirmed or in-progress bookings. Pending requests, completed bookings, cancellations, and no-shows do not reserve time. The public response contains no customer details.",
+    description: "Uses the selected local appointment date, applicable weekly operating hours, service duration, staff schedules, attendance, and staff-specific bookings. Unpaid pending bookings reserve staff time for the configured expiry window; confirmation does not release a reservation. Completion, cancellation, and no-show release it. The public response contains no customer details.",
     tags: ["Customer"],
     security: [{ bearerAuth: [] }],
     parameters: [
@@ -240,6 +241,7 @@ additionalOpenapiPaths["/api/v1/customer/availability"] = {
       { in: "query", name: "date", schema: { type: "string", format: "date", description: "Backward-compatible alias for appointmentDate" } },
       { in: "query", name: "serviceIds", required: true, schema: { type: "string", example: "uuid1,uuid2" } },
       { in: "query", name: "staffId", schema: { type: "string" } },
+      { in: "query", name: "includeStaffAvailability", schema: { type: "boolean", default: false } },
     ],
     responses: {
       "200": { description: "Available and unavailable appointment slots with applicable operating hours." },
@@ -247,6 +249,19 @@ additionalOpenapiPaths["/api/v1/customer/availability"] = {
       "409": { description: "Working hours are missing or unavailable for the selected date." },
       "401": { description: "Authentication required." },
       "403": { description: "Availability permission denied." },
+    },
+    "x-socket-io": {
+      clientEvents: [
+        { event: "slot:subscribe", payload: { dateRooms: [{ salonId: "uuid", branchId: "uuid (optional)", date: "YYYY-MM-DD" }] } },
+        { event: "slot:unsubscribe", payload: { dateRooms: [{ salonId: "uuid", branchId: "uuid (optional)", date: "YYYY-MM-DD" }] } },
+        { event: "slot:request-availability", payload: { slug: "booking-link", branchId: "uuid (optional)", date: "YYYY-MM-DD", serviceIds: ["uuid"], staffId: "uuid | ANY_AVAILABLE (optional)" } },
+      ],
+      serverEvents: [
+        { event: "slot:availability", payload: { salonId: "uuid", branchId: "uuid | null", staffId: "uuid | null", date: "YYYY-MM-DD", status: "updated status", updatedAt: "ISO-8601" } },
+        { event: "slot:reserved", payload: { salonId: "uuid", branchId: "uuid | null", staffId: "uuid", date: "YYYY-MM-DD", startAt: "ISO-8601", endAt: "ISO-8601", bookingStatus: "PENDING" } },
+        { event: "slot:booked", payload: { salonId: "uuid", branchId: "uuid | null", staffId: "uuid", date: "YYYY-MM-DD", startAt: "ISO-8601", endAt: "ISO-8601", bookingStatus: "PENDING" } },
+        { event: "slot:confirmed | slot:completed | slot:cancelled | slot:released", payload: { salonId: "uuid", branchId: "uuid | null", staffId: "uuid", date: "YYYY-MM-DD", startAt: "ISO-8601", endAt: "ISO-8601", bookingStatus: "BookingStatus" } },
+      ],
     },
   },
 };
@@ -287,7 +302,7 @@ additionalOpenapiPaths["/api/v1/public/booking/{slug}/staff"] = {
   get: { summary: "List public available staff", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", schema: { type: "string" } }], responses: { "200": { description: "Staff list including Any Available Staff" } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/{slug}/availability"] = {
-  get: { summary: "Get available direct-booking slots", description: "Pending requests and completed appointments do not reserve staff time. Confirmed and in-progress bookings reserve only the assigned staff member for the full service duration. Availability is rechecked when a booking is confirmed.", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", required: true, schema: { type: "string" } }, { in: "query", name: "staffId", schema: { type: "string" } }, { in: "query", name: "date", schema: { type: "string", format: "date" } }, { in: "query", name: "appointmentDate", schema: { type: "string", format: "date" } }], responses: { "200": { description: "Available and unavailable time slots, opening hours, duration, and configurable interval" }, "409": { description: "Configured salon or branch operating hours are unavailable." } } },
+  get: { summary: "Get available direct-booking slots", description: "Unpaid pending bookings reserve only the assigned staff member for the configured expiry window; confirmed and in-progress bookings remain reserved for the full service duration. Confirmation does not release a reservation; completion and cancellation do. Availability is validated again when a booking is confirmed.", tags: ["Direct Booking"], security: [], parameters: [{ in: "path", name: "slug", required: true, schema: { type: "string" } }, { in: "query", name: "branchId", schema: { type: "string", format: "uuid" } }, { in: "query", name: "serviceIds", required: true, schema: { type: "string" } }, { in: "query", name: "staffId", schema: { type: "string" } }, { in: "query", name: "date", schema: { type: "string", format: "date" } }, { in: "query", name: "appointmentDate", schema: { type: "string", format: "date" } }, { in: "query", name: "includeStaffAvailability", schema: { type: "boolean", default: false } }], responses: { "200": { description: "Available and unavailable time slots, opening hours, duration, per-staff slot statuses when requested, and configurable interval" }, "409": { description: "Configured salon or branch operating hours are unavailable." } } },
 };
 additionalOpenapiPaths["/api/v1/public/booking/check-customer"] = {
   post: { summary: "Check whether a mobile number exists for a salon", tags: ["Direct Booking"], security: [], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["mobile", "salonId"], properties: { mobile: { type: "string" }, salonId: { type: "string", format: "uuid" } } } } } }, responses: { "200": { description: "Boolean existence result without exposing customer details" } } },

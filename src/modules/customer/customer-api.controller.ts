@@ -22,7 +22,11 @@ import {
   getWorkingHoursViolation,
   localDateTimeToUtc,
 } from "../salon/branch-working-hours";
-import { findAvailablePublicStaff, generateWorkingTimeSlots } from "../direct-booking/public-booking-scheduling";
+import {
+  findAvailablePublicStaff,
+  generateWorkingTimeSlots,
+  getPublicStaffSlotStatus,
+} from "../direct-booking/public-booking-scheduling";
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 
 const userId = (req: Request) => (req as any).user.userId as string;
@@ -266,6 +270,7 @@ export async function availability(req: Request, res: Response, next: NextFuncti
         id: true,
         availabilityStatus: true,
         availabilityStatusBeforeBusy: true,
+        user: { select: { firstName: true, lastName: true } },
         slotBlocks: {
           where: { date: new Date(`${date}T00:00:00.000Z`) },
           select: { startTime: true, endTime: true },
@@ -361,11 +366,19 @@ export async function availability(req: Request, res: Response, next: NextFuncti
           staffId: true,
           status: true,
           bookingDate: true,
+          createdAt: true,
+          totalPaid: true,
           services: { select: { quantity: true, service: { select: { baseDuration: true } }, combo: { select: { duration: true } } } },
         },
       })
       : [];
-    const slots: Array<{ start: string; end: string; available: boolean }> = [];
+    const includeStaffAvailability = req.query.includeStaffAvailability === "true";
+    const slots: Array<{
+      start: string;
+      end: string;
+      available: boolean;
+      staffAvailability?: Array<{ staffId: string; status: "AVAILABLE" | "BUSY" | "UNAVAILABLE" }>;
+    }> = [];
     const now = Date.now();
     for (const { start, end } of generateWorkingTimeSlots(
       workOpen,
@@ -381,22 +394,64 @@ export async function availability(req: Request, res: Response, next: NextFuncti
         duration + customerDiscoveryConfig.bookingBufferMinutes,
         timeZone,
       );
-      const available = startDateTime.getTime() >= now
-        && isWithinMaximumAdvanceBookingWindow(startDateTime, now)
-        && !hoursViolation && Boolean(findAvailablePublicStaff(
-        staffCandidates,
-        uniqueServiceIds,
-        dayName,
-        startDateTime,
-        endDateTime,
-        bookings,
-        start,
-        end,
-        dayStart,
-        dayEnd,
-      ));
-      slots.push({ start, end, available });
+      if (hoursViolation) {
+        slots.push({
+          start,
+          end,
+          available: false,
+          ...(includeStaffAvailability
+            ? { staffAvailability: staffCandidates.map((staff) => ({ staffId: staff.id, status: "UNAVAILABLE" as const })) }
+            : {}),
+        });
+        continue;
+      }
+      const isFuture = startDateTime.getTime() >= now
+        && isWithinMaximumAdvanceBookingWindow(startDateTime, now);
+      if (includeStaffAvailability) {
+        const staffAvailability = staffCandidates.map((staff) => ({
+          staffId: staff.id,
+          status: getPublicStaffSlotStatus(
+            staff,
+            uniqueServiceIds,
+            dayName,
+            startDateTime,
+            endDateTime,
+            bookings,
+            start,
+            end,
+            dayStart,
+            dayEnd,
+            isFuture,
+          ),
+        }));
+        slots.push({ start, end, available: staffAvailability.some((item) => item.status === "AVAILABLE"), staffAvailability });
+      } else {
+        const available = isFuture && Boolean(findAvailablePublicStaff(
+          staffCandidates,
+          uniqueServiceIds,
+          dayName,
+          startDateTime,
+          endDateTime,
+          bookings,
+          start,
+          end,
+          dayStart,
+          dayEnd,
+        ));
+        slots.push({ start, end, available });
+      }
     }
+    const staffAvailability = includeStaffAvailability
+      ? staffCandidates.map((staff) => ({
+        staffId: staff.id,
+        staffName: fullName(staff.user),
+        slots: slots.map((slot) => ({
+          startTime: slot.start,
+          endTime: slot.end,
+          status: slot.staffAvailability?.find((item) => item.staffId === staff.id)?.status ?? "UNAVAILABLE",
+        })),
+      }))
+      : undefined;
     return res.json({ success: true, data: {
       salonId,
       branchId: context.branchId ?? null,
@@ -414,6 +469,7 @@ export async function availability(req: Request, res: Response, next: NextFuncti
       slotIntervalMinutes: customerDiscoveryConfig.bookingSlotIntervalMinutes,
       availableSlots: slots.filter((slot) => slot.available).map(({ start, end }) => ({ startTime: start, endTime: end, available: true })),
       slots,
+      ...(staffAvailability ? { staffAvailability } : {}),
       message: "Available appointment times retrieved successfully.",
     } });
   } catch (error) { next(error); }

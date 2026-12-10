@@ -220,7 +220,7 @@ router.get("/salons/:salonId", c.salonDetails);
  * /api/v1/customer/salons/{salonId}/availability:
  *   get:
  *     summary: Get staff-wise available booking slots for a salon
- *     description: Pending booking requests do not reserve staff time. Confirmed and in-progress bookings reserve only their assigned staff for the combined service duration; cancelled, no-show, and completed bookings do not block availability.
+ *     description: Unpaid pending bookings reserve only their assigned staff for 15 minutes; confirmed and in-progress bookings remain reserved. Confirmation does not release a reservation; cancellation, no-show, and completion release it.
  *     tags: [Customer]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
@@ -228,9 +228,10 @@ router.get("/salons/:salonId", c.salonDetails);
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: serviceIds, schema: { type: string, example: "uuid1,uuid2" } }
  *       - { in: query, name: staffId, schema: { type: string, example: ANY_AVAILABLE } }
+ *       - { in: query, name: includeStaffAvailability, schema: { type: boolean, default: false } }
  *       - { in: query, name: date, schema: { type: string, format: date } }
  *       - { in: query, name: appointmentDate, schema: { type: string, format: date, description: Alias for date } }
- *     responses: { 200: { description: Available time slots calculated using service duration, staff schedules, attendance, and salon or branch hours. Public responses do not include customer details. } }
+ *     responses: { 200: { description: Available time slots calculated using service duration, staff schedules, attendance, and salon or branch hours. Set includeStaffAvailability=true to include per-staff slot statuses. Public responses do not include customer details. } }
  */
 router.get(
   "/salons/:salonId/availability",

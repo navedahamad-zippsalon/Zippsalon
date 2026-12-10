@@ -362,6 +362,62 @@ test("unpaid online settlement keeps a booking active while a newer Razorpay ord
   }
 });
 
+test("pending booking reservations expire after fifteen minutes and release their slot", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalBookingFindMany = prisma.booking.findMany;
+  const originalBookingFindUnique = prisma.booking.findUnique;
+  const originalCancelFinance = bookingFinanceService.cancelBookingFinance;
+  const originalSyncInventory = inventoryConsumptionService.syncBookingInventoryConsumption;
+  const now = new Date("2026-12-09T12:00:00.000Z");
+  const state = {
+    booking: {
+      id: salonId,
+      customerId: staffId,
+      status: "PENDING",
+      totalPaid: 0,
+      createdAt: new Date("2026-12-09T11:40:00.000Z"),
+      notes: null,
+    },
+    candidateQuery: null,
+  };
+  const tx = {
+    $queryRaw: async () => [{ id: salonId }],
+    booking: {
+      findUnique: async () => state.booking,
+      update: async ({ data }) => {
+        state.booking = { ...state.booking, ...data };
+        return state.booking;
+      },
+    },
+    payment: {
+      count: async () => 0,
+      updateMany: async () => ({ count: 0 }),
+    },
+  };
+  prisma.$transaction = async (operation) => operation(tx);
+  prisma.booking.findMany = async (query) => {
+    state.candidateQuery = query;
+    return [{ id: salonId }];
+  };
+  prisma.booking.findUnique = async () => null;
+  bookingFinanceService.cancelBookingFinance = async () => null;
+  inventoryConsumptionService.syncBookingInventoryConsumption = async () => undefined;
+  try {
+    const result = await bookingService.cancelExpiredPendingBookings(now);
+    assert.equal(result.cancelled, 1);
+    assert.equal(state.booking.status, "CANCELLED");
+    assert.match(state.booking.notes, /Staff confirmation was not received within 15 minutes/);
+    assert.equal(state.candidateQuery.where.createdAt.lt.toISOString(), "2026-12-09T11:45:00.000Z");
+    assert.equal(state.candidateQuery.where.status, "PENDING");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.booking.findMany = originalBookingFindMany;
+    prisma.booking.findUnique = originalBookingFindUnique;
+    bookingFinanceService.cancelBookingFinance = originalCancelFinance;
+    inventoryConsumptionService.syncBookingInventoryConsumption = originalSyncInventory;
+  }
+});
+
 test("booking cancellation refunds wallet and Razorpay amounts to their correct destinations idempotently", async () => {
   const originalTransaction = prisma.$transaction;
   const originalBookingFindUnique = prisma.booking.findUnique;

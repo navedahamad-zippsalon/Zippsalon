@@ -66,7 +66,7 @@ test("public booking chooses an available staff member qualified for every selec
   );
 });
 
-test("only confirmed and in-progress bookings reserve a staff member's time", () => {
+test("pending, confirmed, and in-progress bookings reserve only their assigned staff member's time", () => {
   const staff = {
     id: "staff",
     isActive: true,
@@ -96,13 +96,49 @@ test("only confirmed and in-progress bookings reserve a staff member's time", ()
     "10:30",
   );
 
-  assert.equal(availableFor("PENDING"), staff);
+  assert.equal(availableFor("PENDING"), undefined);
   assert.equal(availableFor("DONE"), staff);
   assert.equal(availableFor("CANCELLED"), staff);
   assert.equal(availableFor("NO_SHOW"), staff);
   assert.equal(availableFor("CONFIRMED"), undefined);
   assert.equal(availableFor("CHECKED_IN"), undefined);
   assert.equal(availableFor("CONFIRMED", "another-staff"), staff);
+});
+
+test("expired unpaid pending bookings release a slot while paid pending bookings keep it reserved", () => {
+  const staff = {
+    id: "staff",
+    isActive: true,
+    staffProfile: {
+      employmentStatus: "ACTIVE",
+      serviceAssignments: [{ serviceId: "service-a" }],
+      workingSchedule: { workingDays: ["MONDAY"], weeklyOffDays: [] },
+    },
+  };
+  const start = new Date("2026-12-07T04:30:00.000Z");
+  const end = new Date("2026-12-07T05:00:00.000Z");
+  const createdAt = new Date(Date.now() - 16 * 60_000);
+  const booking = {
+    staffId: "staff",
+    status: "PENDING",
+    bookingDate: start,
+    createdAt,
+    totalPaid: 0,
+    services: [{ service: { baseDuration: 30 } }],
+  };
+  const availableFor = (totalPaid) => findAvailablePublicStaff(
+    [staff],
+    ["service-a"],
+    "MONDAY",
+    start,
+    end,
+    [{ ...booking, totalPaid }],
+    "10:00",
+    "10:30",
+  );
+
+  assert.equal(availableFor(0), staff);
+  assert.equal(availableFor(10), undefined);
 });
 
 test("staff slot snapshots distinguish available, booked, manually blocked, and unavailable times", () => {
@@ -141,11 +177,12 @@ test("staff slot snapshots distinguish available, booked, manually blocked, and 
     "10:30",
   );
 
-  assert.equal(slotStatus(staff, [booking("PENDING")]), "AVAILABLE");
+  assert.equal(slotStatus(staff, [booking("PENDING")]), "BUSY");
   assert.equal(slotStatus(staff, [booking("CONFIRMED")]), "BUSY");
   assert.equal(slotStatus(staff, [booking("CONFIRMED", "another-staff")]), "AVAILABLE");
   assert.equal(slotStatus({ ...staff, slotBlocks: [{ startTime: "10:00", endTime: "10:30" }] }), "BUSY");
   assert.equal(slotStatus({ ...staff, isActive: false }), "UNAVAILABLE");
+  assert.equal(slotStatus({ ...staff, availabilityStatus: "BUSY" }), "UNAVAILABLE");
 });
 
 test("configured buffers extend staff occupancy and respect the end of a shift", () => {
@@ -278,6 +315,6 @@ test("public booking checks staff leave status, daily limits, and quantity-aware
     dayStart,
     dayEnd,
   );
-  assert.equal(availableWithDailyLimit([pendingRequest]), limitedStaff[0]);
+  assert.equal(availableWithDailyLimit([pendingRequest]), undefined);
   assert.equal(availableWithDailyLimit([confirmedAppointment]), undefined);
 });

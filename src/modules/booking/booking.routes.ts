@@ -352,7 +352,7 @@ router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), v
  * /api/v1/bookings/{id}/status:
  *   patch:
  *     summary: Change booking status and process inventory only when completed
- *     description: Confirming a pending booking rechecks staff schedules, branch hours, and overlapping confirmed or in-progress appointments inside a transaction. Pending requests do not reserve staff time.
+ *     description: Unpaid pending bookings reserve staff time for the configured reservation-expiry window; confirmed and in-progress bookings remain reserved. Confirmation rechecks staff schedules, branch hours, and overlapping bookings transactionally without releasing the reservation.
  *     tags: [Bookings]
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]

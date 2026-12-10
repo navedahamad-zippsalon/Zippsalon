@@ -21,7 +21,12 @@ import {
   localDateTimeToUtc,
   normalizeWorkingTime,
 } from "../salon/branch-working-hours";
-import { findAvailablePublicStaff, generateWorkingTimeSlots, getPublicStaffSlotStatus } from "./public-booking-scheduling";
+import {
+  findAvailablePublicStaff,
+  generateWorkingTimeSlots,
+  getPublicStaffSlotStatus,
+  isPendingReservationExpired,
+} from "./public-booking-scheduling";
 
 type Actor = { userId: string; roles: string[] };
 
@@ -374,6 +379,9 @@ export const directBookingService = {
     if (selectedStaffId) staffFilter.id = selectedStaffId;
     const staffRows = await publicStaff(await (async () => (await prisma.salonStaff.findMany({ where: staffFilter, select: { id: true } })).map((item) => item.id))(), date);
     const eligible = staffRows;
+    if (selectedStaffId && !eligible.length) {
+      fail(400, "INVALID_BOOKING_STAFF", "Selected staff member is inactive or does not belong to this salon.");
+    }
 
     const eligibleStaffIds = eligible.map((staff) => staff.id);
     const bookings = eligibleStaffIds.length
@@ -387,7 +395,8 @@ export const directBookingService = {
       })
       : [];
     const now = Date.now();
-    const includeStaffAvailability = params.includeStaffAvailability === true;
+    const includeStaffAvailability = params.includeStaffAvailability === true
+      || params.includeStaffAvailability === "true";
     const slots: Array<{
       start: string;
       end: string;
@@ -824,6 +833,7 @@ export const directBookingService = {
           checkout: { keyId: config.keyId, orderId: order.id, amount: order.amount, currency: order.currency },
         };
       }, { isolationLevel: "Serializable" });
+      await publishBookingSlotChange(result.booking.id);
       await notifyDirectBooking(link, result.booking, mobile);
       return result;
     } finally {
@@ -888,6 +898,10 @@ export const directBookingService = {
         fail(409, "BOOKING_DATE_PASSED", "A past booking cannot be confirmed.");
       }
       if (currentBooking.status === BookingStatus.PENDING
+        && isPendingReservationExpired(currentBooking.createdAt, Number(currentBooking.totalPaid))) {
+        fail(409, "BOOKING_RESERVATION_EXPIRED", "The booking request expired before confirmation. Create a new booking to reserve this time.");
+      }
+      if (currentBooking.status === BookingStatus.PENDING
         && !isWithinMaximumAdvanceBookingWindow(currentBooking.bookingDate)) {
         fail(409, "BOOKING_TOO_FAR_IN_ADVANCE", `Bookings can be confirmed up to ${customerDiscoveryConfig.maximumAdvanceBookingDays} days in advance.`);
       }
@@ -926,7 +940,7 @@ export const directBookingService = {
             id: { not: currentBooking.id },
             staffId: currentBooking.staffId,
             bookingDate: { gte: new Date(dayStart.getTime() - 24 * 60 * 60_000), lt: dayEnd },
-            status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.DONE] },
+            status: { in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.DONE] },
           },
           include: { services: { include: { service: true, combo: true } } },
         });

@@ -13,6 +13,7 @@ type SlotConfigurationRow = {
   slotIntervalMinutes: number;
   bufferMinutes: number;
   maximumAdvanceBookingDays: number;
+  reservationExpiryMinutes: number;
   realtimeEnabled: boolean;
   updatedById: string | null;
   updatedAt: Date;
@@ -33,6 +34,7 @@ function configurationFromRow(row: SlotConfigurationRow): SlotConfiguration {
     slotIntervalMinutes,
     bufferMinutes: row.bufferMinutes,
     maximumAdvanceBookingDays: row.maximumAdvanceBookingDays,
+    reservationExpiryMinutes: row.reservationExpiryMinutes,
     realtimeEnabled: row.realtimeEnabled && env.SLOT_REALTIME_ENABLED,
     updatedAt: row.updatedAt,
   };
@@ -43,6 +45,7 @@ function applyConfiguration(row: SlotConfigurationRow): SlotConfiguration {
   customerDiscoveryConfig.bookingSlotIntervalMinutes = configuration.slotIntervalMinutes;
   customerDiscoveryConfig.bookingBufferMinutes = configuration.bufferMinutes;
   customerDiscoveryConfig.maximumAdvanceBookingDays = configuration.maximumAdvanceBookingDays;
+  customerDiscoveryConfig.reservationExpiryMinutes = configuration.reservationExpiryMinutes;
   setSlotRealtimeEnabled(configuration.realtimeEnabled);
   return configuration;
 }
@@ -51,20 +54,20 @@ async function loadConfiguration() {
   const [inserted] = await prisma.$queryRaw<SlotConfigurationRow[]>(Prisma.sql`
     INSERT INTO "GlobalSlotConfiguration" (
       "id", "slotIntervalMinutes", "bufferMinutes", "maximumAdvanceBookingDays",
-      "realtimeEnabled", "createdAt", "updatedAt"
+      "reservationExpiryMinutes", "realtimeEnabled", "createdAt", "updatedAt"
     ) VALUES (
       ${GLOBAL_CONFIGURATION_ID}, ${customerDiscoveryConfig.bookingSlotIntervalMinutes},
-      0, 90, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      0, 90, 15, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
     )
     ON CONFLICT ("id") DO NOTHING
     RETURNING "id", "slotIntervalMinutes", "bufferMinutes", "maximumAdvanceBookingDays",
-      "realtimeEnabled", "updatedById", "updatedAt"
+      "reservationExpiryMinutes", "realtimeEnabled", "updatedById", "updatedAt"
   `);
   const [row] = inserted
     ? [inserted]
     : await prisma.$queryRaw<SlotConfigurationRow[]>(Prisma.sql`
       SELECT "id", "slotIntervalMinutes", "bufferMinutes", "maximumAdvanceBookingDays",
-        "realtimeEnabled", "updatedById", "updatedAt"
+        "reservationExpiryMinutes", "realtimeEnabled", "updatedById", "updatedAt"
       FROM "GlobalSlotConfiguration"
       WHERE "id" = ${GLOBAL_CONFIGURATION_ID}
     `);
@@ -113,6 +116,7 @@ export async function updateGlobalSlotConfiguration(
     slotIntervalMinutes?: number;
     bufferMinutes?: number;
     maximumAdvanceBookingDays?: number;
+    reservationExpiryMinutes?: number;
     realtimeEnabled?: boolean;
   },
   updatedById: string,
@@ -123,12 +127,13 @@ export async function updateGlobalSlotConfiguration(
     SET "slotIntervalMinutes" = ${input.slotIntervalMinutes ?? current.slotIntervalMinutes},
         "bufferMinutes" = COALESCE(${input.bufferMinutes ?? null}, "bufferMinutes"),
         "maximumAdvanceBookingDays" = COALESCE(${input.maximumAdvanceBookingDays ?? null}, "maximumAdvanceBookingDays"),
+        "reservationExpiryMinutes" = COALESCE(${input.reservationExpiryMinutes ?? null}, "reservationExpiryMinutes"),
         "realtimeEnabled" = COALESCE(${input.realtimeEnabled ?? null}, "realtimeEnabled"),
         "updatedById" = ${updatedById},
         "updatedAt" = CURRENT_TIMESTAMP
     WHERE "id" = ${GLOBAL_CONFIGURATION_ID}
     RETURNING "id", "slotIntervalMinutes", "bufferMinutes", "maximumAdvanceBookingDays",
-      "realtimeEnabled", "updatedById", "updatedAt"
+      "reservationExpiryMinutes", "realtimeEnabled", "updatedById", "updatedAt"
   `);
   if (!row) throw new Error("Global slot configuration row was not updated.");
   const configuration = applyConfiguration(row);

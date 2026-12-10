@@ -1,6 +1,7 @@
 import { prisma } from "../../infrastructure/database/prisma";
 import { bookingService } from "./booking.service";
 import { retryPendingSettlements, runAutomaticSettlements } from "./booking-finance.service";
+import { refreshGlobalSlotConfiguration } from "../admin/slot-configuration.service";
 
 let running = false;
 let lastUnpaidBookingSweep = 0;
@@ -8,11 +9,13 @@ const tick = async () => {
   if (running) return;
   running = true;
   try {
+    await refreshGlobalSlotConfiguration();
     await runAutomaticSettlements();
     await retryPendingSettlements();
     if (Date.now() - lastUnpaidBookingSweep >= 60_000) {
       lastUnpaidBookingSweep = Date.now();
       await bookingService.cancelExpiredUnpaidOnlineBookings();
+      await bookingService.cancelExpiredPendingBookings();
     }
   } catch (error) {
     console.error("booking_settlement_worker_error", error);

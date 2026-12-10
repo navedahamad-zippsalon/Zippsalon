@@ -27,7 +27,7 @@ type BookingSlotChange = SlotAvailabilityChange & {
   staffId: string;
   startAt: Date;
   endAt: Date;
-  status: "CONFIRMED" | "CHECKED_IN" | "DONE" | "CANCELLED" | "NO_SHOW";
+  status: "PENDING" | "CONFIRMED" | "CHECKED_IN" | "DONE" | "CANCELLED" | "NO_SHOW";
 };
 
 type Ack = (response: Record<string, unknown>) => void;
@@ -45,10 +45,18 @@ const subscriptionSchema = z.object({
   branchIds: z.array(z.string().uuid()).max(20).optional(),
   staffIds: z.array(z.string().uuid()).max(50).optional(),
   bookingIds: z.array(z.string().uuid()).max(50).optional(),
+  dateRooms: z.array(z.object({
+    salonId: z.string().uuid(),
+    branchId: z.string().uuid().optional(),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    }),
+  }).strict()).max(50).optional(),
   global: z.boolean().optional(),
 }).strict().refine((value) =>
   Boolean(value.global)
-  || Boolean(value.salonIds?.length || value.branchIds?.length || value.staffIds?.length || value.bookingIds?.length),
+  || Boolean(value.salonIds?.length || value.branchIds?.length || value.staffIds?.length || value.bookingIds?.length || value.dateRooms?.length),
   { message: "At least one valid room is required." },
 );
 
@@ -76,6 +84,8 @@ const salonRoom = (id: string) => `salon:${id}`;
 const branchRoom = (id: string) => `branch:${id}`;
 const staffRoom = (id: string) => `staff:${id}`;
 const bookingRoom = (id: string) => `booking:${id}`;
+const availabilityDateRoom = (salonId: string, branchId: string | null | undefined, date: string) =>
+  `salon:${salonId}:branch:${branchId ?? "all"}:date:${date}`;
 const isAdmin = (roles: string[]) => roles.includes("ADMIN") || roles.includes("SUPER_ADMIN");
 const isSuperAdmin = (roles: string[]) => roles.includes("SUPER_ADMIN");
 
@@ -193,6 +203,20 @@ async function roomsForSubscription(identity: SocketIdentity, payload: z.infer<t
       rooms.push(check.room(id));
     }
   }
+  for (const requested of payload.dateRooms ?? []) {
+    if (requested.branchId) {
+      const branch = await prisma.salon.findFirst({
+        where: { id: requested.branchId, parentId: requested.salonId, isActive: true },
+        select: { id: true },
+      });
+      if (!branch || !await authorizeSalonRoom(identity, requested.branchId, true)) {
+        throw { status: 403, code: "SLOT_BRANCH_ROOM_FORBIDDEN", message: "You are not authorized to subscribe to this slot room." };
+      }
+    } else if (!await authorizeSalonRoom(identity, requested.salonId, false)) {
+      throw { status: 403, code: "SLOT_SALON_ROOM_FORBIDDEN", message: "You are not authorized to subscribe to this slot room." };
+    }
+    rooms.push(availabilityDateRoom(requested.salonId, requested.branchId, requested.date));
+  }
   return rooms;
 }
 
@@ -203,6 +227,7 @@ function roomsForUnsubscription(payload: z.infer<typeof subscriptionSchema>) {
     ...(payload.branchIds ?? []).map(branchRoom),
     ...(payload.staffIds ?? []).map(staffRoom),
     ...(payload.bookingIds ?? []).map(bookingRoom),
+    ...(payload.dateRooms ?? []).map(({ salonId, branchId, date }) => availabilityDateRoom(salonId, branchId, date)),
   ];
 }
 
@@ -220,12 +245,17 @@ export function publishSlotAvailabilityUpdated(change: SlotAvailabilityChange) {
   };
   let recipients = io.to(salonRoom(change.salonId));
   if (change.branchId) recipients = recipients.to(branchRoom(change.branchId));
+  if (change.staffId) recipients = recipients.to(staffRoom(change.staffId));
+  recipients = recipients.to(availabilityDateRoom(change.salonId, change.branchId, change.date));
   recipients.emit("slot:availability:updated", payload);
+  recipients.emit("slot:availability", payload);
 }
 
 export function publishBookingSlotChanged(change: BookingSlotChange) {
   if (!io || !realtimeEnabled) return;
-  const statusEvent = change.status === "CONFIRMED"
+  const statusEvent = change.status === "PENDING"
+    ? "slot:booking:reserved"
+    : change.status === "CONFIRMED"
     ? "slot:booking:confirmed"
     : change.status === "CHECKED_IN"
       ? "slot:booking:in_progress"
@@ -254,10 +284,23 @@ export function publishBookingSlotChanged(change: BookingSlotChange) {
   let salonRecipients = io.to(salonRoom(change.salonId));
   if (change.branchId) salonRecipients = salonRecipients.to(branchRoom(change.branchId));
   salonRecipients.emit(statusEvent, publicPayload);
-  io.to(staffRoom(change.staffId)).to(bookingRoom(change.bookingId)).emit(statusEvent, {
+  const publicStatusEvent = change.status === "PENDING"
+    ? ["slot:reserved", "slot:booked"]
+    : change.status === "CONFIRMED"
+      ? ["slot:confirmed"]
+      : change.status === "CHECKED_IN"
+        ? ["slot:in-progress"]
+        : change.status === "DONE"
+          ? ["slot:completed", "slot:released"]
+          : ["slot:cancelled", "slot:released"];
+  const staffRecipients = io.to(staffRoom(change.staffId)).to(bookingRoom(change.bookingId));
+  const privatePayload = {
     ...publicPayload,
     bookingId: change.bookingId,
-  });
+  };
+  staffRecipients.emit(statusEvent, privatePayload);
+  for (const event of publicStatusEvent) salonRecipients.emit(event, publicPayload);
+  for (const event of publicStatusEvent) staffRecipients.emit(event, privatePayload);
 }
 
 export function publishStaffStatusChanged(input: {
@@ -279,6 +322,7 @@ export function publishStaffStatusChanged(input: {
   };
   let recipients = io.to(salonRoom(input.salonId));
   if (input.branchId) recipients = recipients.to(branchRoom(input.branchId));
+  recipients = recipients.to(staffRoom(input.staffId));
   recipients.emit("slot:staff:status:updated", payload);
   if (input.accountStatusChanged) {
     recipients.emit(input.isActive ? "slot:staff:activated" : "slot:staff:deactivated", payload);
@@ -355,7 +399,7 @@ export function initializeSlotRealtime(httpServer: HttpServer, dependencies: Slo
       })();
     });
 
-    socket.on("slot:availability:request", (input: unknown, ack?: unknown) => {
+    const requestAvailability = (input: unknown, ack?: unknown) => {
       void (async () => {
         try {
           const payload = availabilityRequestSchema.parse(input);
@@ -370,7 +414,9 @@ export function initializeSlotRealtime(httpServer: HttpServer, dependencies: Slo
           acknowledge(socket, ack, asSocketError(error, "AVAILABILITY_REQUEST_FAILED"));
         }
       })();
-    });
+    };
+    socket.on("slot:availability:request", requestAvailability);
+    socket.on("slot:request-availability", requestAvailability);
 
     socket.on("slot:staff:availability:update", (input: unknown, ack?: unknown) => {
       void (async () => {

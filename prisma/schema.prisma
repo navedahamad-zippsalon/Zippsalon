@@ -4128,6 +4128,7 @@ model GlobalSlotConfiguration {
   slotIntervalMinutes        Int      @default(30)
   bufferMinutes              Int      @default(0)
   maximumAdvanceBookingDays  Int      @default(90)
+  reservationExpiryMinutes   Int      @default(15)
   realtimeEnabled            Boolean  @default(true)
   updatedById                String?
   createdAt                  DateTime @default(now())

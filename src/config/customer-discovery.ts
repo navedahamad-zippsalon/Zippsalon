@@ -44,6 +44,7 @@ export const customerDiscoveryConfig = {
   bookingSlotIntervalMinutes,
   bookingBufferMinutes: 0,
   maximumAdvanceBookingDays: 90,
+  reservationExpiryMinutes: 15,
 };
 
 export function isWithinMaximumAdvanceBookingWindow(bookingDate: Date, now = Date.now()) {

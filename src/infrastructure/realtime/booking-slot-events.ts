@@ -7,6 +7,7 @@ import { getBookingAppointmentTimeFields } from "../../modules/booking/booking-t
 import { getLocalDateTimeParts } from "../../modules/salon/branch-working-hours";
 
 const realtimeBookingStatuses = [
+  BookingStatus.PENDING,
   BookingStatus.CONFIRMED,
   BookingStatus.CHECKED_IN,
   BookingStatus.DONE,

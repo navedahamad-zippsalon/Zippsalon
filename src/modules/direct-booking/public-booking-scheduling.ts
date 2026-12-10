@@ -31,6 +31,8 @@ type PublicBookingConflict = {
   staffId: string | null;
   status?: string;
   bookingDate: Date;
+  createdAt?: Date;
+  totalPaid?: number;
   services: Array<{
     quantity?: number;
     service?: { baseDuration?: number | null } | null;
@@ -40,18 +42,31 @@ type PublicBookingConflict = {
 
 export type AvailableTimeSlot = { start: string; end: string };
 
-export const STAFF_BOOKING_BLOCKING_STATUSES = ["CONFIRMED", "CHECKED_IN"] as const;
+export const STAFF_BOOKING_BLOCKING_STATUSES = ["PENDING", "CONFIRMED", "CHECKED_IN"] as const;
 
 export function isStaffAvailabilityBlockingStatus(status: string | null | undefined) {
-  return status === "CONFIRMED" || status === "CHECKED_IN";
+  return status === "PENDING" || status === "CONFIRMED" || status === "CHECKED_IN";
 }
 
-function blocksStaffAvailability(status: string | null | undefined) {
-  return status === undefined || isStaffAvailabilityBlockingStatus(status);
+export function isPendingReservationExpired(createdAt: Date | null | undefined, totalPaid = 0, now = Date.now()) {
+  return totalPaid <= 0
+    && createdAt instanceof Date
+    && Number.isFinite(createdAt.getTime())
+    && now - createdAt.getTime() >= customerDiscoveryConfig.reservationExpiryMinutes * 60_000;
 }
 
-function countsTowardDailyLimit(status: string | null | undefined) {
-  return status === undefined || (status !== "PENDING" && status !== "CANCELLED" && status !== "NO_SHOW");
+function isExpiredPendingBooking(booking: PublicBookingConflict) {
+  return booking.status === "PENDING" && isPendingReservationExpired(booking.createdAt, booking.totalPaid);
+}
+
+function blocksStaffAvailability(booking: PublicBookingConflict) {
+  if (isExpiredPendingBooking(booking)) return false;
+  return booking.status === undefined || isStaffAvailabilityBlockingStatus(booking.status);
+}
+
+function countsTowardDailyLimit(booking: PublicBookingConflict) {
+  return !isExpiredPendingBooking(booking)
+    && (booking.status === undefined || (booking.status !== "CANCELLED" && booking.status !== "NO_SHOW"));
 }
 
 export function hasStaffBookingConflict(
@@ -64,7 +79,7 @@ export function hasStaffBookingConflict(
   return bookings.some((booking) => {
     if ((excludeBookingId !== undefined && booking.id === excludeBookingId)
       || booking.staffId !== staffId
-      || !blocksStaffAvailability(booking.status)) return false;
+      || !blocksStaffAvailability(booking)) return false;
     const duration = booking.services.reduce(
       (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes) * (item.quantity ?? 1),
       0,
@@ -155,8 +170,7 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
     if (staff.isActive === false
       || staff.availabilityStatus === "INACTIVE"
       || staff.availabilityStatus === "OFFLINE"
-      || (staff.availabilityStatus === "BUSY"
-        && ["INACTIVE", "OFFLINE"].includes(staff.availabilityStatusBeforeBusy ?? ""))) return false;
+      || staff.availabilityStatus === "BUSY") return false;
     const attendance = staff.attendances?.[0] ?? staff.attendance?.[0];
     if (attendance?.status === "ABSENT" || attendance?.checkOutTime) return false;
     if (staff.staffProfile && staff.staffProfile.employmentStatus !== undefined
@@ -180,7 +194,7 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
     if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined
       && dayStart && dayEnd
       && bookings.filter((booking) => booking.staffId === staff.id
-        && countsTowardDailyLimit(booking.status)
+        && countsTowardDailyLimit(booking)
         && booking.bookingDate >= dayStart && booking.bookingDate < dayEnd).length >= schedule.maximumDailyBookings) {
       return false;
     }
