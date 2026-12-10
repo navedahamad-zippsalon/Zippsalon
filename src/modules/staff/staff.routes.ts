@@ -100,7 +100,14 @@ import { requireFeature } from "../subscription/entitlement.middleware";
 const router = Router();
 const staffModule = checkModuleAccess("staff_management");
 const bookingModule = checkModuleAccess("booking_management");
+const bookingOperation = checkModuleAccess("booking_management", "bookings.edit");
 const postsModule = requireFeature("posts");
+const staffPostPermissions = {
+    view: requirePermissionOrRoles("feed.posts.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
+    create: requirePermissionOrRoles("feed.posts.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
+    update: requirePermissionOrRoles("feed.posts.update_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
+    delete: requirePermissionOrRoles("feed.posts.delete_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
+};
 const storyUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 50 * 1024 * 1024 },
@@ -467,6 +474,7 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  * /api/v1/staff/bookings/{bookingId}/start-service:
  *   post:
  *     summary: Start an assigned confirmed booking after staff check-in
+ *     description: Requires the vendor's Booking Management entitlement and the staff member's bookings.edit permission. Staff menu visibility does not grant or revoke this operational permission.
  *     tags: [Staff Service Management]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
@@ -510,6 +518,7 @@ router.get("/attendance", staffModule, requirePermissionOrRoles("attendance.view
  * /api/v1/staff/bookings/{bookingId}/complete-service:
  *   post:
  *     summary: Complete an in-service booking and synchronize existing inventory and commission workflows
+ *     description: Requires the vendor's Booking Management entitlement and the staff member's bookings.edit permission, then verifies the assigned staff membership and current booking state.
  *     tags: [Staff Service Management]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
@@ -603,8 +612,8 @@ router.get("/schedule", staffLiveRoles, validate({ query: staffScheduleQuerySche
 router.get("/availability/slots", staffLiveRoles, validate({ query: staffScheduleQuerySchema }), getAvailabilitySlots);
 router.patch("/availability/slots/:slotId", staffLiveRoles, validate({ params: staffSlotParamsSchema, body: staffSlotUpdateSchema }), updateAvailabilitySlot);
 router.get("/dashboard", staffSelfRole, validate({ query: staffDashboardQuerySchema }), getStaffLiveDashboard);
-router.post("/bookings/:bookingId/start-service", bookingModule, staffSelfRole, validate({ params: uuidParam("bookingId") }), startAssignedService);
-router.post("/bookings/:bookingId/complete-service", bookingModule, staffSelfRole, validate({ params: uuidParam("bookingId"), body: staffServiceCompletionSchema }), completeAssignedService);
+router.post("/bookings/:bookingId/start-service", bookingOperation, staffSelfRole, validate({ params: uuidParam("bookingId") }), startAssignedService);
+router.post("/bookings/:bookingId/complete-service", bookingOperation, staffSelfRole, validate({ params: uuidParam("bookingId"), body: staffServiceCompletionSchema }), completeAssignedService);
 /**
  * @swagger
  * /api/v1/staff/{id}:
@@ -696,11 +705,11 @@ router.get("/me/earnings", getMyEarnings);
 router.get("/me/commissions", getMyCommissions);
 router.get("/me/schedule", getMySchedule);
 router.get("/me/reviews", getMyReviews);
-router.get("/me/posts", getMyPosts);
-router.post("/me/posts", postsModule, createMyPost);
-router.put("/me/posts/:id", postsModule, updateMyPost);
-router.delete("/me/posts/:id", postsModule, deleteMyPost);
-router.patch("/me/posts/:id/archive", postsModule, archiveMyPost);
+router.get("/me/posts", postsModule, staffPostPermissions.view, getMyPosts);
+router.post("/me/posts", postsModule, staffPostPermissions.create, createMyPost);
+router.put("/me/posts/:id", postsModule, staffPostPermissions.update, updateMyPost);
+router.delete("/me/posts/:id", postsModule, staffPostPermissions.delete, deleteMyPost);
+router.patch("/me/posts/:id/archive", postsModule, staffPostPermissions.update, archiveMyPost);
 router.get("/me/stories", staffStoryPermissions.view, getMyStories);
 router.post("/me/stories", postsModule, staffStoryPermissions.create, storyUpload.single("media"), createMyStory);
 router.put("/me/stories/:id", postsModule, staffStoryPermissions.update, storyUpload.single("media"), updateMyStory);

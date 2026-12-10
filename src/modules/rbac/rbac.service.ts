@@ -385,6 +385,87 @@ export const getEffectivePermissions = async (userId: string, salonId?: string, 
     return [...effectivePermissions];
 };
 
+export async function resolveEffectivePermissionDecision(
+    userId: string,
+    action: string,
+    salonId?: string,
+    userType?: "VENDOR" | "STAFF",
+) {
+    const [assignedRoles, membership] = await Promise.all([
+        prisma.userRole.findMany({
+            where: { userId, role: { isActive: true } },
+            select: { roleId: true, role: { select: { name: true } } },
+        }),
+        prisma.salonStaff.findFirst({
+            where: { userId, isActive: true, ...(salonId ? { salonId } : {}) },
+            orderBy: { createdAt: "asc" },
+            select: {
+                id: true,
+                staffRoleId: true,
+                salon: { select: { ownerId: true, parent: { select: { ownerId: true } } } },
+            },
+        }),
+    ]);
+    const roleNames = assignedRoles.map(({ role }) => role.name);
+    const isVendor = isVendorUser(roleNames);
+    const effectiveUserType = isVendor ? "VENDOR" : userType ?? (membership ? "STAFF" : undefined);
+    const vendorId = isVendor ? userId : membership?.salon.parent?.ownerId ?? membership?.salon.ownerId;
+    const roleId = isVendor
+        ? assignedRoles.find(({ role }) => isVendorRoleName(role.name))?.roleId
+        : membership?.staffRoleId
+          ?? assignedRoles.find(({ role }) => !["ADMIN", "SUPER_ADMIN", "CUSTOMER", "VENDOR"].includes(role.name))?.roleId;
+
+    const [effectivePermissions, systemRolePermissions, staffRolePermissions, directPermission, subscriptionPermissions] = await Promise.all([
+        getEffectivePermissions(userId, salonId, effectiveUserType),
+        assignedRoles.length
+            ? prisma.rolePermission.findMany({
+                where: { roleId: { in: assignedRoles.map(({ roleId: assignedRoleId }) => assignedRoleId) }, permission: { action } },
+                select: { permissionId: true },
+            })
+            : Promise.resolve([]),
+        effectiveUserType === "STAFF" && membership?.staffRoleId
+            ? prisma.staffRolePermission.findMany({
+                where: { staffRoleId: membership.staffRoleId, permission: { action } },
+                select: { permissionId: true },
+            })
+            : Promise.resolve([]),
+        prisma.userPermission.findFirst({
+            where: { userId, permission: { action } },
+            select: { isAllowed: true },
+        }),
+        vendorId && effectiveUserType
+            ? getSubscriptionPermissionActions(vendorId, effectiveUserType, roleId)
+            : Promise.resolve([]),
+    ]);
+    const subscriptionEntitlementResult = vendorId && effectiveUserType
+        ? subscriptionPermissions.includes(action)
+        : null;
+    const rolePermissionResult = systemRolePermissions.length > 0;
+    const staffRolePermissionResult = staffRolePermissions.length > 0;
+    const staffPermissionResult = effectiveUserType === "STAFF"
+        ? directPermission?.isAllowed ?? (membership?.staffRoleId ? staffRolePermissionResult : null)
+        : null;
+    const allowed = effectivePermissions.includes(action);
+    const rejectionReason = subscriptionEntitlementResult === false
+        ? "subscription_disabled"
+        : allowed
+            ? null
+            : effectiveUserType === "STAFF" ? "staff_permission_denied" : "role_permission_denied";
+
+    return {
+        allowed,
+        userId,
+        vendorId: vendorId ?? null,
+        staffId: membership?.id ?? null,
+        requestedAction: action,
+        subscriptionEntitlementResult,
+        rolePermissionResult,
+        staffPermissionResult,
+        finalAuthorizationDecision: allowed,
+        rejectionReason,
+    };
+}
+
 export const getRolePermissions = async (roleId: string) => {
     // Accept both the role UUID used by the matrix UI and the legacy role name.
     const systemRole = await prisma.role.findFirst({ where: { OR: [{ id: roleId }, { name: roleId }] } });
