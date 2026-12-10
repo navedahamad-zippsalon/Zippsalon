@@ -11,9 +11,29 @@ import { uuidParam } from "../../validators/common";
 import * as commerce from "../customer/customer-commerce.service";
 import { advertisementQuerySchema, advertisementSchema, advertisementStatusSchema, reorderAdvertisementsSchema, updateAdvertisementSchema } from "../../validators/advertisements";
 import { registerUserManagementRoutes } from "../user-management/user-management.routes";
+import { getGlobalSlotConfiguration, updateGlobalSlotConfiguration } from "./slot-configuration.service";
+import { globalSlotConfigurationSchema } from "../../validators/global-slot-configuration";
 
 const router = Router();
 registerUserManagementRoutes(router, "ADMIN", "/users");
+router.get("/slot-configuration", authenticate, authorizeRoles("SUPER_ADMIN"), async (_req: any, res, next) => {
+    try {
+        res.json({ success: true, data: await getGlobalSlotConfiguration() });
+    } catch (error) {
+        next(error);
+    }
+});
+router.patch("/slot-configuration", authenticate, authorizeRoles("SUPER_ADMIN"), validate({ body: globalSlotConfigurationSchema }), async (req: any, res, next) => {
+    try {
+        res.json({
+            success: true,
+            message: "Global slot configuration updated successfully.",
+            data: await updateGlobalSlotConfiguration(req.body, req.user.userId),
+        });
+    } catch (error) {
+        next(error);
+    }
+});
 /** @swagger
  * /api/v1/admin/coupons:
  *   get: { summary: List admin coupons, tags: [Admin], security: [{ bearerAuth: [] }], responses: { 200: { description: Coupon list } } }

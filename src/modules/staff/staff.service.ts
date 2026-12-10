@@ -14,6 +14,11 @@ import { StaffBankDetailsInput } from "../../validators/staff-bank-details";
 import { isVendorUser } from "../../common/utils/role.util";
 import { isBranchModuleEnabledForActor, isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 import { ensureStaffProfile } from "./staff-profile.helper";
+import { publishSlotAvailabilityUpdated, publishStaffStatusChanged } from "../../infrastructure/realtime/slot-socket";
+import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import { getLocalDateTimeParts } from "../salon/branch-working-hours";
+
+const currentSalonDate = () => getLocalDateTimeParts(new Date(), customerDiscoveryConfig.timeZone).date;
 
 const toDateOnly = (value?: string | Date | null) => {
     if (!value) return undefined;
@@ -262,7 +267,7 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
     const branchEnabled = await isBranchModuleEnabledForSalon(rootSalonId);
     const assignedSalonId = branchEnabled ? requestedLocationId : rootSalonId;
 
-    return prisma.$transaction(async (tx) => {
+    const createdStaff = await prisma.$transaction(async (tx) => {
         const assignedLocation = await tx.salon.findUnique({
             where: { id: assignedSalonId },
             select: { id: true, isActive: true, parentId: true, ownerId: true },
@@ -360,6 +365,24 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
             branch: isBranch ? { id: created.salon.id, name: created.salon.name } : null,
         };
     });
+    const branchId = createdStaff.salon.parentId ? createdStaff.salon.id : null;
+    publishStaffStatusChanged({
+        salonId: createdStaff.salon.parentId ?? createdStaff.salon.id,
+        branchId,
+        staffId: createdStaff.id,
+        isActive: createdStaff.isActive,
+        accountStatusChanged: true,
+    });
+    if (createdStaff.isActive) {
+        publishSlotAvailabilityUpdated({
+            salonId: createdStaff.salon.parentId ?? createdStaff.salon.id,
+            branchId,
+            staffId: createdStaff.id,
+            date: currentSalonDate(),
+            status: "UPDATED",
+        });
+    }
+    return createdStaff;
 };
 
 export const updateStaffService = async (staffId: string, adminId: string, payload: any, adminRoles: string[] = []) => {
@@ -384,7 +407,7 @@ export const updateStaffService = async (staffId: string, adminId: string, paylo
         throw { status: 403, code: "STAFF_LOCATION_ACCESS_DENIED", message: "You don't have permission to assign this Staff member to that Salon or Branch." };
     }
 
-    return prisma.$transaction(async (tx) => {
+    const updatedStaff = await prisma.$transaction(async (tx) => {
         let assignedSalonId = staff.salonId;
         const currentRootId = staff.salon.parentId ?? staff.salonId;
         const branchEnabled = await isBranchModuleEnabledForSalon(currentRootId);
@@ -489,6 +512,24 @@ export const updateStaffService = async (staffId: string, adminId: string, paylo
             }) : updated.user,
         };
     });
+    const branchId = updatedStaff.salon.parentId ? updatedStaff.salon.id : null;
+    publishStaffStatusChanged({
+        salonId: updatedStaff.salon.parentId ?? updatedStaff.salon.id,
+        branchId,
+        staffId: updatedStaff.id,
+        isActive: updatedStaff.isActive,
+        accountStatusChanged: payload.isActive !== undefined && payload.isActive !== staff.isActive,
+    });
+    if (payload.isActive !== undefined || payload.profile?.schedule) {
+        publishSlotAvailabilityUpdated({
+            salonId: updatedStaff.salon.parentId ?? updatedStaff.salon.id,
+            branchId,
+            staffId: updatedStaff.id,
+            date: currentSalonDate(),
+            status: updatedStaff.isActive ? "UPDATED" : "INACTIVE",
+        });
+    }
+    return updatedStaff;
 };
 
 export const getStaffByIdService = async (staffId: string, userId: string, roles: string[] = []) => {
@@ -526,15 +567,35 @@ export const getStaffByIdService = async (staffId: string, userId: string, roles
 // Keep historical bookings, attendance, and reviews intact by deactivating
 // the salon membership instead of deleting the staff record.
 export const deleteStaffService = async (staffId: string, adminId: string, adminRoles: string[] = []) => {
-    const staff = await prisma.salonStaff.findUnique({ where: { id: staffId }, select: { id: true, salonId: true, isActive: true } });
+    const staff = await prisma.salonStaff.findUnique({
+        where: { id: staffId },
+        select: { id: true, salonId: true, isActive: true, salon: { select: { id: true, parentId: true } } },
+    });
     if (!staff) throw { status: 404, message: "Staff record not found" };
     if (!await hasSalonPermission(staff.salonId, adminId, adminRoles)) {
         throw { status: 403, message: "Forbidden: You don't have permission to delete this staff" };
     }
-    return prisma.salonStaff.update({
+    const updated = await prisma.salonStaff.update({
         where: { id: staffId },
         data: { isActive: false, updatedById: adminId },
     });
+    if (staff.isActive) {
+        publishStaffStatusChanged({
+            salonId: staff.salon.parentId ?? staff.salon.id,
+            branchId: staff.salon.parentId ? staff.salon.id : null,
+            staffId,
+            isActive: false,
+            accountStatusChanged: true,
+        });
+        publishSlotAvailabilityUpdated({
+            salonId: staff.salon.parentId ?? staff.salon.id,
+            branchId: staff.salon.parentId ? staff.salon.id : null,
+            staffId,
+            date: currentSalonDate(),
+            status: "INACTIVE",
+        });
+    }
+    return updated;
 };
 
 export const getAllStaffService = async (adminId: string, adminRoles: string[] = [], query: any = {}) => {
@@ -2594,7 +2655,20 @@ export const getStaffScheduleService = async (staffId: string, actorId: string, 
 export const saveStaffScheduleService = async (staffId: string, actorId: string, roles: string[] = [], schedule: any) => {
     const { profile, vendorId } = await getManagedStaffProfile(staffId, actorId, roles);
     await prisma.$transaction((tx) => persistStaffProfileRelations(tx, profile.id, vendorId, { schedule }));
-    return getStaffScheduleService(staffId, actorId, roles);
+    const [updatedSchedule, staff] = await Promise.all([
+        getStaffScheduleService(staffId, actorId, roles),
+        prisma.salonStaff.findUnique({
+            where: { id: staffId },
+            select: { id: true, isActive: true, availabilityStatus: true, salon: { select: { id: true, parentId: true } } },
+        }),
+    ]);
+    if (staff) {
+        const branchId = staff.salon.parentId ? staff.salon.id : null;
+        const location = { salonId: staff.salon.parentId ?? staff.salon.id, branchId, staffId: staff.id };
+        publishStaffStatusChanged({ ...location, isActive: staff.isActive, availabilityStatus: staff.availabilityStatus });
+        publishSlotAvailabilityUpdated({ ...location, date: currentSalonDate(), status: "SCHEDULE_UPDATED" });
+    }
+    return updatedSchedule;
 };
 
 const privateStaffDocumentDirectory = () =>
@@ -2836,6 +2910,7 @@ export const updateStaffEmploymentStatusService = async (
     status: "ACTIVE" | "INACTIVE" | "ON_LEAVE" | "SUSPENDED",
 ) => {
     const { staff, profile } = await getManagedStaffProfile(staffId, actorId, roles);
+    const accountStatusChanged = profile.employmentStatus !== status;
     await prisma.$transaction(async (tx) => {
         await tx.staffProfile.update({ where: { id: profile.id }, data: { employmentStatus: status } });
         await tx.salonStaff.updateMany({
@@ -2843,5 +2918,24 @@ export const updateStaffEmploymentStatusService = async (
             data: { isActive: status === "ACTIVE" || status === "ON_LEAVE", updatedById: actorId },
         });
     });
+    const memberships = await prisma.salonStaff.findMany({
+        where: { staffProfileId: profile.id },
+        select: {
+            id: true,
+            isActive: true,
+            availabilityStatus: true,
+            salon: { select: { id: true, parentId: true } },
+        },
+    });
+    for (const membership of memberships) {
+        publishStaffStatusChanged({
+            salonId: membership.salon.parentId ?? membership.salon.id,
+            branchId: membership.salon.parentId ? membership.salon.id : null,
+            staffId: membership.id,
+            isActive: membership.isActive,
+            availabilityStatus: membership.availabilityStatus,
+            accountStatusChanged,
+        });
+    }
     return prisma.salonStaff.findUnique({ where: { id: staff.id }, include: { staffProfile: true } });
 };

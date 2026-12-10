@@ -33,7 +33,7 @@ if (maximumRadiusKm > 100
   throw new Error("Customer nearby radius configuration must be increasing, positive, and within the maximum radius");
 }
 
-export const customerDiscoveryConfig = Object.freeze({
+export const customerDiscoveryConfig = {
   initialRadiusKm,
   radiusStepsKm: Object.freeze(radiusStepsKm),
   maximumRadiusKm,
@@ -42,4 +42,11 @@ export const customerDiscoveryConfig = Object.freeze({
   autoExpand: process.env.CUSTOMER_NEARBY_AUTO_EXPAND !== "false",
   timeZone: process.env.CUSTOMER_NEARBY_TIME_ZONE || "Asia/Kolkata",
   bookingSlotIntervalMinutes,
-});
+  bookingBufferMinutes: 0,
+  maximumAdvanceBookingDays: 90,
+};
+
+export function isWithinMaximumAdvanceBookingWindow(bookingDate: Date, now = Date.now()) {
+  const maximumDate = now + customerDiscoveryConfig.maximumAdvanceBookingDays * 24 * 60 * 60_000;
+  return bookingDate.getTime() <= maximumDate;
+}

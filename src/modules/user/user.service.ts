@@ -1,4 +1,7 @@
 import { prisma } from "../../infrastructure/database/prisma";
+import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import { getLocalDateTimeParts } from "../salon/branch-working-hours";
+import { publishSlotAvailabilityUpdated, publishSlotConfigurationUpdated } from "../../infrastructure/realtime/slot-socket";
 
 export const updateProfileService = async (userId: string, data: any) => {
     // email and phone cannot be changed as per user request
@@ -79,7 +82,7 @@ export const updateMySalonService = async (userId: string, data: any) => {
     const salon = await prisma.salon.findFirst({ where: { ownerId: userId } });
     if (!salon) throw { status: 404, message: "Salon not found" };
 
-    return prisma.$transaction(async (tx) => {
+    const updatedSalon = await prisma.$transaction(async (tx) => {
         const updatedSalon = await tx.salon.update({
             where: { id: salon.id },
             data: {
@@ -127,6 +130,15 @@ export const updateMySalonService = async (userId: string, data: any) => {
             include: { address: true, contacts: true, images: true }
         });
     });
+    if (data.timings !== undefined) {
+        publishSlotAvailabilityUpdated({
+            salonId: salon.id,
+            date: getLocalDateTimeParts(new Date(), customerDiscoveryConfig.timeZone).date,
+            status: "SCHEDULE_UPDATED",
+        });
+        publishSlotConfigurationUpdated({ salonId: salon.id, configVersion: Date.now() });
+    }
+    return updatedSalon;
 };
 
 export const getMySalonsService = async (userId: string) => {

@@ -1,4 +1,4 @@
-import { normalizeWorkingTime } from "../salon/branch-working-hours";
+import { getLocalDateTimeParts, normalizeWorkingTime } from "../salon/branch-working-hours";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 
 type PublicBookingStaff = {
@@ -69,9 +69,44 @@ export function hasStaffBookingConflict(
       (sum, item) => sum + (item.service?.baseDuration ?? item.combo?.duration ?? customerDiscoveryConfig.bookingSlotIntervalMinutes) * (item.quantity ?? 1),
       0,
     );
-    const bookingEnd = booking.bookingDate.getTime() + duration * 60_000;
+    const bookingEnd = booking.bookingDate.getTime() + (duration + customerDiscoveryConfig.bookingBufferMinutes) * 60_000;
     return start.getTime() < bookingEnd && end.getTime() > booking.bookingDate.getTime();
   });
+}
+
+export function getPublicStaffSlotStatus<T extends PublicBookingStaff>(
+  staff: T,
+  serviceIds: string[],
+  weekday: string,
+  start: Date,
+  end: Date,
+  bookings: PublicBookingConflict[],
+  localStartTime: string,
+  localEndTime: string,
+  dayStart?: Date,
+  dayEnd?: Date,
+  isFuture = true,
+): "AVAILABLE" | "BUSY" | "UNAVAILABLE" {
+  const bufferedEnd = new Date(end.getTime() + customerDiscoveryConfig.bookingBufferMinutes * 60_000);
+  const startLocal = getLocalDateTimeParts(start, customerDiscoveryConfig.timeZone);
+  const bufferedEndLocal = getLocalDateTimeParts(bufferedEnd, customerDiscoveryConfig.timeZone);
+  const bufferedEndTime = startLocal.date === bufferedEndLocal.date ? bufferedEndLocal.time : localEndTime;
+  if (isFuture && findAvailablePublicStaff(
+    [staff],
+    serviceIds,
+    weekday,
+    start,
+    end,
+    bookings,
+    localStartTime,
+    localEndTime,
+    dayStart,
+    dayEnd,
+  )) return "AVAILABLE";
+
+  const isBlocked = (staff.slotBlocks ?? []).some((block) =>
+    localStartTime < block.endTime && bufferedEndTime > block.startTime);
+  return isBlocked || hasStaffBookingConflict(staff.id, start, bufferedEnd, bookings) ? "BUSY" : "UNAVAILABLE";
 }
 
 export function generateWorkingTimeSlots(
@@ -111,6 +146,11 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
   dayEnd?: Date,
 ): T | undefined {
   const day = weekday.toUpperCase();
+  const bufferedEnd = new Date(end.getTime() + customerDiscoveryConfig.bookingBufferMinutes * 60_000);
+  const startLocal = getLocalDateTimeParts(start, customerDiscoveryConfig.timeZone);
+  const endLocal = getLocalDateTimeParts(bufferedEnd, customerDiscoveryConfig.timeZone);
+  if (startLocal.date !== endLocal.date) return undefined;
+  const effectiveEndTime = endLocal.time;
   return candidates.find((staff) => {
     if (staff.isActive === false
       || staff.availabilityStatus === "INACTIVE"
@@ -133,9 +173,9 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
     const shiftEnd = schedule?.shiftEndTime ? normalizeWorkingTime(schedule.shiftEndTime) : undefined;
     const breakStart = schedule?.breakStartTime ? normalizeWorkingTime(schedule.breakStartTime) : undefined;
     const breakEnd = schedule?.breakEndTime ? normalizeWorkingTime(schedule.breakEndTime) : undefined;
-    if ((shiftStart && localStartTime < shiftStart) || (shiftEnd && localEndTime > shiftEnd)) return false;
-    if (breakStart && breakEnd && localStartTime < breakEnd && localEndTime > breakStart) return false;
-    if (staff.slotBlocks?.some((slot) => localStartTime < slot.endTime && localEndTime > slot.startTime)) return false;
+    if ((shiftStart && localStartTime < shiftStart) || (shiftEnd && effectiveEndTime > shiftEnd)) return false;
+    if (breakStart && breakEnd && localStartTime < breakEnd && effectiveEndTime > breakStart) return false;
+    if (staff.slotBlocks?.some((slot) => localStartTime < slot.endTime && effectiveEndTime > slot.startTime)) return false;
 
     if (schedule?.maximumDailyBookings !== null && schedule?.maximumDailyBookings !== undefined
       && dayStart && dayEnd
@@ -145,6 +185,6 @@ export function findAvailablePublicStaff<T extends PublicBookingStaff>(
       return false;
     }
 
-    return !hasStaffBookingConflict(staff.id, start, end, bookings);
+    return !hasStaffBookingConflict(staff.id, start, bufferedEnd, bookings);
   });
 }

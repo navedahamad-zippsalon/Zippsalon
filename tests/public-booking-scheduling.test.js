@@ -3,8 +3,10 @@ const assert = require("node:assert/strict");
 
 const {
   findAvailablePublicStaff,
+  getPublicStaffSlotStatus,
   generateWorkingTimeSlots,
 } = require("../dist/modules/direct-booking/public-booking-scheduling");
+const { customerDiscoveryConfig, isWithinMaximumAdvanceBookingWindow } = require("../dist/config/customer-discovery");
 
 test("working-hour slot generation applies configurable intervals and full service duration", () => {
   const halfHourSlots = generateWorkingTimeSlots("09:00", "20:00", 30, 30);
@@ -101,6 +103,101 @@ test("only confirmed and in-progress bookings reserve a staff member's time", ()
   assert.equal(availableFor("CONFIRMED"), undefined);
   assert.equal(availableFor("CHECKED_IN"), undefined);
   assert.equal(availableFor("CONFIRMED", "another-staff"), staff);
+});
+
+test("staff slot snapshots distinguish available, booked, manually blocked, and unavailable times", () => {
+  const start = new Date("2026-12-07T04:30:00.000Z");
+  const end = new Date("2026-12-07T05:00:00.000Z");
+  const staff = {
+    id: "staff",
+    isActive: true,
+    slotBlocks: [],
+    staffProfile: {
+      serviceAssignments: [{ serviceId: "service-a" }],
+      workingSchedule: {
+        workingDays: ["MONDAY"],
+        weeklyOffDays: [],
+        shiftStartTime: "09:00",
+        shiftEndTime: "17:00",
+        isActive: true,
+        appointmentAvailability: true,
+      },
+    },
+  };
+  const booking = (status, staffId = "staff") => ({
+    staffId,
+    status,
+    bookingDate: start,
+    services: [{ service: { baseDuration: 30 } }],
+  });
+  const slotStatus = (candidate, bookings = []) => getPublicStaffSlotStatus(
+    candidate,
+    ["service-a"],
+    "MONDAY",
+    start,
+    end,
+    bookings,
+    "10:00",
+    "10:30",
+  );
+
+  assert.equal(slotStatus(staff, [booking("PENDING")]), "AVAILABLE");
+  assert.equal(slotStatus(staff, [booking("CONFIRMED")]), "BUSY");
+  assert.equal(slotStatus(staff, [booking("CONFIRMED", "another-staff")]), "AVAILABLE");
+  assert.equal(slotStatus({ ...staff, slotBlocks: [{ startTime: "10:00", endTime: "10:30" }] }), "BUSY");
+  assert.equal(slotStatus({ ...staff, isActive: false }), "UNAVAILABLE");
+});
+
+test("configured buffers extend staff occupancy and respect the end of a shift", () => {
+  const previousBuffer = customerDiscoveryConfig.bookingBufferMinutes;
+  customerDiscoveryConfig.bookingBufferMinutes = 15;
+  try {
+    const start = new Date("2026-12-07T04:30:00.000Z");
+    const end = new Date("2026-12-07T05:00:00.000Z");
+    const staff = {
+      id: "staff",
+      isActive: true,
+      staffProfile: {
+        serviceAssignments: [{ serviceId: "service-a" }],
+        workingSchedule: {
+          workingDays: ["MONDAY"],
+          weeklyOffDays: [],
+          shiftStartTime: "09:00",
+          shiftEndTime: "17:00",
+          isActive: true,
+          appointmentAvailability: true,
+        },
+      },
+    };
+    const overlapsBuffer = {
+      staffId: "staff",
+      status: "CONFIRMED",
+      bookingDate: new Date("2026-12-07T04:00:00.000Z"),
+      services: [{ service: { baseDuration: 30 } }],
+    };
+    assert.equal(getPublicStaffSlotStatus(
+      staff, ["service-a"], "MONDAY", start, end, [overlapsBuffer], "10:00", "10:30",
+    ), "BUSY");
+
+    const endOfShift = new Date("2026-12-07T11:30:00.000Z");
+    assert.equal(getPublicStaffSlotStatus(
+      staff, ["service-a"], "MONDAY", endOfShift, new Date("2026-12-07T12:00:00.000Z"), [], "17:00", "17:30",
+    ), "UNAVAILABLE");
+  } finally {
+    customerDiscoveryConfig.bookingBufferMinutes = previousBuffer;
+  }
+});
+
+test("maximum advance booking window is applied from the runtime configuration", () => {
+  const previousDays = customerDiscoveryConfig.maximumAdvanceBookingDays;
+  const now = new Date("2026-12-01T12:00:00.000Z").getTime();
+  customerDiscoveryConfig.maximumAdvanceBookingDays = 2;
+  try {
+    assert.equal(isWithinMaximumAdvanceBookingWindow(new Date(now + 2 * 24 * 60 * 60_000), now), true);
+    assert.equal(isWithinMaximumAdvanceBookingWindow(new Date(now + 2 * 24 * 60 * 60_000 + 1), now), false);
+  } finally {
+    customerDiscoveryConfig.maximumAdvanceBookingDays = previousDays;
+  }
 });
 
 test("public booking does not offer staff with an inactive or unavailable schedule", () => {

@@ -14,7 +14,7 @@ import {
   customerBookingCancellationSchema,
   customerBookingPaymentInitiateSchema,
 } from "../../validators/bookings";
-import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import { customerDiscoveryConfig, isWithinMaximumAdvanceBookingWindow } from "../../config/customer-discovery";
 import {
   getLocalDateBounds,
   getLocalWeekday,
@@ -375,8 +375,15 @@ export async function availability(req: Request, res: Response, next: NextFuncti
     )) {
       const startDateTime = localDateTimeToUtc(date, start, timeZone);
       const endDateTime = localDateTimeToUtc(date, end, timeZone);
-      const hoursViolation = getWorkingHoursViolation(dayTiming, startDateTime, duration, timeZone);
-      const available = startDateTime.getTime() >= now && !hoursViolation && Boolean(findAvailablePublicStaff(
+      const hoursViolation = getWorkingHoursViolation(
+        dayTiming,
+        startDateTime,
+        duration + customerDiscoveryConfig.bookingBufferMinutes,
+        timeZone,
+      );
+      const available = startDateTime.getTime() >= now
+        && isWithinMaximumAdvanceBookingWindow(startDateTime, now)
+        && !hoursViolation && Boolean(findAvailablePublicStaff(
         staffCandidates,
         uniqueServiceIds,
         dayName,

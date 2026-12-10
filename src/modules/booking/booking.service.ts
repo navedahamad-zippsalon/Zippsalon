@@ -10,13 +10,15 @@ import { isVendorUser } from '../../common/utils/role.util';
 import { isBranchModuleEnabled, isBranchModuleEnabledForSalon, resolveBranchSelection } from '../salon/branch-access.service';
 import { resolveSalonCustomer } from '../customer/customer.service';
 import { syncBookingInventoryConsumption } from '../inventory/service-consumption.service';
-import { customerDiscoveryConfig } from '../../config/customer-discovery';
+import { customerDiscoveryConfig, isWithinMaximumAdvanceBookingWindow } from '../../config/customer-discovery';
 import {
   findAvailablePublicStaff,
   isStaffAvailabilityBlockingStatus,
 } from '../direct-booking/public-booking-scheduling';
 import { createRazorpayRefund } from './payment-refund.service';
 import { getBookingAppointmentTimeFields } from './booking-time';
+import { publishBookingSlotChange } from '../../infrastructure/realtime/booking-slot-events';
+import { publishSlotAvailabilityUpdated } from '../../infrastructure/realtime/slot-socket';
 import {
   getApplicableWorkingHoursForDay,
   getLocalDateBounds,
@@ -41,6 +43,13 @@ export function validateFutureBookingDate(value: string | Date, now = Date.now()
   }
   if (bookingDate.getTime() < now) {
     throw { status: 400, code: "BOOKING_DATE_IN_PAST", message: "Booking date and time cannot be in the past." };
+  }
+  if (!isWithinMaximumAdvanceBookingWindow(bookingDate, now)) {
+    throw {
+      status: 400,
+      code: "BOOKING_TOO_FAR_IN_ADVANCE",
+      message: `Bookings can be made up to ${customerDiscoveryConfig.maximumAdvanceBookingDays} days in advance.`,
+    };
   }
   return bookingDate;
 }
@@ -567,7 +576,7 @@ function assertBookingWorkingHours(
   const violation = getWorkingHoursViolation(
     workingHours,
     bookingDate,
-    durationMinutes,
+    durationMinutes + customerDiscoveryConfig.bookingBufferMinutes,
     customerDiscoveryConfig.timeZone,
   );
   if (!violation) return;
@@ -1681,7 +1690,7 @@ export const bookingService = {
     }
 
     try {
-      return await prisma.$transaction(async (tx) => {
+      const createdBooking = await prisma.$transaction(async (tx) => {
         if (staff) {
           await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staff.id} FOR UPDATE`);
         }
@@ -1913,6 +1922,8 @@ export const bookingService = {
           paymentStatus: paymentStatusFor(completedPayments, createdBooking.finalAmount),
         };
       }, { isolationLevel: "Serializable" });
+      await publishBookingSlotChange(createdBooking.id);
+      return createdBooking;
     } finally {
       await releaseLock(lockKey);
     }
@@ -2033,7 +2044,7 @@ export const bookingService = {
       updateData.branchId = location.branchId;
     }
 
-    return prisma.$transaction(async (tx) => {
+    const updatedBooking = await prisma.$transaction(async (tx) => {
       const locationChanged = Boolean(location && (location.salonId !== booking.salonId || location.branchId !== booking.branchId));
       if (shouldValidateStaffAvailability && targetStaffId) {
         await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${targetStaffId} FOR UPDATE`);
@@ -2059,6 +2070,15 @@ export const bookingService = {
           && booking.status === BookingStatus.PENDING
           && (rescheduledDate ?? booking.bookingDate) <= new Date()) {
           throw { status: 409, code: "BOOKING_DATE_PASSED", message: "A past booking cannot be confirmed." };
+        }
+        if (targetStatus === BookingStatus.CONFIRMED
+          && booking.status === BookingStatus.PENDING
+          && !isWithinMaximumAdvanceBookingWindow(rescheduledDate ?? booking.bookingDate)) {
+          throw {
+            status: 409,
+            code: "BOOKING_TOO_FAR_IN_ADVANCE",
+            message: `Bookings can be confirmed up to ${customerDiscoveryConfig.maximumAdvanceBookingDays} days in advance.`,
+          };
         }
         if (!scheduleValidation) {
           throw { status: 500, code: "BOOKING_SCHEDULE_VALIDATION_MISSING", message: "Unable to validate the booking schedule." };
@@ -2220,6 +2240,17 @@ export const bookingService = {
       }
       return { ...updated, ...getBookingAppointmentTimeFields(updated) };
     });
+    if (scheduleWasChanged && booking.staffId) {
+      publishSlotAvailabilityUpdated({
+        salonId: booking.salonId,
+        branchId: booking.branchId,
+        staffId: booking.staffId,
+        date: getLocalDateTimeParts(booking.bookingDate, customerDiscoveryConfig.timeZone).date,
+        status: "UPDATED",
+      });
+    }
+    await publishBookingSlotChange(id);
+    return updatedBooking;
   },
 
   async startStaffService(bookingId: string, actor: BookingActor) {
@@ -2234,7 +2265,7 @@ export const bookingService = {
     const now = new Date();
     const localDate = getLocalDateTimeParts(now, customerDiscoveryConfig.timeZone).date;
     const date = new Date(`${localDate}T00:00:00.000Z`);
-    return prisma.$transaction(async (tx) => {
+    const updatedBooking = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staff.id} FOR UPDATE`);
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`);
       const booking = await tx.booking.findUnique({
@@ -2298,6 +2329,8 @@ export const bookingService = {
       }
       return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    await publishBookingSlotChange(bookingId);
+    return updatedBooking;
   },
 
   async completeStaffService(bookingId: string, actor: BookingActor, notes?: string) {
@@ -2310,7 +2343,7 @@ export const bookingService = {
     }) : null;
     if (!staff) throw { status: 403, code: "BOOKING_STAFF_ASSIGNMENT_REQUIRED", message: "Only the assigned staff member can complete this service." };
     const now = new Date();
-    return prisma.$transaction(async (tx) => {
+    const updatedBooking = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staff.id} FOR UPDATE`);
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`);
       const booking = await tx.booking.findUnique({
@@ -2372,6 +2405,8 @@ export const bookingService = {
       }
       return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    await publishBookingSlotChange(bookingId);
+    return updatedBooking;
   },
 
   async updateBookingServiceStatus(bookingId: string, bookingServiceId: string, status: "PENDING" | "COMPLETED" | "CANCELLED", actor?: BookingActor) {
@@ -2663,6 +2698,7 @@ export const bookingService = {
     if (!updatedBooking) {
       throw { status: 500, code: 'CANCELLED_BOOKING_RELOAD_FAILED', message: 'Booking was cancelled but its latest payment state could not be loaded.' };
     }
+    await publishBookingSlotChange(id);
     const refundStatus = refunds.length === 0
       ? 'NONE'
       : refunds.every((refund) => refund.status === 'PROCESSED')

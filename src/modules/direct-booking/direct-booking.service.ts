@@ -10,7 +10,8 @@ import { decrypt } from "../whatsapp/utils/encryption";
 import { MetaWhatsAppProvider } from "../whatsapp/providers/meta-whatsapp.provider";
 import { findSalonCustomerByMobile, resolveSalonCustomer } from "../customer/customer.service";
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
-import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import { customerDiscoveryConfig, isWithinMaximumAdvanceBookingWindow } from "../../config/customer-discovery";
+import { publishBookingSlotChange } from "../../infrastructure/realtime/booking-slot-events";
 import {
   getLocalDateBounds,
   getLocalDateTimeParts,
@@ -20,7 +21,7 @@ import {
   localDateTimeToUtc,
   normalizeWorkingTime,
 } from "../salon/branch-working-hours";
-import { findAvailablePublicStaff, generateWorkingTimeSlots } from "./public-booking-scheduling";
+import { findAvailablePublicStaff, generateWorkingTimeSlots, getPublicStaffSlotStatus } from "./public-booking-scheduling";
 
 type Actor = { userId: string; roles: string[] };
 
@@ -356,6 +357,7 @@ export const directBookingService = {
         slotIntervalMinutes: customerDiscoveryConfig.bookingSlotIntervalMinutes,
         availableSlots: [],
         slots: [],
+        ...(params.includeStaffAvailability === true ? { staffAvailability: [] } : {}),
       };
     }
     const workOpen = dayTiming.openTime;
@@ -385,7 +387,13 @@ export const directBookingService = {
       })
       : [];
     const now = Date.now();
-    const slots: Array<{ start: string; end: string; available: boolean }> = [];
+    const includeStaffAvailability = params.includeStaffAvailability === true;
+    const slots: Array<{
+      start: string;
+      end: string;
+      available: boolean;
+      staffAvailability?: Array<{ staffId: string; status: "AVAILABLE" | "BUSY" | "UNAVAILABLE" }>;
+    }> = [];
     for (const { start, end } of generateWorkingTimeSlots(
       workOpen,
       workClose,
@@ -394,25 +402,64 @@ export const directBookingService = {
     )) {
       const startAt = localDateTimeToUtc(date, start, timeZone);
       const endAt = localDateTimeToUtc(date, end, timeZone);
-      const hoursViolation = getWorkingHoursViolation(dayTiming, startAt, duration, timeZone);
+      const hoursViolation = getWorkingHoursViolation(
+        dayTiming,
+        startAt,
+        duration + customerDiscoveryConfig.bookingBufferMinutes,
+        timeZone,
+      );
       if (hoursViolation) {
         slots.push({ start, end, available: false });
         continue;
       }
-      const available = startAt.getTime() >= now && !hoursViolation && Boolean(findAvailablePublicStaff(
-        eligible,
-        serviceIds,
-        dayName,
-        startAt,
-        endAt,
-        bookings,
-        start,
-        end,
-        dayStart,
-        dayEnd,
-      ));
-      slots.push({ start, end, available });
+      if (includeStaffAvailability) {
+        const staffAvailability = eligible.map((staff) => ({
+          staffId: staff.id,
+          status: getPublicStaffSlotStatus(
+            staff,
+            serviceIds,
+            dayName,
+            startAt,
+            endAt,
+            bookings,
+            start,
+            end,
+            dayStart,
+            dayEnd,
+            startAt.getTime() >= now && isWithinMaximumAdvanceBookingWindow(startAt, now),
+          ),
+        }));
+        slots.push({ start, end, available: staffAvailability.some((item) => item.status === "AVAILABLE"), staffAvailability });
+      } else {
+        const available = startAt.getTime() >= now
+          && isWithinMaximumAdvanceBookingWindow(startAt, now)
+          && Boolean(findAvailablePublicStaff(
+          eligible,
+          serviceIds,
+          dayName,
+          startAt,
+          endAt,
+          bookings,
+          start,
+          end,
+          dayStart,
+          dayEnd,
+        ));
+        slots.push({ start, end, available });
+      }
     }
+    const staffAvailability = includeStaffAvailability
+      ? eligible.map((staff) => ({
+        staffId: staff.id,
+        staffName: fullName(staff.user),
+        slots: slots.map((slot) => ({
+          startTime: slot.start,
+          endTime: slot.end,
+          status: slot.staffAvailability?.find((item) => item.staffId === staff.id)?.status ?? "UNAVAILABLE",
+          bookingId: null,
+        })),
+      }))
+      : undefined;
     return {
       branchId: location.branchId,
       branch: location.branchId && venue ? { id: venue.id, name: venue.name } : null,
@@ -424,6 +471,7 @@ export const directBookingService = {
       slotIntervalMinutes: customerDiscoveryConfig.bookingSlotIntervalMinutes,
       availableSlots: slots.filter((slot) => slot.available).map(({ start, end }) => ({ startTime: start, endTime: end, available: true })),
       slots,
+      ...(staffAvailability ? { staffAvailability } : {}),
     };
   },
 
@@ -495,6 +543,9 @@ export const directBookingService = {
     if (!startTime) throw { status: 400, code: "INVALID_BOOKING_TIME", message: "The selected date and time are invalid." };
     const bookingDateTime = localDateTimeToUtc(payload.bookingDate, startTime, timeZone);
     if (Number.isNaN(bookingDateTime.getTime()) || bookingDateTime <= new Date()) fail(400, "INVALID_BOOKING_SLOT", "The selected date and time are invalid.");
+    if (!isWithinMaximumAdvanceBookingWindow(bookingDateTime)) {
+      fail(400, "BOOKING_TOO_FAR_IN_ADVANCE", `Bookings can be made up to ${customerDiscoveryConfig.maximumAdvanceBookingDays} days in advance.`);
+    }
     const durationByService = new Map(services.map((service) => [service.id, service.baseDuration]));
     const duration = serviceIds.reduce((sum, id) => sum + (durationByService.get(id) ?? 0), 0);
     const endTime = new Date(bookingDateTime.getTime() + duration * 60000);
@@ -512,7 +563,12 @@ export const directBookingService = {
       branchId ? venue.timings : undefined,
       weekday,
     );
-    const hoursViolation = getWorkingHoursViolation(dayTiming, bookingDateTime, duration, timeZone);
+    const hoursViolation = getWorkingHoursViolation(
+      dayTiming,
+      bookingDateTime,
+      duration + customerDiscoveryConfig.bookingBufferMinutes,
+      timeZone,
+    );
     if (hoursViolation === "SALON_CLOSED") {
       fail(400, "SALON_CLOSED", "The salon is closed on the selected date.");
     }
@@ -640,7 +696,12 @@ export const directBookingService = {
           branchId ? currentVenue.timings : undefined,
           weekday,
         );
-        const currentHoursViolation = getWorkingHoursViolation(currentDayTiming, bookingDateTime, currentDuration, timeZone);
+        const currentHoursViolation = getWorkingHoursViolation(
+          currentDayTiming,
+          bookingDateTime,
+          currentDuration + customerDiscoveryConfig.bookingBufferMinutes,
+          timeZone,
+        );
         const currentWeekday = getLocalWeekday(payload.bookingDate, timeZone).toLowerCase();
         const finalStaff = currentStaff.isActive
           ? findAvailablePublicStaff(
@@ -796,7 +857,7 @@ export const directBookingService = {
       fail(400, "PAYMENT_VERIFICATION_FAILED", "Payment signature verification failed.");
     }
     const branchModuleEnabled = await isBranchModuleEnabledForSalon(booking.salonId);
-    return prisma.$transaction(async (tx) => {
+    const confirmedPayment = await prisma.$transaction(async (tx) => {
       if (booking.staffId) {
         await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${booking.staffId} FOR UPDATE`);
       }
@@ -826,6 +887,10 @@ export const directBookingService = {
       if (currentBooking.status === BookingStatus.PENDING && currentBooking.bookingDate <= new Date()) {
         fail(409, "BOOKING_DATE_PASSED", "A past booking cannot be confirmed.");
       }
+      if (currentBooking.status === BookingStatus.PENDING
+        && !isWithinMaximumAdvanceBookingWindow(currentBooking.bookingDate)) {
+        fail(409, "BOOKING_TOO_FAR_IN_ADVANCE", `Bookings can be confirmed up to ${customerDiscoveryConfig.maximumAdvanceBookingDays} days in advance.`);
+      }
       if (currentBooking.status !== BookingStatus.CONFIRMED
         && currentBooking.status !== BookingStatus.CHECKED_IN
         && currentBooking.staffId) {
@@ -852,7 +917,7 @@ export const directBookingService = {
           currentBooking.branchId ? branch?.timings : undefined,
           localStart.weekday,
         );
-        if (getWorkingHoursViolation(workingHours, start, duration, timeZone)) {
+        if (getWorkingHoursViolation(workingHours, start, duration + customerDiscoveryConfig.bookingBufferMinutes, timeZone)) {
           fail(409, "BOOKING_SLOT_UNAVAILABLE", "The selected appointment is no longer within salon or branch hours.");
         }
         const staff = await publicStaff([currentBooking.staffId], localStart.date, tx);
@@ -904,5 +969,7 @@ export const directBookingService = {
       }
       return tx.payment.findUnique({ where: { id: payment.id } });
     }, { isolationLevel: "Serializable" });
+    await publishBookingSlotChange(booking.id);
+    return confirmedPayment;
   },
 };

@@ -1,12 +1,17 @@
 import dotenv from "dotenv";
 dotenv.config();
 
+import { createServer } from "node:http";
 import { env } from "./config/env";
 import app from "./app";
 import logger from "./infrastructure/logger/logger";
 import { prisma } from "./infrastructure/database/prisma";
 import redis from "./infrastructure/redis/redis";
 import { expireStaleSessions } from "./modules/tracking/tracking.service";
+import { closeSlotRealtime, initializeSlotRealtime } from "./infrastructure/realtime/slot-socket";
+import { directBookingService } from "./modules/direct-booking/direct-booking.service";
+import { updateStaffSlotService } from "./modules/staff/staff-live.service";
+import { refreshGlobalSlotConfiguration, startGlobalSlotConfigurationRefresh } from "./modules/admin/slot-configuration.service";
 
 const PORT = env.PORT || 4000;
 
@@ -15,12 +20,21 @@ const trackingCleanup = setInterval(() => {
 }, 5 * 60 * 1000);
 trackingCleanup.unref();
 
-const server = app.listen(PORT, "0.0.0.0", () => {
-    logger.info(`Server listening on 0.0.0.0:${PORT}`);
-    logger.info(`Docs available at http://localhost:${PORT}/api-docs`);
-    console.log(`Server listening on 0.0.0.0:${PORT}`);
-    console.log(`Docs available at http://localhost:${PORT}/api-docs`);
+const server = createServer(app);
+initializeSlotRealtime(server, {
+    getAvailabilitySnapshot: (request) => directBookingService.getPublicAvailability(request.slug, {
+        appointmentDate: request.date,
+        serviceIds: request.serviceIds.join(","),
+        branchId: request.branchId,
+        staffId: request.staffId,
+        includeStaffAvailability: true,
+    }),
+    updateStaffAvailability: (actor, input) => updateStaffSlotService(actor, input.slotId, {
+        isEnabled: input.status === "AVAILABLE",
+        reason: input.reason,
+    }),
 });
+const slotConfigurationRefresh = startGlobalSlotConfigurationRefresh();
 
 server.on("error", (error: NodeJS.ErrnoException) => {
     if (error.code === "EADDRINUSE") {
@@ -33,13 +47,25 @@ server.on("error", (error: NodeJS.ErrnoException) => {
     process.exitCode = 1;
 });
 
+void refreshGlobalSlotConfiguration().then(() => {
+    server.listen(PORT, "0.0.0.0", () => {
+        logger.info(`Server listening on 0.0.0.0:${PORT}`);
+        logger.info(`Docs available at http://localhost:${PORT}/api-docs`);
+        console.log(`Server listening on 0.0.0.0:${PORT}`);
+        console.log(`Docs available at http://localhost:${PORT}/api-docs`);
+    });
+}).catch((error: unknown) => {
+    logger.error("slot_configuration_startup_failed", { message: error instanceof Error ? error.message : String(error) });
+    process.exitCode = 1;
+});
+
 const shutdown = async (signal: string) => {
     logger.info("server_shutdown", { signal });
-    server.close(async () => {
-        await prisma.$disconnect();
-        if (redis.status !== "end") redis.disconnect();
-        process.exit(0);
-    });
+    clearInterval(slotConfigurationRefresh);
+    await closeSlotRealtime();
+    await prisma.$disconnect();
+    if (redis.status !== "end") redis.disconnect();
+    process.exit(0);
 };
 
 process.once("SIGTERM", () => void shutdown("SIGTERM"));

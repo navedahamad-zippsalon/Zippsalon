@@ -9,6 +9,7 @@ const envSchema = z.object({
     DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
     JWT_SECRET: z.string().min(1, "JWT_SECRET is required"),
     CORS_ORIGIN: z.string().optional(),
+    SLOT_REALTIME_ENABLED: z.enum(["true", "false"]).default("true").transform((value) => value === "true"),
     JSON_BODY_LIMIT: z.string().default("100kb"),
     REDIS_URL: z.string().optional(),
     TRUSTED_PROXY_IPS: z.string().optional(),

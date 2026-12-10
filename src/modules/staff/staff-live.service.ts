@@ -2,6 +2,7 @@ import { AttendanceStatus, BookingStatus, Prisma, StaffAvailabilityStatus } from
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { prisma } from "../../infrastructure/database/prisma";
+import { publishSlotAvailabilityUpdated, publishStaffStatusChanged } from "../../infrastructure/realtime/slot-socket";
 import {
   getApplicableWorkingHoursForDay,
   getLocalDateBounds,
@@ -178,6 +179,14 @@ function localDateRange(date: string) {
   return getLocalDateBounds(date, customerDiscoveryConfig.timeZone);
 }
 
+function slotLocation(staff: Pick<StaffRecord, "id" | "salon">) {
+  return {
+    staffId: staff.id,
+    salonId: staff.salon.parentId ?? staff.salon.id,
+    branchId: staff.salon.parentId ? staff.salon.id : null,
+  };
+}
+
 function dateList(startDate: string, endDate: string) {
   const result: string[] = [];
   for (let date = startDate; date <= endDate; date = nextDate(date)) result.push(date);
@@ -270,6 +279,9 @@ export async function setStaffAvailabilityService(
     if (!currentStaff) throw { status: 404, code: "STAFF_NOT_FOUND", message: "Staff member was not found." };
     await updateAvailability(tx, currentStaff, status, actor.userId);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  const location = slotLocation(staff);
+  publishStaffStatusChanged({ ...location, isActive: staff.isActive, availabilityStatus: status });
+  publishSlotAvailabilityUpdated({ ...location, date, status });
   return getStaffAvailabilityService(actor, query);
 }
 
@@ -316,11 +328,14 @@ export async function checkInStaffService(actor: StaffActor, branchId?: string) 
         : StaffAvailabilityStatus.ACTIVE;
     if (!currentStaff) throw { status: 404, code: "STAFF_NOT_FOUND", message: "Staff member was not found." };
     await updateAvailability(tx, currentStaff, nextAvailability, actor.userId);
-    return attendance;
+    return { attendance, availabilityStatus: nextAvailability };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  const location = slotLocation(staff);
+  publishStaffStatusChanged({ ...location, isActive: staff.isActive, availabilityStatus: result.availabilityStatus });
+  publishSlotAvailabilityUpdated({ ...location, date, status: result.availabilityStatus });
   const schedule = await getStaffScheduleViewService(actor, { date, branchId: staff.salonId });
   return {
-    attendance: result,
+    attendance: result.attendance,
     shift: { startTime: formatTime(shift.startTime), endTime: formatTime(shift.endTime), weeklyOff: shift.weeklyOff },
     availability: schedule.availability,
     todaySchedule: { summary: schedule.summary, slots: schedule.slots },
@@ -381,6 +396,9 @@ export async function checkOutStaffService(actor: StaffActor, branchId?: string)
     await updateAvailability(tx, currentStaff, StaffAvailabilityStatus.OFFLINE, actor.userId);
     return updated;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  const location = slotLocation(staff);
+  publishStaffStatusChanged({ ...location, isActive: staff.isActive, availabilityStatus: StaffAvailabilityStatus.OFFLINE });
+  publishSlotAvailabilityUpdated({ ...location, date, status: StaffAvailabilityStatus.OFFLINE });
   return { attendance: result, availabilityStatus: StaffAvailabilityStatus.OFFLINE };
 }
 
@@ -515,7 +533,8 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
         if (date === today && slotStart < now) continue;
         if (occupied.some((interval) =>
           interval.booking.status !== BookingStatus.DONE
-          && slotStart < interval.endAt && slotEnd > interval.startAt)) continue;
+          && slotStart < new Date(interval.endAt.getTime() + customerDiscoveryConfig.bookingBufferMinutes * 60_000)
+          && slotEnd > interval.startAt)) continue;
         const blocked = blockRows.some((block) => startTime < block.endTime && endTime > block.startTime);
         slots.push({
           slotId: slotIdFor(staff.id, date, startTime, endTime),
@@ -615,12 +634,14 @@ async function validateSlotTarget(staffId: string, date: string, startTime: stri
   const shiftEnd = shift.endTime ? timeToMinutes(shift.endTime) : undefined;
   const start = timeToMinutes(startTime);
   const end = timeToMinutes(endTime);
+  const bufferedEnd = end === undefined ? -1 : end + customerDiscoveryConfig.bookingBufferMinutes;
   if (!shift.working || shiftStart === undefined || shiftEnd === undefined
     || start === undefined || end === undefined
     || end - start !== customerDiscoveryConfig.bookingSlotIntervalMinutes
     || (start - shiftStart) % customerDiscoveryConfig.bookingSlotIntervalMinutes !== 0
-    || start < shiftStart || end > shiftEnd
-    || (shift.breakStartTime && shift.breakEndTime && startTime < shift.breakEndTime && endTime > shift.breakStartTime)) {
+    || start < shiftStart || bufferedEnd > shiftEnd
+    || (shift.breakStartTime && shift.breakEndTime && startTime < shift.breakEndTime
+      && minutesToTime(bufferedEnd) > shift.breakStartTime)) {
     throw { status: 409, code: "SLOT_OUTSIDE_WORKING_HOURS", message: "The slot is not within the staff member's configured working hours." };
   }
   return { staff, shift, start, end };
@@ -663,7 +684,7 @@ export async function updateStaffSlotService(
     const slotStart = localDateTimeToUtc(key.date, key.startTime, customerDiscoveryConfig.timeZone);
     const slotEnd = localDateTimeToUtc(key.date, key.endTime, customerDiscoveryConfig.timeZone);
     const booked = bookings.some((booking) => {
-      const duration = durationForBooking(booking);
+      const duration = durationForBooking(booking) + customerDiscoveryConfig.bookingBufferMinutes;
       const bookingEnd = new Date(booking.bookingDate.getTime() + duration * 60_000);
       return slotStart < bookingEnd && slotEnd > booking.bookingDate;
     });
@@ -696,6 +717,14 @@ export async function updateStaffSlotService(
     });
     return { isEnabled: false, slotId, blockId: block.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  const location = slotLocation(staff);
+  publishSlotAvailabilityUpdated({
+    ...location,
+    date: key.date,
+    startTime: key.startTime,
+    endTime: key.endTime,
+    status: input.isEnabled ? "AVAILABLE" : "BUSY",
+  });
   return { ...result, date: key.date, startTime: key.startTime, endTime: key.endTime };
 }
 

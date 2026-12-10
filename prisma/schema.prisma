@@ -4122,3 +4122,14 @@ model WhatsAppAutomationSettings {
   @@unique([salonId, branchId])
   @@index([vendorId])
 }
+
+model GlobalSlotConfiguration {
+  id                         String   @id @default("global")
+  slotIntervalMinutes        Int      @default(30)
+  bufferMinutes              Int      @default(0)
+  maximumAdvanceBookingDays  Int      @default(90)
+  realtimeEnabled            Boolean  @default(true)
+  updatedById                String?
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+}

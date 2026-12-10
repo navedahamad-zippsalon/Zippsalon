@@ -116,6 +116,49 @@ const definitions: PathDefinition[] = [
 ];
 
 export const additionalOpenapiPaths: Record<string, Record<string, unknown>> = {};
+additionalOpenapiPaths["/api/v1/admin/slot-configuration"] = {
+  get: {
+    summary: "Get global booking slot settings",
+    description: "Super Admin only. Returns the platform-wide slot interval, post-service buffer, advance-booking limit, and realtime availability switch.",
+    tags: ["Admin"],
+    security: [{ bearerAuth: [] }],
+    responses: {
+      "200": { description: "Current global slot configuration." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Super Admin role required." },
+    },
+  },
+  patch: {
+    summary: "Update global booking slot settings",
+    description: "Super Admin only. Changes apply to booking availability and confirmation; salon and staff working schedules are not overwritten.",
+    tags: ["Admin"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            minProperties: 1,
+            additionalProperties: false,
+            properties: {
+              slotIntervalMinutes: { type: "integer", enum: [15, 30, 45, 60] },
+              bufferMinutes: { type: "integer", minimum: 0, maximum: 180 },
+              maximumAdvanceBookingDays: { type: "integer", minimum: 1, maximum: 365 },
+              realtimeEnabled: { type: "boolean" },
+            },
+          },
+        },
+      },
+    },
+    responses: {
+      "200": { description: "Updated global slot configuration." },
+      "400": { description: "Invalid setting values or empty update." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Super Admin role required." },
+    },
+  },
+};
 additionalOpenapiPaths["/api/v1/customer/auth/setup-password"] = {
   post: {
     summary: "Configure an initial customer password",

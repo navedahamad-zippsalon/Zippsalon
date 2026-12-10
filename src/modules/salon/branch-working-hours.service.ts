@@ -2,8 +2,11 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { cacheInvalidate } from "../../infrastructure/redis/cache";
+import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import { publishSlotAvailabilityUpdated, publishSlotConfigurationUpdated } from "../../infrastructure/realtime/slot-socket";
 import {
   BranchWorkingHour,
+  getLocalDateTimeParts,
   normalizeStoredBranchWorkingHours,
   toSalonTimings,
 } from "./branch-working-hours";
@@ -73,7 +76,10 @@ export async function getBranchWorkingHours(branchId: string, actor: BranchHours
 export async function initializeBranchWorkingHours(branchId: string, actor: BranchHoursActor) {
   await assertBranchAccess(branchId, actor, "update");
   const { workingHours, changed } = await ensureCompleteSchedule(branchId);
-  if (changed) await cacheInvalidate("salon:*");
+  if (changed) {
+    await cacheInvalidate("salon:*");
+    await publishBranchScheduleUpdate(branchId);
+  }
   return workingHours;
 }
 
@@ -93,5 +99,25 @@ export async function updateBranchWorkingHours(
     });
   });
   await cacheInvalidate("salon:*");
+  await publishBranchScheduleUpdate(branchId);
   return normalizedHours;
+}
+
+async function publishBranchScheduleUpdate(branchId: string) {
+  const branch = await prisma.salon.findUnique({
+    where: { id: branchId },
+    select: { id: true, parentId: true },
+  });
+  if (!branch?.parentId) return;
+  publishSlotAvailabilityUpdated({
+    salonId: branch.parentId,
+    branchId: branch.id,
+    date: getLocalDateTimeParts(new Date(), customerDiscoveryConfig.timeZone).date,
+    status: "SCHEDULE_UPDATED",
+  });
+  publishSlotConfigurationUpdated({
+    salonId: branch.parentId,
+    branchId: branch.id,
+    configVersion: Date.now(),
+  });
 }

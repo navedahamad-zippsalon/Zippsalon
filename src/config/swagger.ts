@@ -79,6 +79,38 @@ const options = {
             schemas: openapiSchemas,
         },
         paths: { ...openapiPaths, ...additionalOpenapiPaths },
+        "x-socket-io": {
+            endpoint: "/socket.io",
+            authentication: {
+                transport: "Socket.IO handshake",
+                token: "JWT in auth.token or Authorization: Bearer header",
+            },
+            rooms: {
+                salon: "salon:{salonId}",
+                branch: "branch:{branchId}",
+                staff: "staff:{staffId}",
+                booking: "booking:{bookingId}",
+                global: "slot:global (SUPER_ADMIN only)",
+            },
+            clientEvents: {
+                "slot:subscribe": "Subscribe to authorized room IDs; accepts salonIds, branchIds, staffIds, bookingIds, or global.",
+                "slot:unsubscribe": "Leave the supplied rooms.",
+                "slot:availability:request": "Request a sanitized snapshot using slug, date, serviceIds, and optional branchId/staffId.",
+                "slot:staff:availability:update": "Update an eligible staff member's individual slot using slotId, status (BUSY or AVAILABLE), and optional reason.",
+            },
+            serverEvents: [
+                "slot:availability:updated",
+                "slot:staff:status:updated",
+                "slot:staff:activated",
+                "slot:staff:deactivated",
+                "slot:booking:confirmed",
+                "slot:booking:in_progress",
+                "slot:booking:completed",
+                "slot:booking:cancelled",
+                "slot:configuration:updated",
+            ],
+            privacy: "Public salon and branch events omit customer details and booking IDs. Booking IDs are sent only to authorized staff and booking rooms.",
+        },
         security: [
             {
                 bearerAuth: [],

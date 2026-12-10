@@ -74,7 +74,32 @@ Content-Type: multipart/form-data
 
 ---
 
-## 4. API Modules Summary
+## 4. Real-Time Slot Updates (Socket.IO)
+
+Connect to the server's `/socket.io` endpoint and authenticate the handshake with the same JWT used by REST:
+
+```js
+const socket = io(API_BASE_URL, { auth: { token: jwt } });
+```
+
+The server validates the token and rechecks the active user and roles. Subscribe with `slot:subscribe`, supplying one or more authorized room IDs:
+
+```js
+socket.emit("slot:subscribe", { salonIds: [salonId], branchIds: [branchId] }, console.log);
+```
+
+Supported rooms are `salon:{salonId}`, `branch:{branchId}`, `staff:{staffId}`, and `booking:{bookingId}`. Only Super Admin may join `slot:global`. Owners, staff, and customers are checked against salon/branch membership and public-availability access. Use `slot:unsubscribe` with the same ID fields to leave rooms.
+
+Client events:
+
+- `slot:availability:request`: `{ slug, date: "YYYY-MM-DD", serviceIds, branchId?, staffId? }`; returns a sanitized staff-by-staff slot snapshot.
+- `slot:staff:availability:update`: `{ slotId, status: "BUSY" | "AVAILABLE", reason? }`; uses the existing staff slot rules and permissions.
+
+Server events include `slot:availability:updated`, `slot:staff:status:updated`, `slot:staff:activated`, `slot:staff:deactivated`, `slot:configuration:updated`, and booking lifecycle events (`slot:booking:confirmed`, `slot:booking:in_progress`, `slot:booking:completed`, `slot:booking:cancelled`). Availability and status events contain no customer information; booking IDs are restricted to authorized staff and booking rooms. A successful booking confirmation is still enforced transactionally by REST/database logic; socket broadcasts are notifications, not a reservation mechanism.
+
+Global slot settings are stored in the database and managed by Super Admin at `GET`/`PATCH /api/v1/admin/slot-configuration`. Defaults are a 30-minute interval, no buffer, 90 days of advance booking, and realtime enabled. Existing `BOOKING_SLOT_INTERVAL_MINUTES` remains a compatibility fallback until a Super Admin saves the configuration. `SLOT_REALTIME_ENABLED=false` is an emergency environment override and cannot be re-enabled through the API. Salon and staff schedule updates do not overwrite global settings.
+
+## 5. API Modules Summary
 
 | Module | Base Path | Description |
 | :--- | :--- | :--- |
@@ -125,7 +150,7 @@ Customer JWTs can access only customer-scoped endpoints:
 
 ---
 
-## 5. Feed & Social Integration Guide (For App Developers)
+## 6. Feed & Social Integration Guide (For App Developers)
 
 ### 5.1 Upload Media for Post or Story
 `POST /api/v1/feed/media/upload` (Requires authenticated staff/vendor/admin with RBAC permission `feed.media.upload`)
@@ -280,11 +305,11 @@ These are returned by `GET /api/v1/rbac/permissions/me` for authenticated staff 
 
 ---
 
-## 6. Appointment Booking Flow
+## 7. Appointment Booking Flow
 
 1. **Get Available Services**: `GET /api/v1/services/salon/:salonId`
 2. **Get Salon Staff**: `GET /api/v1/staff?salonId=:salonId`
-3. **Get Available Slots**: `GET /api/v1/customer/salons/:salonId/availability?appointmentDate=YYYY-MM-DD&serviceIds=<comma-separated-ids>&branchId=<optional>&staffId=<optional>`. `date` is still accepted as an alias. Slots use configured salon/branch hours and the `BOOKING_SLOT_INTERVAL_MINUTES` setting (default `30`); responses retain `slots` and also include `availableSlots`. Pending requests and completed bookings do not reserve a staff member; confirmed and in-progress bookings block only their assigned staff for the combined service duration. Confirmation rechecks availability transactionally.
+3. **Get Available Slots**: `GET /api/v1/customer/salons/:salonId/availability?appointmentDate=YYYY-MM-DD&serviceIds=<comma-separated-ids>&branchId=<optional>&staffId=<optional>`. `date` is still accepted as an alias. Slots use configured salon/branch hours and the global `slotIntervalMinutes` setting (default `30`); responses retain `slots` and also include `availableSlots`. Pending requests and completed bookings do not reserve a staff member; confirmed and in-progress bookings block only their assigned staff for the combined service duration plus configured buffer. Confirmation rechecks availability transactionally.
 4. **Create Booking**: `POST /api/v1/bookings/salon/:salonId`
 ```json
 {
@@ -315,7 +340,7 @@ These are returned by `GET /api/v1/rbac/permissions/me` for authenticated staff 
 5. **Fetch Booking Details**: `GET /api/v1/bookings/:id`
 6. **Print GST Invoice**: `GET /api/v1/gst/print/:bookingId`
 
-## 7. Inventory Units, Service Products, and Consumption
+## 8. Inventory Units, Service Products, and Consumption
 
 Inventory product variants may optionally define `unitCategory`, `baseUnit`, `purchaseUnit`, `stockUnit`, `packageSize`, `defaultConsumptionQuantity`, and `defaultConsumptionUnit`. These fields are optional for compatibility with existing products. When configured, stock is stored in `stockUnit`; package purchases are converted using `packageSize`. For example, a variant with `purchaseUnit: "BOTTLE"`, `stockUnit: "ML"`, and `packageSize: 1000` adds 5000 ml for a purchase of five bottles. A product default is used when a service mapping omits its quantity or unit; an explicit service mapping always takes priority.
 
@@ -389,7 +414,7 @@ Inventory, service, and branch permissions and subscription feature access are e
 
 The scoped stock summary, transaction ledger, low-stock list, and WhatsApp alert preferences/history are available at `/api/v1/inventory/stock-summary`, `/api/v1/inventory/transactions`, `/api/v1/inventory/low-stock`, `/api/v1/inventory/notifications`, and `/api/v1/inventory/notifications/settings`. Low-stock WhatsApp notifications use the existing WhatsApp message worker. Deploy and run it as a separate process with `npm run worker:whatsapp`; it is not started inside the HTTP server.
 
-## 8. Inventory Reports and Billing Upsells
+## 9. Inventory Reports and Billing Upsells
 
 ### Scheduled daily WhatsApp inventory report
 
