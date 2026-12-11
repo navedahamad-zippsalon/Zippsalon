@@ -1,5 +1,6 @@
 import { AttendanceStatus, BookingStatus, Prisma, StaffAvailabilityStatus } from "@prisma/client";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
+import { notificationService } from "../notification/notification.service";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { prisma } from "../../infrastructure/database/prisma";
 import { publishSlotAvailabilityUpdated, publishStaffStatusChanged } from "../../infrastructure/realtime/slot-socket";
@@ -52,6 +53,16 @@ function minutesToTime(value: number) {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
+function distanceMeters(latitudeA: number, longitudeA: number, latitudeB: number, longitudeB: number) {
+  const radians = (value: number) => value * Math.PI / 180;
+  const earthRadius = 6371000;
+  const dLat = radians(latitudeB - latitudeA);
+  const dLon = radians(longitudeB - longitudeA);
+  const a = Math.sin(dLat / 2) ** 2
+    + Math.cos(radians(latitudeA)) * Math.cos(radians(latitudeB)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(earthRadius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
 function formatTime(value: string | null | undefined) {
   const minutes = value ? timeToMinutes(value) : undefined;
   if (minutes === undefined) return null;
@@ -86,7 +97,7 @@ function slotKeyFromId(slotId: string) {
 }
 
 const staffInclude = {
-  salon: { select: { id: true, name: true, ownerId: true, parentId: true, timings: true, parent: { select: { ownerId: true, timings: true } } } },
+  salon: { select: { id: true, name: true, ownerId: true, parentId: true, timings: true, address: { select: { latitude: true, longitude: true } }, attendanceGeofenceMeters: true, lateGraceMinutes: true, parent: { select: { ownerId: true, timings: true } } } },
   user: { select: { id: true, firstName: true, lastName: true } },
   staffProfile: {
     include: {
@@ -267,6 +278,11 @@ export async function setStaffAvailabilityService(
         select: { id: true, availabilityStatus: true, availabilityStatusBeforeBusy: true },
       }),
     ]);
+    if (staff.userId === actor.userId
+      && (status === StaffAvailabilityStatus.ACTIVE || status === StaffAvailabilityStatus.INACTIVE)
+      && (!attendance?.checkInTime || attendance.checkOutTime)) {
+      throw { status: 409, code: "CLOCK_IN_REQUIRED", message: "Clock in is required before changing availability." };
+    }
     if (activeService && status !== StaffAvailabilityStatus.BUSY) {
       throw { status: 409, code: "STAFF_SERVICE_IN_PROGRESS", message: "Availability cannot change while a service is in progress." };
     }
@@ -282,10 +298,24 @@ export async function setStaffAvailabilityService(
   const location = slotLocation(staff);
   publishStaffStatusChanged({ ...location, isActive: staff.isActive, availabilityStatus: status });
   publishSlotAvailabilityUpdated({ ...location, date, status });
+  if (status === StaffAvailabilityStatus.INACTIVE) {
+    const ownerId = staff.salon.parent?.ownerId ?? staff.salon.ownerId;
+    await notificationService.notify([ownerId], {
+      type: "STAFF_INACTIVE",
+      title: "Staff member is inactive",
+      body: `${staff.user.firstName} ${staff.user.lastName ?? ""}`.trim() + " is inactive — remaining slots today are hidden from booking",
+      salonId: staff.salon.parentId ? staff.salon.parentId : staff.salon.id,
+      data: { staffId: staff.id, date, status: "INACTIVE" },
+    });
+  }
   return getStaffAvailabilityService(actor, query);
 }
 
-export async function checkInStaffService(actor: StaffActor, branchId?: string) {
+export async function checkInStaffService(
+  actor: StaffActor,
+  branchId?: string,
+  locationInput?: { latitude?: number; longitude?: number; accuracyMeters?: number },
+) {
   const staff = await resolveStaff(actor, undefined, branchId);
   if (!staff.isActive || (staff.staffProfile && staff.staffProfile.employmentStatus !== "ACTIVE")) {
     throw { status: 409, code: "STAFF_INACTIVE", message: "Inactive staff cannot check in." };
@@ -294,8 +324,55 @@ export async function checkInStaffService(actor: StaffActor, branchId?: string) 
   const date = getLocalDateTimeParts(now, customerDiscoveryConfig.timeZone).date;
   const shift = shiftForDate(staff.staffProfile?.workingSchedule, date);
   if (!shift.working || !shift.startTime || !shift.endTime) {
-    throw { status: 409, code: "NO_ASSIGNED_SHIFT", message: "No active shift is assigned for today." };
+    throw shift.weeklyOff
+      ? { status: 409, code: "WEEKLY_OFF", message: "Staff member has a weekly off today." }
+      : { status: 409, code: "NO_ASSIGNED_SHIFT", message: "No active shift is assigned for today." };
   }
+  const leave = await prisma.staffLeaveRequest.findFirst({
+    where: {
+      staffId: staff.id,
+      status: "APPROVED",
+      startDate: { lte: dateOnly(date) },
+      endDate: { gte: dateOnly(date) },
+    },
+    select: { id: true },
+  });
+  if (leave) {
+    throw { status: 409, code: "ON_LEAVE", message: "Staff member is on approved leave today." };
+  }
+  let distanceMetersValue: number | undefined;
+  if (locationInput?.latitude !== undefined
+    && locationInput.longitude !== undefined
+    && staff.salon.address?.latitude !== null
+    && staff.salon.address?.longitude !== null
+    && staff.salon.address?.latitude !== undefined
+    && staff.salon.address?.longitude !== undefined
+    && staff.salon.attendanceGeofenceMeters !== null) {
+    distanceMetersValue = distanceMeters(
+      locationInput.latitude,
+      locationInput.longitude,
+      staff.salon.address.latitude,
+      staff.salon.address.longitude,
+    );
+    const allowedDistance = staff.salon.attendanceGeofenceMeters + (locationInput.accuracyMeters ?? 0);
+    if (distanceMetersValue > allowedDistance) {
+      throw {
+        status: 422,
+        code: "OUTSIDE_SALON_GEOFENCE",
+        message: "You are outside the salon geofence.",
+        distanceMeters: distanceMetersValue,
+      };
+    }
+  }
+  const shiftStartMinutes = timeToMinutes(shift.startTime);
+  const localParts = getLocalDateTimeParts(now, customerDiscoveryConfig.timeZone);
+  const [hours, minutes] = localParts.time.split(":").map(Number);
+  const currentMinutes = hours * 60 + minutes;
+  const graceMinutes = staff.salon.lateGraceMinutes ?? 10;
+  const lateByMinutes = shiftStartMinutes !== undefined
+    ? Math.max(0, currentMinutes - shiftStartMinutes - graceMinutes)
+    : 0;
+  const isLate = lateByMinutes > 0;
   const attendanceDate = dateOnly(date);
   const result = await prisma.$transaction(async (tx) => {
     await lockStaff(tx, staff.id);
@@ -318,8 +395,30 @@ export async function checkInStaffService(actor: StaffActor, branchId?: string) 
     }
     const attendance = await tx.attendance.upsert({
       where: { staffId_date: { staffId: staff.id, date: attendanceDate } },
-      update: { status: AttendanceStatus.PRESENT, markedById: actor.userId, checkInTime: now, checkOutTime: null, totalWorkingMinutes: null },
-      create: { staffId: staff.id, date: attendanceDate, status: AttendanceStatus.PRESENT, markedById: actor.userId, checkInTime: now },
+      update: {
+        status: AttendanceStatus.PRESENT,
+        markedById: actor.userId,
+        checkInTime: now,
+        checkOutTime: null,
+        totalWorkingMinutes: null,
+        isLate,
+        lateByMinutes: isLate ? lateByMinutes : null,
+        checkInLatitude: locationInput?.latitude ?? null,
+        checkInLongitude: locationInput?.longitude ?? null,
+        checkInDistanceMeters: distanceMetersValue ?? null,
+      },
+      create: {
+        staffId: staff.id,
+        date: attendanceDate,
+        status: AttendanceStatus.PRESENT,
+        markedById: actor.userId,
+        checkInTime: now,
+        isLate,
+        lateByMinutes: isLate ? lateByMinutes : null,
+        checkInLatitude: locationInput?.latitude ?? null,
+        checkInLongitude: locationInput?.longitude ?? null,
+        checkInDistanceMeters: distanceMetersValue ?? null,
+      },
     });
     const nextAvailability = staff.staffProfile?.workingSchedule?.appointmentAvailability === false
       ? StaffAvailabilityStatus.INACTIVE

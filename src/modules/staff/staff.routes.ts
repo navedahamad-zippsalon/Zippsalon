@@ -16,6 +16,7 @@ import {
     getMyProfile,
     getMyDashboard,
     getMyAppointments,
+    getMyAppointmentDetails,
     getMyEarnings,
     getMyCommissions,
     getMySchedule,
@@ -67,6 +68,7 @@ import {
     getMySupportFaqs,
     getMySupportTickets,
     createMySupportTicket,
+    getMySupportTicket,
     markMyNotificationRead,
     markAllMyNotificationsRead
 } from "./staff.controller";
@@ -608,12 +610,83 @@ router.post("/attendance/check-in", staffSelfRole, validate({ body: staffAttenda
 router.post("/attendance/check-out", staffSelfRole, validate({ body: staffAttendanceSessionSchema }), checkOut);
 router.get("/availability", staffLiveRoles, validate({ query: staffLiveQuerySchema }), getAvailability);
 router.put("/availability", staffLiveRoles, validate({ query: staffLiveQuerySchema, body: staffAvailabilityUpdateSchema }), updateAvailability);
+/**
+ * @swagger
+ * /api/v1/staff/me/availability:
+ *   patch:
+ *     summary: Toggle the authenticated staff member's availability
+ *     tags: [Partner App]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status: { type: string, enum: [ACTIVE, INACTIVE] }
+ *     responses:
+ *       200: { description: Availability updated successfully }
+ *       400: { description: Invalid availability status }
+ *       401: { description: Authentication required }
+ *       409: { description: Clock-in is required or a service is in progress }
+ */
+router.patch("/me/availability", staffSelfRole, validate({ body: staffAvailabilityUpdateSchema }), updateAvailability);
 router.get("/schedule", staffLiveRoles, validate({ query: staffScheduleQuerySchema }), getStaffScheduleView);
 router.get("/availability/slots", staffLiveRoles, validate({ query: staffScheduleQuerySchema }), getAvailabilitySlots);
 router.patch("/availability/slots/:slotId", staffLiveRoles, validate({ params: staffSlotParamsSchema, body: staffSlotUpdateSchema }), updateAvailabilitySlot);
 router.get("/dashboard", staffSelfRole, validate({ query: staffDashboardQuerySchema }), getStaffLiveDashboard);
 router.post("/bookings/:bookingId/start-service", bookingOperation, staffSelfRole, validate({ params: uuidParam("bookingId") }), startAssignedService);
 router.post("/bookings/:bookingId/complete-service", bookingOperation, staffSelfRole, validate({ params: uuidParam("bookingId"), body: staffServiceCompletionSchema }), completeAssignedService);
+/**
+ * @swagger
+ * /api/v1/staff/me/appointments/{bookingId}:
+ *   get:
+ *     summary: Get an appointment assigned to the authenticated staff member
+ *     description: Returns only bookings assigned to an active SalonStaff record belonging to the caller. This self-service route does not require bookings.view.
+ *     tags: [Staff]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: bookingId, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200:
+ *         description: Appointment details for the authenticated staff member
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     id: { type: string, format: uuid }
+ *                     customer:
+ *                       type: object
+ *                       properties:
+ *                         name: { type: string }
+ *                         phoneMasked: { type: string, nullable: true }
+ *                         completedVisits: { type: integer }
+ *                     services: { type: array, items: { type: object } }
+ *                     date: { type: string, format: date }
+ *                     start: { type: string }
+ *                     end: { type: string }
+ *                     durationMinutes: { type: integer }
+ *                     amount: { type: number }
+ *                     myCommission: { type: number }
+ *                     paymentMethod: { type: string, nullable: true }
+ *                     source: { type: string }
+ *                     status: { type: string }
+ *                     actions:
+ *                       type: object
+ *                       properties:
+ *                         canStart: { type: boolean }
+ *                         canComplete: { type: boolean }
+ *       404:
+ *         description: Appointment is not assigned to an active staff record belonging to the caller
+ */
+router.get("/me/appointments/:bookingId", validate({ params: uuidParam("bookingId") }), getMyAppointmentDetails);
 /**
  * @swagger
  * /api/v1/staff/{id}:
@@ -726,6 +799,21 @@ router.post("/me/bank-details/qr", bankDetailsQr, generateMyBankDetailsQr);
 router.get("/me/support/faqs", getMySupportFaqs);
 router.get("/me/support/tickets", getMySupportTickets);
 router.post("/me/support/tickets", createMySupportTicket);
+/**
+ * @swagger
+ * /api/v1/staff/me/support/tickets/{id}:
+ *   get:
+ *     summary: Get a support ticket owned by the authenticated staff member
+ *     tags: [Partner App]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Support ticket details }
+ *       401: { description: Authentication required }
+ *       404: { description: Support ticket not found }
+ */
+router.get("/me/support/tickets/:id", validate({ params: uuidParam("id") }), getMySupportTicket);
 router.patch("/me/notifications/:id/read", markMyNotificationRead);
 router.patch("/me/notifications/read-all", markAllMyNotificationsRead);
 

@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response, Router } from "express";
 import { prisma } from "../../infrastructure/database/prisma";
 import authRoutes from "../../modules/auth/auth.routes";
-import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
+import { authenticate, authorizeRoles, rejectCustomerAccount } from "../../common/middleware/auth.middleware";
 import salonRoutes, { branchDirectoryRouter } from "../../modules/salon/salon.routes";
 import adminRoutes from "../../modules/admin/admin.routes";
 import staffRoutes from "../../modules/staff/staff.routes";
@@ -22,6 +22,7 @@ import reportsRoutes from "../../modules/reports/reports.routes";
 import gstRoutes from "../../modules/gst/gst.routes";
 import inventoryRoutes from "../../modules/inventory/inventory.routes";
 import billingRoutes from "../../modules/billing/billing.routes";
+import couponManagementRoutes from "../../modules/billing/coupon-management.routes";
 import feedRoutes from "../../modules/feed/feed.routes";
 import vendorRoutes, { vendorDirectoryRouter } from "../../modules/vendor/vendor.routes";
 import whatsappRoutes, { whatsappAdminRoutes } from "../../modules/whatsapp/whatsapp.routes";
@@ -50,6 +51,11 @@ import { customerAvailabilityAliasQuerySchema } from "../../validators/customer-
 import { isPureCustomerUser } from "../../common/utils/role.util";
 import { directBookingOwnerRouter, directBookingPublicRouter } from "../../modules/direct-booking/direct-booking.routes";
 import { staffInvitationRouter, staffOnboardingPublicRouter } from "../../modules/staff/staff-onboarding.routes";
+import partnerOwnerRoutes from "../../modules/partner-owner/partner-owner.routes";
+import partnerCustomersRoutes from "../../modules/partner-customers/partner-customers.routes";
+import notificationRoutes from "../../modules/notification/notification.routes";
+import deviceRoutes from "../../modules/notification/device.routes";
+import partnerBookingRoutes from "../../modules/partner-booking/partner-booking.routes";
 
 const router = Router();
 const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunction) => {
@@ -67,6 +73,11 @@ const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunct
 
 router.use("/auth", authRoutes);
 router.use("/tracking", trackingRoutes);
+router.use("/partner/owner", partnerOwnerRoutes);
+router.use("/partner/customers", partnerCustomersRoutes);
+router.use("/notifications", notificationRoutes);
+router.use("/devices", deviceRoutes);
+router.use("/partner/booking", partnerBookingRoutes);
 router.use("/customer/auth", customerAuthRoutes);
 /**
  * @swagger
@@ -237,6 +248,7 @@ router.use("/vendor/wallet", bookingVendorWalletRouter);
 router.use("/gst", gstRoutes);
 router.use("/inventory", inventoryRoutes);
 router.use("/billing", billingRoutes);
+router.use("/coupons", authenticate, rejectCustomerAccount, couponManagementRoutes);
 router.use("/feed", feedRoutes);
 router.use("/vendor", vendorRoutes);
 router.use("/vendors", vendorDirectoryRouter);

@@ -13,6 +13,12 @@ import { advertisementQuerySchema, advertisementSchema, advertisementStatusSchem
 import { registerUserManagementRoutes } from "../user-management/user-management.routes";
 import { getGlobalSlotConfiguration, updateGlobalSlotConfiguration } from "./slot-configuration.service";
 import { globalSlotConfigurationSchema } from "../../validators/global-slot-configuration";
+import {
+  couponIdParamsSchema,
+  couponListQuerySchema,
+  couponManagementSchema,
+  couponStatusSchema,
+} from "../customer/customer-commerce.validation";
 
 const router = Router();
 registerUserManagementRoutes(router, "ADMIN", "/users");
@@ -37,9 +43,10 @@ router.patch("/slot-configuration", authenticate, authorizeRoles("SUPER_ADMIN"),
 /** @swagger
  * /api/v1/admin/coupons:
  *   get: { summary: List admin coupons, tags: [Admin], security: [{ bearerAuth: [] }], responses: { 200: { description: Coupon list } } }
- *   post: { summary: Create an admin coupon, tags: [Admin], security: [{ bearerAuth: [] }], responses: { 201: { description: Coupon created } } }
+ *   post: { summary: Create an admin coupon, tags: [Admin], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CouponManagementInput' } } } }, responses: { 201: { description: Coupon created } } }
  * /api/v1/admin/coupons/{id}:
- *   put: { summary: Update an admin coupon, tags: [Admin], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon updated } } }
+ *   get: { summary: Get an admin coupon, tags: [Admin], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon details } } }
+ *   put: { summary: Update an admin coupon, tags: [Admin], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CouponManagementInput' } } } }, responses: { 200: { description: Coupon updated } } }
  *   delete: { summary: Archive an admin coupon, tags: [Admin], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon archived } } }
  * /api/v1/admin/coupons/{id}/status:
  *   patch: { summary: Activate or deactivate an admin coupon, tags: [Admin], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon status updated } } }
@@ -69,11 +76,12 @@ router.patch("/slot-configuration", authenticate, authorizeRoles("SUPER_ADMIN"),
  * /api/v1/admin/advertisements/{id}/status:
  *   patch: { summary: Change advertisement status, tags: [Admin], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Advertisement status updated } } }
  */
-router.get("/coupons", authenticate, requireAnyPermissionOrRoles(["coupons.view", "coupons.manage"]), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.listOwnedCoupons(undefined, "ADMIN", req.query) }); } catch (e) { next(e); } });
-router.post("/coupons", authenticate, requireAnyPermissionOrRoles(["coupons.create", "coupons.manage"]), async (req: any, res, next) => { try { res.status(201).json({ success: true, data: await commerce.saveCoupon(req.user.userId, "ADMIN", req.body) }); } catch (e) { next(e); } });
-router.put("/coupons/:id", authenticate, requireAnyPermissionOrRoles(["coupons.update", "coupons.manage"]), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.saveCoupon(req.user.userId, "ADMIN", req.body, String(req.params.id)) }); } catch (e) { next(e); } });
-router.patch("/coupons/:id/status", authenticate, requireAnyPermissionOrRoles(["coupons.status", "coupons.manage"]), async (req: any, res, next) => { try { const isActive = req.body.isActive !== undefined ? Boolean(req.body.isActive) : req.body.status === "ACTIVE"; res.json({ success: true, data: await commerce.setCouponStatus(req.user.userId, String(req.params.id), isActive, "ADMIN") }); } catch (e) { next(e); } });
-router.delete("/coupons/:id", authenticate, requireAnyPermissionOrRoles(["coupons.delete", "coupons.manage"]), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.deleteCoupon(req.user.userId, String(req.params.id), "ADMIN") }); } catch (e) { next(e); } });
+router.get("/coupons", authenticate, requireAnyPermissionOrRoles(["coupons.view", "coupons.manage"]), validate({ query: couponListQuerySchema }), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.listOwnedCoupons(undefined, "ADMIN", req.query) }); } catch (e) { next(e); } });
+router.post("/coupons", authenticate, requireAnyPermissionOrRoles(["coupons.create", "coupons.manage"]), validate({ body: couponManagementSchema }), async (req: any, res, next) => { try { res.status(201).json({ success: true, data: await commerce.saveCoupon(req.user.userId, "ADMIN", req.body) }); } catch (e) { next(e); } });
+router.get("/coupons/:id", authenticate, requireAnyPermissionOrRoles(["coupons.view", "coupons.manage"]), validate({ params: couponIdParamsSchema }), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.getOwnedCoupon(undefined, String(req.params.id), "ADMIN") }); } catch (e) { next(e); } });
+router.put("/coupons/:id", authenticate, requireAnyPermissionOrRoles(["coupons.update", "coupons.manage"]), validate({ params: couponIdParamsSchema, body: couponManagementSchema }), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.saveCoupon(req.user.userId, "ADMIN", req.body, String(req.params.id)) }); } catch (e) { next(e); } });
+router.patch("/coupons/:id/status", authenticate, requireAnyPermissionOrRoles(["coupons.status", "coupons.manage"]), validate({ params: couponIdParamsSchema, body: couponStatusSchema }), async (req: any, res, next) => { try { const isActive = req.body.isActive ?? req.body.status === "ACTIVE"; res.json({ success: true, data: await commerce.setCouponStatus(req.user.userId, String(req.params.id), isActive, "ADMIN") }); } catch (e) { next(e); } });
+router.delete("/coupons/:id", authenticate, requireAnyPermissionOrRoles(["coupons.delete", "coupons.manage"]), validate({ params: couponIdParamsSchema }), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.deleteCoupon(req.user.userId, String(req.params.id), "ADMIN") }); } catch (e) { next(e); } });
 router.get("/advertisements", authenticate, requireAnyPermissionOrRoles(["advertisement.view"], APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ query: advertisementQuerySchema }), async (req: any, res, next) => { try { const result = await commerce.listOwnedAdvertisements(req.user.userId, req.query); res.json({ success: true, data: result.items, pagination: result.pagination, meta: result.pagination }); } catch (e) { next(e); } });
 router.get("/advertisements/:id", authenticate, requireAnyPermissionOrRoles(["advertisement.view"], APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), async (req: any, res, next) => { try { res.json({ success: true, data: await commerce.getAdvertisement(String(req.params.id)) }); } catch (e) { next(e); } });
 router.post("/advertisements", authenticate, requireAnyPermissionOrRoles(["advertisement.create"], APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ body: advertisementSchema }), async (req: any, res, next) => { try { res.status(201).json({ success: true, message: "Advertisement created successfully", data: await commerce.saveAdvertisement(req.user.userId, req.body) }); } catch (e) { next(e); } });

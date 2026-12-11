@@ -78,6 +78,20 @@ export const bookingController = {
         false,
         Boolean(!isAdmin && req.user && isVendorUser(req.user.roles)),
       );
+      if (String(req.query.includeSummary).toLowerCase() === "true" && result?.bookings) {
+        const filtered = result.bookings.filter((booking: any) => !["CANCELLED", "NO_SHOW"].includes(booking.status));
+        const collected = result.bookings
+          .filter((booking: any) => booking.status === "DONE")
+          .reduce((sum: number, booking: any) => sum + Number(booking.finalAmount ?? 0), 0);
+        const upcomingValue = result.bookings
+          .filter((booking: any) => ["CONFIRMED", "PENDING", "CHECKED_IN"].includes(booking.status))
+          .reduce((sum: number, booking: any) => sum + Number(booking.finalAmount ?? 0), 0);
+        (result as any).summary = {
+          bookings: filtered.length,
+          collected,
+          upcomingValue,
+        };
+      }
       res.json({ success: true, data: result });
     } catch (error: any) {
       const status = error?.status || 500;

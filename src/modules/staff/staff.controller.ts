@@ -14,6 +14,7 @@ import {
     getMyProfileService,
     getMyDashboardService,
     getMyAppointmentsService,
+    getMyAppointmentDetailsService,
     getMyEarningsService,
     getMyCommissionsService,
     getMyScheduleService,
@@ -55,6 +56,7 @@ import {
     getMySupportFaqsService,
     getMySupportTicketsService,
     createMySupportTicketService,
+    getMySupportTicketService,
     markMyNotificationReadService,
     markAllMyNotificationsReadService
 } from "./staff.service";
@@ -243,6 +245,19 @@ export const getMyAppointments = async (req: AuthRequest, res: Response, next: N
             success: true,
             message: "Staff appointments fetched successfully",
             data: appointments
+        });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const getMyAppointmentDetails = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const appointment = await getMyAppointmentDetailsService(req.user!.userId, String(req.params.bookingId));
+        res.status(200).json({
+            success: true,
+            message: "Staff appointment fetched successfully",
+            data: appointment,
         });
     } catch (err) {
         next(err);
@@ -508,6 +523,19 @@ export const createMySupportTicket = async (req: AuthRequest, res: Response, nex
             success: true,
             message: "Support ticket created successfully",
             data: ticket
+        });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const getMySupportTicket = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const ticket = await getMySupportTicketService(req.user!.userId, String(req.params.id));
+        res.status(200).json({
+            success: true,
+            message: "Support ticket fetched successfully",
+            data: ticket,
         });
     } catch (err) {
         next(err);
@@ -781,8 +809,8 @@ export const updateStaffStatus = async (req: AuthRequest, res: Response, next: N
 
 export const checkIn = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-        const { branchId } = staffAttendanceSessionSchema.parse(req.body ?? {});
-        const data = await checkInStaffService(staffActor(req), branchId);
+        const { branchId, latitude, longitude, accuracyMeters } = staffAttendanceSessionSchema.parse(req.body ?? {});
+        const data = await checkInStaffService(staffActor(req), branchId, { latitude, longitude, accuracyMeters });
         res.status(201).json({ success: true, message: "Successfully checked in", data });
     } catch (error) {
         next(error);

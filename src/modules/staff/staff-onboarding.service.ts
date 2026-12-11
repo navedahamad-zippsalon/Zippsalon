@@ -353,7 +353,14 @@ export const staffOnboardingService = {
     const result = await prisma.$transaction(async (tx) => {
       const current = await tx.staffInvitation.findUnique({ where: { id: invitation.id }, select: { id: true, status: true, staffId: true } });
       if (current?.status === "COMPLETED" && current.staffId) {
-        return tx.salonStaff.findUnique({ where: { id: current.staffId }, include: { user: true, salon: true, staffProfile: true } });
+        return tx.salonStaff.findUnique({
+          where: { id: current.staffId },
+          include: {
+            user: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true } },
+            salon: true,
+            staffProfile: true,
+          },
+        });
       }
       if (current?.status === "COMPLETED") fail(409, "STAFF_INVITATION_COMPLETED", "This invitation has already been submitted.");
 

@@ -8,6 +8,12 @@ import * as commerce from "../customer/customer-commerce.service";
 import { validate } from "../../common/middleware/validate.middleware";
 import { z } from "zod";
 import { registerUserManagementRoutes } from "../user-management/user-management.routes";
+import {
+  couponIdParamsSchema,
+  couponListQuerySchema,
+  couponManagementSchema,
+  couponStatusSchema,
+} from "../customer/customer-commerce.validation";
 
 const router = Router();
 export const vendorDirectoryRouter = Router();
@@ -96,19 +102,21 @@ vendorDirectoryRouter.get("/", validate({ query: vendorSearchQuerySchema }), asy
 });
 /** @swagger
  * /api/v1/vendor/me/coupons:
- *   get: { summary: List vendor coupons, tags: [Vendor], security: [{ bearerAuth: [] }], responses: { 200: { description: Coupon list } } }
- *   post: { summary: Create a vendor coupon, tags: [Vendor], security: [{ bearerAuth: [] }], responses: { 201: { description: Coupon created } } }
+ *   get: { summary: List salon owner coupons, tags: [Vendor], security: [{ bearerAuth: [] }], responses: { 200: { description: Salon coupons and usage information } } }
+ *   post: { summary: Create a salon coupon, tags: [Vendor], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CouponManagementInput' } } } }, responses: { 201: { description: Coupon created }, 400: { description: Invalid coupon data }, 403: { description: Coupon module or permission is unavailable }, 409: { description: Coupon code already exists } } }
  * /api/v1/vendor/me/coupons/{id}:
- *   put: { summary: Update a vendor coupon, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon updated } } }
- *   delete: { summary: Archive a vendor coupon, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon archived } } }
+ *   get: { summary: Get a salon coupon, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon details }, 404: { description: Coupon not found } } }
+ *   put: { summary: Update a salon coupon, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CouponManagementInput' } } } }, responses: { 200: { description: Coupon updated }, 404: { description: Coupon not found } } }
+ *   delete: { summary: Archive a salon coupon without deleting historical invoices, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon archived } } }
  * /api/v1/vendor/me/coupons/{id}/status:
- *   patch: { summary: Activate or deactivate a vendor coupon, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], responses: { 200: { description: Coupon status updated } } }
+ *   patch: { summary: Activate or deactivate a salon coupon, tags: [Vendor], security: [{ bearerAuth: [] }], parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }], requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { isActive: { type: boolean }, status: { type: string, enum: [ACTIVE, INACTIVE] } } } } } }, responses: { 200: { description: Coupon status updated } } }
  */
-router.get("/me/coupons", checkModuleAccess("coupons"), requirePermission("coupons.view"), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.listOwnedCoupons(req.user!.userId, "VENDOR", req.query) }); } catch (e) { next(e); } });
-router.post("/me/coupons", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.create", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.status(201).json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body) }); } catch (e) { next(e); } });
-router.put("/me/coupons/:id", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.update", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body, String(req.params.id)) }); } catch (e) { next(e); } });
-router.patch("/me/coupons/:id/status", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.status", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { const isActive = req.body.isActive !== undefined ? Boolean(req.body.isActive) : req.body.status === "ACTIVE"; res.json({ success: true, data: await commerce.setCouponStatus(req.user!.userId, String(req.params.id), isActive) }); } catch (e) { next(e); } });
-router.delete("/me/coupons/:id", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.delete", "coupons.manage"]), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.deleteCoupon(req.user!.userId, String(req.params.id)) }); } catch (e) { next(e); } });
+router.get("/me/coupons", checkModuleAccess("coupons"), requirePermission("coupons.view"), validate({ query: couponListQuerySchema }), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.listOwnedCoupons(req.user!.userId, "VENDOR", req.query) }); } catch (e) { next(e); } });
+router.post("/me/coupons", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.create", "coupons.manage"]), validate({ body: couponManagementSchema }), async (req: AuthRequest, res, next) => { try { res.status(201).json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body) }); } catch (e) { next(e); } });
+router.get("/me/coupons/:id", checkModuleAccess("coupons"), requirePermission("coupons.view"), validate({ params: couponIdParamsSchema }), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.getOwnedCoupon(req.user!.userId, String(req.params.id)) }); } catch (e) { next(e); } });
+router.put("/me/coupons/:id", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.update", "coupons.manage"]), validate({ params: couponIdParamsSchema, body: couponManagementSchema }), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.saveCoupon(req.user!.userId, "VENDOR", req.body, String(req.params.id)) }); } catch (e) { next(e); } });
+router.patch("/me/coupons/:id/status", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.status", "coupons.manage"]), validate({ params: couponIdParamsSchema, body: couponStatusSchema }), async (req: AuthRequest, res, next) => { try { const isActive = req.body.isActive ?? req.body.status === "ACTIVE"; res.json({ success: true, data: await commerce.setCouponStatus(req.user!.userId, String(req.params.id), isActive) }); } catch (e) { next(e); } });
+router.delete("/me/coupons/:id", checkModuleAccess("coupons"), requireAnyPermissionOrRoles(["coupons.delete", "coupons.manage"]), validate({ params: couponIdParamsSchema }), async (req: AuthRequest, res, next) => { try { res.json({ success: true, data: await commerce.deleteCoupon(req.user!.userId, String(req.params.id)) }); } catch (e) { next(e); } });
 
 router.get(
   "/me/posts",

@@ -1,4 +1,4 @@
-import { BillingPaymentMode, BookingStatus, BookingMedium, BookingSource, PaymentMethod, PaymentStatus, Prisma, StaffAvailabilityStatus } from '@prisma/client';
+import { BillingInvoiceStatus, BillingPaymentMode, BookingStatus, BookingMedium, BookingSource, PaymentMethod, PaymentStatus, Prisma, StaffAvailabilityStatus } from '@prisma/client';
 import { prisma } from '../../infrastructure/database/prisma';
 import { acquireLock, releaseLock } from '../../infrastructure/redis/cache';
 import { createClient as createRazorpayClient } from '../payment-gateway/razorpay.service';
@@ -1315,8 +1315,33 @@ export const bookingService = {
     const booking = await prisma.booking.findUnique({
       where: { id },
       include: {
-        customer: true,
-        staff: { include: { user: true } },
+        customer: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            phone: true,
+            countryCode: true,
+            email: true,
+            gender: true,
+            dob: true,
+            createdAt: true,
+          },
+        },
+        staff: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                phone: true,
+                countryCode: true,
+                email: true,
+              },
+            },
+          },
+        },
         services: {
           include: {
             service: true,
@@ -1810,9 +1835,34 @@ export const bookingService = {
           };
         }
         if (coupon) {
+          await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Coupon" WHERE "id" = ${coupon.coupon.id} FOR UPDATE`);
           const currentCoupon = await tx.coupon.findUnique({ where: { id: coupon.coupon.id }, select: { isActive: true, startAt: true, endAt: true, usageLimit: true, usagePerCustomer: true } });
           if (!currentCoupon || !currentCoupon.isActive || currentCoupon.startAt > new Date() || currentCoupon.endAt < new Date()) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is no longer applicable" };
-          const [usage, customerUsage] = await Promise.all([tx.couponRedemption.count({ where: { couponId: coupon.coupon.id } }), tx.couponRedemption.count({ where: { couponId: coupon.coupon.id, customerId: finalCustomerId } })]);
+          const [redemptions, customerRedemptions, invoices, customerInvoices] = await Promise.all([
+            tx.couponRedemption.count({
+              where: {
+                couponId: coupon.coupon.id,
+                OR: [
+                  { bookingId: null },
+                  { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
+                ],
+              },
+            }),
+            tx.couponRedemption.count({
+              where: {
+                couponId: coupon.coupon.id,
+                customerId: finalCustomerId,
+                OR: [
+                  { bookingId: null },
+                  { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
+                ],
+              },
+            }),
+            tx.billingInvoice.count({ where: { couponId: coupon.coupon.id, source: "INDEPENDENT", status: BillingInvoiceStatus.ISSUED } }),
+            tx.billingInvoice.count({ where: { couponId: coupon.coupon.id, customerId: finalCustomerId, source: "INDEPENDENT", status: BillingInvoiceStatus.ISSUED } }),
+          ]);
+          const usage = redemptions + invoices;
+          const customerUsage = customerRedemptions + customerInvoices;
           if (currentCoupon.usageLimit !== null && usage >= currentCoupon.usageLimit) throw { status: 400, code: "COUPON_USAGE_LIMIT", message: "Coupon usage limit reached" };
           if (currentCoupon.usagePerCustomer !== null && customerUsage >= currentCoupon.usagePerCustomer) throw { status: 400, code: "COUPON_CUSTOMER_LIMIT", message: "Coupon usage limit reached for this customer" };
         }
@@ -1837,9 +1887,13 @@ export const bookingService = {
             couponId: coupon?.coupon?.id ?? null,
             status: BookingStatus.CONFIRMED,
             medium,
-            bookingSource: medium === BookingMedium.APP
-              ? BookingSource.APP
-              : medium === BookingMedium.ONLINE ? BookingSource.WEB : null,
+            bookingSource: actor?.roles.includes("STAFF")
+              ? BookingSource.STAFF_APP
+              : actor?.roles.includes("VENDOR")
+                ? BookingSource.FRONT_DESK
+                : medium === BookingMedium.APP
+                  ? BookingSource.APP
+                  : medium === BookingMedium.ONLINE ? BookingSource.WEB : null,
             services: {
               create: items.map((item: any) => ({
                 serviceId: item.serviceId,
@@ -1866,7 +1920,17 @@ export const bookingService = {
           });
         }
         await recordEligibleBookingFinance(tx, booking.id);
-        if (coupon) await tx.couponRedemption.create({ data: { couponId: coupon.coupon.id, customerId: finalCustomerId, bookingId: booking.id, amount: couponDiscount } });
+        if (coupon) await tx.couponRedemption.create({
+          data: {
+            couponId: coupon.coupon.id,
+            customerId: finalCustomerId,
+            bookingId: booking.id,
+            amount: couponDiscount,
+            discountType: coupon.coupon.discountType,
+            discountValue: coupon.coupon.discountValue,
+            eligibleSubtotal: coupon.eligibleSubtotal ?? coupon.subtotal ?? totalAmount,
+          },
+        });
 
         const createdBooking = await tx.booking.findUnique({
           where: { id: booking.id },

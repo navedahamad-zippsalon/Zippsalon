@@ -4,6 +4,7 @@ import {
   BillingInvoiceStatus,
   BillingPaymentMode,
   BillingPaymentStatus,
+  CouponDiscountType,
   PaymentMethod,
   PaymentStatus,
   Prisma,
@@ -19,7 +20,14 @@ import { resolveSalonCustomer } from "../customer/customer.service";
 import { whatsappService } from "../whatsapp/whatsapp.service";
 import { normalizePhone } from "../whatsapp/utils/phone";
 import { calculateInvoiceTotals, calculateItemizedInvoiceTotals, resolveInvoiceGstRates } from "./billing-calculation";
-import { validateCoupon as validateCustomerCoupon } from "../customer/customer-commerce.service";
+import {
+  deleteCoupon as deleteManagedCoupon,
+  getOwnedCoupon,
+  listOwnedCoupons,
+  saveCoupon,
+  setCouponStatus,
+  validateCoupon as validateCustomerCoupon,
+} from "../customer/customer-commerce.service";
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import { getLocalDateBounds, getLocalDateTimeParts } from "../salon/branch-working-hours";
@@ -110,9 +118,11 @@ type BillingBookingsQuery = {
 };
 type CouponValidationQuery = {
   code: string;
-  customerId: string;
+  customerId?: string;
+  billId?: string;
+  subtotal?: number | string;
   branchId?: string;
-  items: Array<{ serviceId?: string; variantId?: string; quantity: number }>;
+  items?: Array<{ serviceId?: string; variantId?: string; quantity: number }>;
 };
 type CustomerSearchQuery = {
   customerId?: string;
@@ -200,11 +210,66 @@ type IndependentInvoiceInput = {
 type InvoiceCreateInput = BookingInvoiceInput | IndependentInvoiceInput;
 
 const isAdmin = (roles: string[]) => roles.includes("ADMIN") || roles.includes("SUPER_ADMIN");
+async function resolveBillingCouponOwner(actor: BillingActor, scopeId?: string) {
+  if (isAdmin(actor.roles)) return { ownerId: actor.userId, ownerType: "ADMIN" as const };
+  if (actor.roles.includes("VENDOR")) return { ownerId: actor.userId, ownerType: "VENDOR" as const };
+
+  const selectedScopeId = scopeId ?? actor.salonId;
+  let salonIds: string[] | undefined;
+  if (selectedScopeId) {
+    const selectedSalon = await prisma.salon.findUnique({
+      where: { id: selectedScopeId },
+      select: { id: true, parentId: true },
+    });
+    if (!selectedSalon) {
+      throw { status: 403, code: "SALON_ACCESS_DENIED", message: "The selected salon is outside your coupon access." };
+    }
+    salonIds = selectedSalon.parentId
+      ? [selectedSalon.id, selectedSalon.parentId]
+      : [selectedSalon.id, ...(await prisma.salon.findMany({
+        where: { parentId: selectedSalon.id },
+        select: { id: true },
+      })).map(({ id }) => id)];
+  }
+  const membership = await prisma.salonStaff.findFirst({
+    where: {
+      userId: actor.userId,
+      isActive: true,
+      ...(salonIds ? { salonId: { in: salonIds } } : {}),
+    },
+    orderBy: { createdAt: "asc" },
+    select: { salon: { select: { ownerId: true, parent: { select: { ownerId: true } } } } },
+  });
+  const ownerId = membership?.salon.parent?.ownerId ?? membership?.salon.ownerId;
+  if (!ownerId) {
+    throw { status: 403, code: "SALON_ACCESS_DENIED", message: "You do not have access to manage coupons for this salon." };
+  }
+  return { ownerId, ownerType: "VENDOR" as const };
+}
 const money = (value: number | string | Prisma.Decimal) =>
   new Prisma.Decimal(Number(value).toFixed(2));
 const cents = (value: number | string | Prisma.Decimal) =>
   Math.round(Number(value) * 100);
 const fromCents = (value: number) => new Prisma.Decimal((value / 100).toFixed(2));
+
+function allocateAmountByWeights(amountCents: number, weights: number[]) {
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  let lastEligibleIndex = -1;
+  for (let index = weights.length - 1; index >= 0; index -= 1) {
+    if (weights[index] > 0) {
+      lastEligibleIndex = index;
+      break;
+    }
+  }
+  let allocated = 0;
+  return weights.map((weight, index) => {
+    const share = index === lastEligibleIndex
+      ? amountCents - allocated
+      : totalWeight > 0 ? Math.floor(amountCents * weight / totalWeight) : 0;
+    allocated += share;
+    return share;
+  });
+}
 
 function discountCentsForLine(amountCents: number, discountAmount?: number | string, discountPercent?: number) {
   const discountCents = discountPercent !== undefined
@@ -318,7 +383,6 @@ function createTaxCalculationSnapshot(input: {
   cgstRate: number;
   sgstRate: number;
   igstRate: number;
-  discountedBaseCents: number;
   items: Array<{
     id?: string;
     itemType: string;
@@ -331,32 +395,8 @@ function createTaxCalculationSnapshot(input: {
     amount: number | string | Prisma.Decimal;
     discountAmount: number | string | Prisma.Decimal;
   }>;
-  totals: ReturnType<typeof calculateInvoiceTotals>;
+  totals: ReturnType<typeof calculateItemizedInvoiceTotals>;
 }) {
-  const lineNetCents = input.items.map((item) => Math.max(0, cents(item.amount) - cents(item.discountAmount)));
-  const lineNetTotal = lineNetCents.reduce((sum, amount) => sum + amount, 0);
-  let allocatedBaseCents = 0;
-  const lineBaseCents = lineNetCents.map((amount, index) => {
-    const allocation = index === lineNetCents.length - 1
-      ? input.discountedBaseCents - allocatedBaseCents
-      : lineNetTotal > 0 ? Math.floor(amount * input.discountedBaseCents / lineNetTotal) : 0;
-    allocatedBaseCents += allocation;
-    return Math.max(0, allocation);
-  });
-  const distribute = (amount: Prisma.Decimal) => {
-    const amountCents = cents(amount);
-    let allocated = 0;
-    return lineBaseCents.map((base, index) => {
-      const share = index === lineBaseCents.length - 1
-        ? amountCents - allocated
-        : input.discountedBaseCents > 0 ? Math.floor(amountCents * base / input.discountedBaseCents) : 0;
-      allocated += share;
-      return Math.max(0, share);
-    });
-  };
-  const cgstByLine = distribute(input.totals.cgst);
-  const sgstByLine = distribute(input.totals.sgst);
-  const igstByLine = distribute(input.totals.igst);
   return {
     gstEnabled: input.applyGst,
     registrationType: input.config?.gstin ? "REGISTERED" : "UNREGISTERED",
@@ -378,7 +418,7 @@ function createTaxCalculationSnapshot(input: {
       grandTotal: input.totals.grandTotal.toString(),
     },
     items: input.items.map((item, index) => {
-      const taxCents = cgstByLine[index] + sgstByLine[index] + igstByLine[index];
+      const taxLine = input.totals.items[index];
       return {
         ...(item.id ? { invoiceItemId: item.id } : {}),
         itemType: item.itemType,
@@ -390,12 +430,10 @@ function createTaxCalculationSnapshot(input: {
         unitPrice: money(item.unitPrice).toString(),
         amount: money(item.amount).toString(),
         discountAmount: money(item.discountAmount).toString(),
-        taxableAmount: fromCents(input.pricingMode === "INCLUSIVE"
-          ? Math.max(0, lineBaseCents[index] - taxCents)
-          : lineBaseCents[index]).toString(),
-        cgst: fromCents(cgstByLine[index]).toString(),
-        sgst: fromCents(sgstByLine[index]).toString(),
-        igst: fromCents(igstByLine[index]).toString(),
+        taxableAmount: taxLine.taxableAmount.toString(),
+        cgst: taxLine.cgstAmount.toString(),
+        sgst: taxLine.sgstAmount.toString(),
+        igst: taxLine.igstAmount.toString(),
       };
     }),
   };
@@ -2889,15 +2927,19 @@ async function validateInvoiceCoupon(
     where: { code: input.code.trim().toUpperCase() },
     select: {
       id: true,
+      code: true,
       serviceId: true,
       discountType: true,
       discountValue: true,
+      minimumOrderAmount: true,
       maximumDiscount: true,
       usageLimit: true,
       usagePerCustomer: true,
-      minimumOrderAmount: true,
+      customerEligibility: true,
       serviceAssignments: { select: { serviceId: true } },
       productAssignments: { select: { productId: true } },
+      serviceCategoryAssignments: { select: { categoryId: true } },
+      productCategoryAssignments: { select: { categoryId: true } },
     },
   });
   if (!coupon) {
@@ -2911,17 +2953,32 @@ async function validateInvoiceCoupon(
   const restrictedProductIds = new Set(coupon.productAssignments.map(({ productId }) => productId));
   const variants = await tx.productVariant.findMany({
     where: { id: { in: input.items.map(({ productId }) => productId).filter((id): id is string => Boolean(id)) } },
-    select: { id: true, productId: true },
+    select: { id: true, productId: true, product: { select: { categoryId: true } } },
   });
   const productByVariantId = new Map(variants.map(({ id, productId }) => [id, productId]));
-  const hasItemRestrictions = restrictedServiceIds.size > 0 || restrictedProductIds.size > 0;
-  const eligibleItems = hasItemRestrictions
-    ? input.items.filter((item) =>
-      Boolean(item.serviceId && restrictedServiceIds.has(item.serviceId))
-      || Boolean(item.productId && restrictedProductIds.has(productByVariantId.get(item.productId) ?? "")))
-    : input.items;
+  const serviceRows = await tx.service.findMany({
+    where: { id: { in: input.items.map(({ serviceId }) => serviceId).filter((id): id is string => Boolean(id)) } },
+    select: { id: true, categoryId: true },
+  });
+  const serviceCategoryById = new Map(serviceRows.map(({ id, categoryId }) => [id, categoryId]));
+  const productCategoryById = new Map(variants.map(({ id, product }) => [id, product.categoryId]));
+  const restrictedServiceCategories = new Set(coupon.serviceCategoryAssignments.map(({ categoryId }) => categoryId));
+  const restrictedProductCategories = new Set(coupon.productCategoryAssignments.map(({ categoryId }) => categoryId));
+  const hasItemRestrictions = restrictedServiceIds.size > 0 || restrictedProductIds.size > 0
+    || restrictedServiceCategories.size > 0 || restrictedProductCategories.size > 0;
+  const eligibleItems = input.items
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => !hasItemRestrictions
+      || Boolean(item.serviceId && (
+        restrictedServiceIds.has(item.serviceId)
+        || restrictedServiceCategories.has(serviceCategoryById.get(item.serviceId) ?? "")
+      ))
+      || Boolean(item.productId && (
+        restrictedProductIds.has(productByVariantId.get(item.productId) ?? "")
+        || restrictedProductCategories.has(productCategoryById.get(item.productId) ?? "")
+      )));
   const eligibleSubtotalCents = eligibleItems.reduce(
-    (sum, item) => sum + cents(item.amount) - cents(item.discountAmount),
+    (sum, { item }) => sum + cents(item.amount) - cents(item.discountAmount),
     0,
   );
   if (!eligibleItems.length || !Number.isSafeInteger(eligibleSubtotalCents) || eligibleSubtotalCents < 0) {
@@ -2932,19 +2989,37 @@ async function validateInvoiceCoupon(
     code: input.code,
     salonId,
     branchId: input.branchId ?? undefined,
-    serviceIds: input.items.map(({ serviceId }) => serviceId).filter((id): id is string => Boolean(id)),
-    productIds: variants.map(({ productId }) => productId),
+    serviceIds: [...new Set(input.items.map(({ serviceId }) => serviceId).filter((id): id is string => Boolean(id)))],
+    productIds: [...new Set(variants.map(({ productId }) => productId))],
     amount: eligibleSubtotalCents / 100,
     vendorId: input.vendorId,
+    excludeInvoiceId: input.excludeInvoiceId,
   });
   const [redemptions, customerRedemptions, priorInvoices, customerInvoices] = await Promise.all([
-    tx.couponRedemption.count({ where: { couponId: coupon.id } }),
-    tx.couponRedemption.count({ where: { couponId: coupon.id, customerId: input.customerId } }),
+    tx.couponRedemption.count({
+      where: {
+        couponId: coupon.id,
+        OR: [
+          { bookingId: null },
+          { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
+        ],
+      },
+    }),
+    tx.couponRedemption.count({
+      where: {
+        couponId: coupon.id,
+        customerId: input.customerId,
+        OR: [
+          { bookingId: null },
+          { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
+        ],
+      },
+    }),
     tx.billingInvoice.count({
       where: {
         couponId: coupon.id,
         source: "INDEPENDENT",
-        status: { not: BillingInvoiceStatus.CANCELLED },
+        status: BillingInvoiceStatus.ISSUED,
         ...(input.excludeInvoiceId ? { id: { not: input.excludeInvoiceId } } : {}),
       },
     }),
@@ -2953,7 +3028,7 @@ async function validateInvoiceCoupon(
         couponId: coupon.id,
         customerId: input.customerId,
         source: "INDEPENDENT",
-        status: { not: BillingInvoiceStatus.CANCELLED },
+        status: BillingInvoiceStatus.ISSUED,
         ...(input.excludeInvoiceId ? { id: { not: input.excludeInvoiceId } } : {}),
       },
     }),
@@ -2964,12 +3039,104 @@ async function validateInvoiceCoupon(
   if (coupon.usagePerCustomer !== null && customerRedemptions + customerInvoices >= coupon.usagePerCustomer) {
     throw { status: 400, code: "COUPON_CUSTOMER_LIMIT", message: "Coupon usage limit reached for this customer." };
   }
+  const discountCents = cents(validated.discount);
+  const eligibleWeights = eligibleItems.map(({ item }) => Math.max(0, cents(item.amount) - cents(item.discountAmount)));
+  const eligibleWeight = eligibleWeights.reduce((sum, amount) => sum + amount, 0);
+  let allocated = 0;
+  let lastEligible = -1;
+  for (let index = eligibleWeights.length - 1; index >= 0; index -= 1) {
+    if (eligibleWeights[index] > 0) {
+      lastEligible = index;
+      break;
+    }
+  }
+  const eligibleAllocations = eligibleWeights.map((weight, index) => {
+    const amount = index === lastEligible
+      ? discountCents - allocated
+      : eligibleWeight > 0 ? Math.floor(discountCents * weight / eligibleWeight) : 0;
+    allocated += amount;
+    return amount;
+  });
+  const discountByItemCents = input.items.map(() => 0);
+  const eligibleByItem = input.items.map(() => false);
+  eligibleItems.forEach(({ index }, allocationIndex) => {
+    discountByItemCents[index] = eligibleAllocations[allocationIndex];
+    eligibleByItem[index] = true;
+  });
   return {
     id: coupon.id,
-    code: validated.coupon.code,
-    discountCents: cents(validated.discount),
+    code: coupon.code,
+    discountType: coupon.discountType,
+    discountValue: coupon.discountValue,
+    discountCents,
     eligibleSubtotalCents,
+    discountByItemCents,
+    eligibleByItem,
   };
+}
+
+async function assertInvoiceCouponUsageAvailable(
+  tx: Prisma.TransactionClient,
+  invoiceId: string,
+  couponId: string | null,
+  customerId: string | null,
+) {
+  if (!couponId) return;
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Coupon" WHERE "id" = ${couponId} FOR UPDATE`);
+  const coupon = await tx.coupon.findUnique({
+    where: { id: couponId },
+    select: { isActive: true, startAt: true, endAt: true, usageLimit: true, usagePerCustomer: true },
+  });
+  const now = new Date();
+  if (!coupon || !coupon.isActive || coupon.startAt > now || coupon.endAt < now) {
+    throw { status: 409, code: "COUPON_NOT_APPLICABLE", message: "The applied coupon is no longer active or valid." };
+  }
+  const [redemptions, customerRedemptions, issuedInvoices, customerInvoices] = await Promise.all([
+    tx.couponRedemption.count({
+      where: {
+        couponId,
+        OR: [
+          { bookingId: null },
+          { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
+        ],
+      },
+    }),
+    customerId ? tx.couponRedemption.count({
+      where: {
+        couponId,
+        customerId,
+        OR: [
+          { bookingId: null },
+          { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
+        ],
+      },
+    }) : Promise.resolve(0),
+    tx.billingInvoice.count({
+      where: {
+        couponId,
+        source: "INDEPENDENT",
+        status: BillingInvoiceStatus.ISSUED,
+        id: { not: invoiceId },
+      },
+    }),
+    customerId ? tx.billingInvoice.count({
+      where: {
+        couponId,
+        customerId,
+        source: "INDEPENDENT",
+        status: BillingInvoiceStatus.ISSUED,
+        id: { not: invoiceId },
+      },
+    }) : Promise.resolve(0),
+  ]);
+  if (coupon.usageLimit !== null && redemptions + issuedInvoices >= coupon.usageLimit) {
+    throw { status: 409, code: "COUPON_USAGE_LIMIT", message: "Coupon usage limit reached." };
+  }
+  if (coupon.usagePerCustomer !== null
+    && customerId
+    && customerRedemptions + customerInvoices >= coupon.usagePerCustomer) {
+    throw { status: 409, code: "COUPON_CUSTOMER_LIMIT", message: "Coupon usage limit reached for this customer." };
+  }
 }
 
 async function generateIndependentInvoice(
@@ -3269,6 +3436,8 @@ async function generateIndependentInvoice(
       })),
       discountCents: totalDiscountCents,
       couponDiscountCents,
+      couponDiscountByItemCents: coupon?.discountByItemCents,
+      couponEligibleByItem: coupon?.eligibleByItem,
       serviceGstRate,
       productGstRate,
       taxType: taxSettings.taxType,
@@ -3293,6 +3462,8 @@ async function generateIndependentInvoice(
     };
     const calculatedInvoiceItems = invoiceItems.map((item, index) => ({
       ...item,
+      couponDiscountAmount: fromCents(coupon?.discountByItemCents[index] ?? 0),
+      couponEligible: Boolean(coupon?.eligibleByItem[index]),
       taxCategory: itemizedTotals.items[index].taxCategory,
       gstRate: itemizedTotals.items[index].gstRate,
       taxableAmount: itemizedTotals.items[index].taxableAmount,
@@ -3358,6 +3529,9 @@ async function generateIndependentInvoice(
         }),
         couponId: coupon?.id ?? null,
         couponCode: coupon?.code ?? null,
+        couponDiscountType: coupon?.discountType ?? null,
+        couponDiscountValue: coupon ? money(coupon.discountValue) : null,
+        couponEligibleSubtotal: fromCents(coupon?.eligibleSubtotalCents ?? 0),
         notes: input.notes,
         subtotal: fromCents(subtotalCents),
         discount: fromCents(totalDiscountCents),
@@ -3443,8 +3617,8 @@ async function generateBookingInvoice(
             where: { status: { in: [PaymentStatus.COMPLETED, PaymentStatus.REFUNDED] } },
             include: { refunds: { where: { status: "PROCESSED" }, select: { amount: true } } },
           },
-          couponRedemptions: { select: { amount: true } },
-          coupon: { select: { id: true, code: true } },
+          couponRedemptions: { select: { amount: true, discountType: true, discountValue: true, eligibleSubtotal: true } },
+          coupon: { select: { id: true, code: true, discountType: true, discountValue: true } },
         },
       });
       if (!booking) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
@@ -3630,10 +3804,32 @@ async function generateBookingInvoice(
         discountAmount: fromCents(0),
       }));
       const invoiceItems = [...serviceItems, ...additionalServiceItems, ...productItems];
+      const couponDiscountCents = booking.couponRedemptions.reduce((sum, item) => sum + cents(item.amount), 0);
+      const couponEligibleItemIndexes = invoiceItems
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => item.source === "BASE" && item.itemType === "SERVICE");
+      const couponEligibleWeights = couponEligibleItemIndexes.map(({ item }) =>
+        Math.max(0, cents(item.amount) - cents(item.discountAmount)));
+      const couponEligibleWeight = couponEligibleWeights.reduce((sum, amount) => sum + amount, 0);
+      let couponAllocatedCents = 0;
+      const lastCouponEligibleIndex = couponEligibleWeights.reduce(
+        (last, weight, index) => weight > 0 ? index : last,
+        -1,
+      );
+      const couponDiscountByItemCents = invoiceItems.map(() => 0);
+      const couponEligibleByItem = invoiceItems.map(() => false);
+      couponEligibleItemIndexes.forEach(({ index }, allocationIndex) => {
+        const weight = couponEligibleWeights[allocationIndex];
+        const amount = allocationIndex === lastCouponEligibleIndex
+          ? couponDiscountCents - couponAllocatedCents
+          : couponEligibleWeight > 0 ? Math.floor(couponDiscountCents * weight / couponEligibleWeight) : 0;
+        couponAllocatedCents += amount;
+        couponDiscountByItemCents[index] = amount;
+        couponEligibleByItem[index] = true;
+      });
       const subtotalCents = invoiceItems.reduce((sum, item) => sum + cents(item.amount), 0);
       const additionalServiceDiscountCents = additionalServiceItems.reduce((sum, item) => sum + cents(item.discountAmount), 0);
       const additionalProductDiscountCents = productItems.reduce((sum, item) => sum + cents(item.discountAmount), 0);
-      const couponDiscountCents = booking.couponRedemptions.reduce((sum, item) => sum + cents(item.amount), 0);
       const bookedManualDiscountCents = Math.max(0, cents(booking.discountAmount) - couponDiscountCents);
       const invoiceDiscountBaseCents = Math.max(
         0,
@@ -3670,6 +3866,8 @@ async function generateBookingInvoice(
         })),
         discountCents: manualDiscountCents,
         couponDiscountCents,
+        couponDiscountByItemCents,
+        couponEligibleByItem,
         serviceGstRate,
         productGstRate,
         taxType: taxSettings.taxType,
@@ -3694,6 +3892,8 @@ async function generateBookingInvoice(
       };
       const calculatedInvoiceItems = invoiceItems.map((item, index) => ({
         ...item,
+        couponDiscountAmount: fromCents(couponDiscountByItemCents[index]),
+        couponEligible: couponEligibleByItem[index],
         taxCategory: itemizedTotals.items[index].taxCategory,
         gstRate: itemizedTotals.items[index].gstRate,
         taxableAmount: itemizedTotals.items[index].taxableAmount,
@@ -3769,6 +3969,12 @@ async function generateBookingInvoice(
           }),
           couponId: booking.coupon?.id ?? null,
           couponCode: booking.coupon?.code ?? null,
+          couponDiscountType: booking.coupon?.discountType ?? booking.couponRedemptions[0]?.discountType ?? null,
+          couponDiscountValue: booking.coupon?.discountValue != null
+            ? money(booking.coupon.discountValue)
+            : booking.couponRedemptions[0]?.discountValue ?? null,
+          couponEligibleSubtotal: booking.couponRedemptions[0]?.eligibleSubtotal
+            ?? fromCents(couponEligibleWeight),
           subtotal: fromCents(subtotalCents),
           discount: fromCents(manualDiscountCents),
           couponDiscount: fromCents(couponDiscountCents),
@@ -4328,17 +4534,64 @@ type BillingCatalogQuery = {
   limit: number;
 };
 
+export async function listBillingCoupons(query: any, actor: BillingActor) {
+  const owner = await resolveBillingCouponOwner(actor, query.branchId ?? query.salonId);
+  return listOwnedCoupons(owner.ownerId, owner.ownerType, query);
+}
+
+export async function getBillingCoupon(id: string, scopeId: string | undefined, actor: BillingActor) {
+  const owner = await resolveBillingCouponOwner(actor, scopeId);
+  return getOwnedCoupon(owner.ownerType === "ADMIN" ? undefined : owner.ownerId, id, owner.ownerType);
+}
+
+export async function saveBillingCoupon(input: any, id: string | undefined, actor: BillingActor, scopeId?: string) {
+  const owner = await resolveBillingCouponOwner(actor, scopeId ?? input.branchId ?? input.salonId);
+  return saveCoupon(owner.ownerId, owner.ownerType, input, id);
+}
+
+export async function updateBillingCouponStatus(id: string, isActive: boolean, scopeId: string | undefined, actor: BillingActor) {
+  const owner = await resolveBillingCouponOwner(actor, scopeId);
+  return setCouponStatus(owner.ownerId, id, isActive, owner.ownerType);
+}
+
+export async function archiveBillingCoupon(id: string, scopeId: string | undefined, actor: BillingActor) {
+  const owner = await resolveBillingCouponOwner(actor, scopeId);
+  return deleteManagedCoupon(owner.ownerId, id, owner.ownerType);
+}
+
 export async function validateBillingCoupon(query: CouponValidationQuery, actor: BillingActor) {
-  const location = await resolveCatalogLocation(actor, query.branchId);
+  const invoice = query.billId ? await getInvoiceOrThrow(query.billId, actor) : null;
+  if (invoice && query.customerId && query.customerId !== invoice.customerId) {
+    throw { status: 400, code: "INVOICE_CUSTOMER_MISMATCH", message: "The selected customer does not match this bill." };
+  }
+  const customerId = invoice?.customerId ?? query.customerId;
+  if (!customerId) {
+    throw { status: 400, code: "INVOICE_CUSTOMER_REQUIRED", message: "A customer is required to validate this coupon." };
+  }
+  if (invoice?.branchId && query.branchId && invoice.branchId !== query.branchId) {
+    throw { status: 400, code: "INVOICE_BRANCH_MISMATCH", message: "The selected branch does not match this bill." };
+  }
+  const location = await resolveCatalogLocation(actor, query.branchId ?? invoice?.branchId ?? undefined);
+  if (invoice && (invoice.salonId !== location.salonId || invoice.branchId !== location.branchId)) {
+    throw { status: 403, code: "SALON_ACCESS_DENIED", message: "The bill is outside the selected salon or branch." };
+  }
   const salonIds = [location.salonId, ...(location.branchId ? [location.branchId] : [])];
   const customerLink = await prisma.salonCustomer.findFirst({
-    where: { userId: query.customerId, salonId: { in: salonIds } },
+    where: { userId: customerId, salonId: { in: salonIds } },
     select: { userId: true },
   });
   if (!customerLink) {
     throw { status: 404, code: "CUSTOMER_NOT_FOUND", message: "The selected customer is outside this salon." };
   }
-  const invoiceItems = await Promise.all(query.items.map(async (item) => {
+  const invoiceItems = invoice
+    ? invoice.items.map((item) => ({
+      itemType: item.itemType,
+      serviceId: item.itemType === "SERVICE" ? item.serviceId : null,
+      productId: item.itemType === "PRODUCT" ? item.productId : null,
+      amount: item.amount,
+      discountAmount: item.discountAmount,
+    }))
+    : await Promise.all((query.items ?? []).map(async (item) => {
     if (item.serviceId) {
       const service = await prisma.service.findFirst({
         where: { id: item.serviceId, salonId: { in: salonIds }, isActive: true },
@@ -4348,6 +4601,7 @@ export async function validateBillingCoupon(query: CouponValidationQuery, actor:
         throw { status: 400, code: "INVALID_INVOICE_SERVICE", message: "A selected service is inactive or outside this salon." };
       }
       return {
+        itemType: "SERVICE",
         serviceId: service.id,
         productId: null,
         amount: money(Number(service.basePrice) * item.quantity),
@@ -4384,12 +4638,20 @@ export async function validateBillingCoupon(query: CouponValidationQuery, actor:
       throw { status: 400, code: "INVALID_INVOICE_PRODUCT", message: "A selected product is not listed for this salon branch." };
     }
     return {
+      itemType: "PRODUCT",
       serviceId: null,
       productId: variant.id,
       amount: money(Number(stock.vendorProduct.sellingPrice) * item.quantity),
       discountAmount: fromCents(0),
     };
   }));
+  if (!invoiceItems.length) {
+    throw { status: 400, code: "COUPON_ITEMS_REQUIRED", message: "The bill must contain at least one active item." };
+  }
+  const subtotalCents = invoiceItems.reduce((sum, item) => sum + cents(item.amount), 0);
+  if (query.subtotal !== undefined && cents(query.subtotal) !== subtotalCents) {
+    throw { status: 400, code: "BILL_SUBTOTAL_MISMATCH", message: "The submitted subtotal does not match the current bill or catalogue prices." };
+  }
   const salon = await prisma.salon.findUnique({
     where: { id: location.salonId },
     select: { ownerId: true },
@@ -4397,18 +4659,89 @@ export async function validateBillingCoupon(query: CouponValidationQuery, actor:
   if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
   const result = await prisma.$transaction((tx) => validateInvoiceCoupon(tx, {
     code: query.code,
-    customerId: query.customerId,
+    customerId,
     salonId: location.salonId,
     branchId: location.branchId,
     vendorId: salon.ownerId,
     items: invoiceItems,
   }));
+  const gstConfigWithoutRates = await prisma.gSTConfiguration.findFirst({
+    where: { salonId: location.branchId ?? location.salonId },
+    select: {
+      salonId: true,
+      gstin: true,
+      placeOfSupplyStateCode: true,
+      pricingMode: true,
+      cgstRate: true,
+      sgstRate: true,
+      igstRate: true,
+      isActive: true,
+      isEnabled: true,
+    },
+  }) ?? (location.branchId
+    ? await prisma.gSTConfiguration.findUnique({
+      where: { salonId: location.salonId },
+      select: {
+        salonId: true,
+        gstin: true,
+        placeOfSupplyStateCode: true,
+        pricingMode: true,
+        cgstRate: true,
+        sgstRate: true,
+        igstRate: true,
+        isActive: true,
+        isEnabled: true,
+      },
+    })
+    : null);
+  const gstConfig = gstConfigWithoutRates
+    ? {
+      ...gstConfigWithoutRates,
+      rates: await prisma.salonGSTRate.findMany({
+        where: { salonId: gstConfigWithoutRates.salonId },
+        select: { category: true, gstRate: true, isActive: true },
+      }),
+    }
+    : null;
+  const applyGst = Boolean(gstConfig?.isEnabled);
+  const taxSettings = resolveInvoiceTaxSettings(gstConfig, applyGst);
+  const rates = new Map((gstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
+  const previewTotals = calculateItemizedInvoiceTotals({
+    items: invoiceItems.map((item) => ({
+      itemType: item.itemType,
+      amountCents: cents(item.amount),
+      lineDiscountCents: cents(item.discountAmount),
+    })),
+    discountCents: 0,
+    couponDiscountCents: result.discountCents,
+    couponDiscountByItemCents: result.discountByItemCents,
+    couponEligibleByItem: result.eligibleByItem,
+    serviceGstRate: applyGst && rates.get("SERVICE")?.isActive ? Number(rates.get("SERVICE")?.gstRate) : 0,
+    productGstRate: applyGst && rates.get("PRODUCT")?.isActive ? Number(rates.get("PRODUCT")?.gstRate) : 0,
+    taxType: taxSettings.taxType,
+    pricingMode: taxSettings.pricingMode,
+  });
   return {
-    coupon: { id: result.id, code: result.code },
-    subtotal: fromCents(invoiceItems.reduce((sum, item) => sum + cents(item.amount), 0)),
+    valid: true,
+    coupon: {
+      id: result.id,
+      code: result.code,
+      discountType: result.discountType,
+      discountValue: result.discountValue,
+    },
+    subtotal: fromCents(subtotalCents),
     eligibleSubtotal: fromCents(result.eligibleSubtotalCents),
     discount: fromCents(result.discountCents),
     total: fromCents(result.eligibleSubtotalCents - result.discountCents),
+    taxableAmount: previewTotals.taxableAmount,
+    serviceGst: previewTotals.serviceGst,
+    productGst: previewTotals.productGst,
+    totalGst: previewTotals.totalGst,
+    grandTotal: previewTotals.grandTotal,
+    finalAmount: previewTotals.grandTotal,
+    gstEnabled: applyGst,
+    taxType: applyGst ? taxSettings.taxType : null,
+    pricingMode: taxSettings.pricingMode,
   };
 }
 
@@ -4571,6 +4904,9 @@ function invoiceRevisionSnapshot(invoice: {
   discount: Prisma.Decimal;
   couponId: string | null;
   couponCode: string | null;
+  couponDiscountType: CouponDiscountType | null;
+  couponDiscountValue: Prisma.Decimal | null;
+  couponEligibleSubtotal: Prisma.Decimal;
   couponDiscount: Prisma.Decimal;
   taxableAmount: Prisma.Decimal;
   cgst: Prisma.Decimal;
@@ -4593,6 +4929,8 @@ function invoiceRevisionSnapshot(invoice: {
   unitPrice: Prisma.Decimal;
   amount: Prisma.Decimal;
   discountAmount: Prisma.Decimal;
+  couponDiscountAmount: Prisma.Decimal;
+  couponEligible: boolean;
   staffId: string | null;
   staffName: string | null;
   imageUrl: string | null;
@@ -4610,6 +4948,9 @@ function invoiceRevisionSnapshot(invoice: {
       discount: invoice.discount.toString(),
       couponId: invoice.couponId,
       couponCode: invoice.couponCode,
+      couponDiscountType: invoice.couponDiscountType,
+      couponDiscountValue: invoice.couponDiscountValue?.toString() ?? null,
+      couponEligibleSubtotal: invoice.couponEligibleSubtotal.toString(),
       couponDiscount: invoice.couponDiscount.toString(),
       taxableAmount: invoice.taxableAmount.toString(),
       cgstRate: invoice.cgstRate.toString(),
@@ -4628,6 +4969,8 @@ function invoiceRevisionSnapshot(invoice: {
       unitPrice: item.unitPrice.toString(),
       amount: item.amount.toString(),
       discountAmount: item.discountAmount.toString(),
+      couponDiscountAmount: item.couponDiscountAmount.toString(),
+      couponEligible: item.couponEligible,
     })),
   };
 }
@@ -4942,9 +5285,18 @@ export async function reviseInvoice(
     if (subtotalCents < 0 || discountCents < 0 || discountCents > subtotalCents) {
       throw { status: 409, code: "INVALID_INVOICE_TOTAL", message: "The invoice revision would result in invalid totals." };
     }
+    const activeItems = await tx.billingInvoiceItem.findMany({
+      where: { invoiceId, status: "ACTIVE" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
     let couponId = current.couponId;
     let couponCode = current.couponCode;
     let couponDiscountCents = cents(current.couponDiscount);
+    let couponDiscountType = current.couponDiscountType;
+    let couponDiscountValue = current.couponDiscountValue;
+    let couponEligibleSubtotalCents = cents(current.couponEligibleSubtotal);
+    let couponDiscountByItemCents = activeItems.map((item) => cents(item.couponDiscountAmount));
+    let couponEligibleByItem = activeItems.map((item) => item.couponEligible);
     if (input.couponCode !== undefined) {
       if (current.bookingId) {
         throw { status: 409, code: "BOOKING_COUPON_LOCKED", message: "Booking coupons are linked to the booking and cannot be changed on its invoice." };
@@ -4952,18 +5304,17 @@ export async function reviseInvoice(
       if (input.couponCode === null) {
         couponId = null;
         couponCode = null;
+        couponDiscountType = null;
+        couponDiscountValue = null;
         couponDiscountCents = 0;
+        couponEligibleSubtotalCents = 0;
+        couponDiscountByItemCents = activeItems.map(() => 0);
+        couponEligibleByItem = activeItems.map(() => false);
       } else {
         if (!current.customerId) {
           throw { status: 409, code: "INVOICE_CUSTOMER_REQUIRED", message: "A customer is required to apply a coupon." };
         }
-        const [salon, activeItems] = await Promise.all([
-          tx.salon.findUnique({ where: { id: current.salonId }, select: { ownerId: true } }),
-          tx.billingInvoiceItem.findMany({
-            where: { invoiceId, status: "ACTIVE" },
-            select: { serviceId: true, productId: true, amount: true, discountAmount: true },
-          }),
-        ]);
+        const salon = await tx.salon.findUnique({ where: { id: current.salonId }, select: { ownerId: true } });
         if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
         const coupon = await validateInvoiceCoupon(tx, {
           code: input.couponCode,
@@ -4976,7 +5327,45 @@ export async function reviseInvoice(
         });
         couponId = coupon.id;
         couponCode = coupon.code;
+        couponDiscountType = coupon.discountType;
+        couponDiscountValue = money(coupon.discountValue);
         couponDiscountCents = coupon.discountCents;
+        couponEligibleSubtotalCents = coupon.eligibleSubtotalCents;
+        couponDiscountByItemCents = coupon.discountByItemCents;
+        couponEligibleByItem = coupon.eligibleByItem;
+      }
+    } else if (couponId) {
+      const weights = activeItems.map((item) =>
+        Math.max(0, cents(item.amount) - cents(item.discountAmount)));
+      const hasStoredAllocation = couponDiscountByItemCents.some((amount) => amount > 0);
+      if (!hasStoredAllocation && couponDiscountCents > 0) {
+        couponDiscountByItemCents = allocateAmountByWeights(couponDiscountCents, weights);
+        couponEligibleByItem = activeItems.map(() => true);
+      } else {
+        couponDiscountByItemCents = couponDiscountByItemCents.map((amount, index) =>
+          Math.min(amount, weights[index]));
+        couponDiscountCents = couponDiscountByItemCents.reduce((sum, amount) => sum + amount, 0);
+      }
+      couponEligibleSubtotalCents = activeItems.reduce((sum, item, index) =>
+        sum + (couponEligibleByItem[index] ? weights[index] : 0), 0);
+    } else {
+      couponDiscountCents = 0;
+      couponDiscountType = null;
+      couponDiscountValue = null;
+      couponEligibleSubtotalCents = 0;
+      couponDiscountByItemCents = activeItems.map(() => 0);
+      couponEligibleByItem = activeItems.map(() => false);
+    }
+    for (const [index, item] of activeItems.entries()) {
+      if (cents(item.couponDiscountAmount) !== couponDiscountByItemCents[index]
+        || item.couponEligible !== couponEligibleByItem[index]) {
+        await tx.billingInvoiceItem.update({
+          where: { id: item.id },
+          data: {
+            couponDiscountAmount: fromCents(couponDiscountByItemCents[index]),
+            couponEligible: couponEligibleByItem[index],
+          },
+        });
       }
     }
     const locationId = current.branchId ?? current.salonId;
@@ -4999,13 +5388,15 @@ export async function reviseInvoice(
     const taxSettings = resolveInvoiceTaxSettings(gstConfig, applyGst, input.taxType);
     const configuredRates = new Map((gstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
     const itemizedTotals = calculateItemizedInvoiceTotals({
-      items: current.items.map((item) => ({
+      items: activeItems.map((item) => ({
         itemType: item.itemType,
         amountCents: cents(item.amount),
         lineDiscountCents: cents(item.discountAmount),
       })),
       discountCents,
       couponDiscountCents,
+      couponDiscountByItemCents,
+      couponEligibleByItem,
       serviceGstRate: applyGst && configuredRates.get("SERVICE")?.isActive
         ? Number(configuredRates.get("SERVICE")?.gstRate)
         : 0,
@@ -5038,10 +5429,10 @@ export async function reviseInvoice(
       taxType: taxSettings.taxType,
       pricingMode: taxSettings.pricingMode,
       placeOfSupplyStateCode: taxSettings.placeOfSupplyStateCode,
-      items: current.items,
+      items: activeItems,
       totals: itemizedTotals,
     });
-    for (const [index, item] of current.items.entries()) {
+    for (const [index, item] of activeItems.entries()) {
       const lineTax = itemizedTotals.items[index];
       await tx.billingInvoiceItem.update({
         where: { id: item.id },
@@ -5067,6 +5458,9 @@ export async function reviseInvoice(
         discount: fromCents(discountCents),
         couponId,
         couponCode,
+        couponDiscountType,
+        couponDiscountValue,
+        couponEligibleSubtotal: fromCents(couponEligibleSubtotalCents),
         couponDiscount: fromCents(couponDiscountCents),
         revisionNumber: nextRevisionNumber,
         taxMode: applyGst ? "GST" : "NON_GST",
@@ -5574,17 +5968,30 @@ export async function updateInvoice(id: string, actor: BillingActor, input: {
   }
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "BillingInvoice" WHERE "id" = ${id} FOR UPDATE`);
-    if (input.status === BillingInvoiceStatus.ISSUED && invoice.status === BillingInvoiceStatus.DRAFT) {
-      for (const item of invoice.items) {
+    const currentInvoice = await tx.billingInvoice.findUnique({
+      where: { id },
+      include: { items: { where: { status: "ACTIVE" } } },
+    });
+    if (!currentInvoice || currentInvoice.status === BillingInvoiceStatus.CANCELLED) {
+      throw { status: 409, code: "INVOICE_NOT_EDITABLE", message: "The invoice is no longer editable." };
+    }
+    if (input.status === BillingInvoiceStatus.ISSUED && currentInvoice.status === BillingInvoiceStatus.DRAFT) {
+      await assertInvoiceCouponUsageAvailable(
+        tx,
+        id,
+        currentInvoice.couponId,
+        currentInvoice.customerId,
+      );
+      for (const item of currentInvoice.items) {
         if (item.itemType === "PRODUCT" && item.productId) {
-          await adjustInvoiceProductStock(tx, invoice, item.id, item.productId, item.quantity, actor.userId, 0);
+          await adjustInvoiceProductStock(tx, currentInvoice, item.id, item.productId, item.quantity, actor.userId, 0);
         }
       }
     }
     if (input.status === BillingInvoiceStatus.CANCELLED) {
-      for (const item of invoice.items) {
+      for (const item of currentInvoice.items) {
         if (item.itemType === "PRODUCT" && item.productId) {
-          await adjustInvoiceProductStock(tx, invoice, item.id, item.productId, 0, actor.userId, invoice.revisionNumber + 1);
+          await adjustInvoiceProductStock(tx, currentInvoice, item.id, item.productId, 0, actor.userId, currentInvoice.revisionNumber + 1);
         }
       }
     }
@@ -5656,6 +6063,7 @@ export async function recordInvoicePayment(id: string, actor: BillingActor, inpu
         salonId: true,
         branchId: true,
         customerId: true,
+        couponId: true,
         grandTotal: true,
         balanceDue: true,
         status: true,
@@ -5668,6 +6076,14 @@ export async function recordInvoicePayment(id: string, actor: BillingActor, inpu
     const amountValue = Number(amount.toFixed(2));
     if (amountValue > Number(currentInvoice.balanceDue)) {
       throw { status: 409, code: "PAYMENT_EXCEEDS_BALANCE", message: "Payment exceeds the outstanding invoice balance." };
+    }
+    if (currentInvoice.status === BillingInvoiceStatus.DRAFT) {
+      await assertInvoiceCouponUsageAvailable(
+        tx,
+        id,
+        currentInvoice.couponId,
+        currentInvoice.customerId,
+      );
     }
     if (referenceNumber) {
       const duplicateReference = await tx.payment.findFirst({

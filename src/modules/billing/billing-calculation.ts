@@ -85,6 +85,8 @@ export function calculateItemizedInvoiceTotals(input: {
   }>;
   discountCents: number;
   couponDiscountCents: number;
+  couponDiscountByItemCents?: number[];
+  couponEligibleByItem?: boolean[];
   serviceGstRate: number;
   productGstRate: number;
   taxType: "CGST_SGST" | "IGST";
@@ -110,16 +112,46 @@ export function calculateItemizedInvoiceTotals(input: {
   }
 
   const bases = items.map((item) => item.amountCents - item.lineDiscountCents);
-  const invoiceDiscountCents = discountCents - lineDiscountCents + couponDiscountCents;
   const baseTotalCents = bases.reduce((sum, amount) => sum + amount, 0);
-  let allocatedDiscountCents = 0;
-  const invoiceDiscountByItem = bases.map((base, index) => {
-    const allocation = index === bases.length - 1
-      ? invoiceDiscountCents - allocatedDiscountCents
-      : baseTotalCents > 0 ? Math.floor(invoiceDiscountCents * base / baseTotalCents) : 0;
-    allocatedDiscountCents += allocation;
-    return allocation;
-  });
+  const allocate = (amountCents: number, weights: number[]) => {
+    const totalWeight = weights.reduce((sum, amount) => sum + amount, 0);
+    if (amountCents === 0) return weights.map(() => 0);
+    if (!Number.isSafeInteger(amountCents) || amountCents < 0 || amountCents > totalWeight) {
+      throw { status: 400, code: "INVALID_INVOICE_DISCOUNT", message: "The discount cannot exceed the eligible item amount." };
+    }
+    let lastEligibleIndex = -1;
+    for (let index = weights.length - 1; index >= 0; index -= 1) {
+      if (weights[index] > 0) {
+        lastEligibleIndex = index;
+        break;
+      }
+    }
+    let allocated = 0;
+    return weights.map((weight, index) => {
+      const share = index === lastEligibleIndex
+        ? amountCents - allocated
+        : totalWeight > 0 ? Math.floor(amountCents * weight / totalWeight) : 0;
+      allocated += share;
+      return share;
+    });
+  };
+  const couponDiscountByItemCents = input.couponDiscountByItemCents;
+  const couponAllocations = couponDiscountByItemCents === undefined
+    ? allocate(couponDiscountCents, bases)
+    : [...couponDiscountByItemCents];
+  const couponEligibility = input.couponEligibleByItem;
+  if (couponAllocations.length !== items.length
+    || (couponEligibility !== undefined && couponEligibility.length !== items.length)
+    || couponAllocations.some((amount, index) => !Number.isSafeInteger(amount) || amount < 0 || amount > bases[index])
+    || (couponEligibility !== undefined
+      && couponAllocations.some((amount, index) => amount > 0 && !couponEligibility[index]))
+    || couponAllocations.reduce((sum, amount) => sum + amount, 0) !== couponDiscountCents) {
+    throw { status: 400, code: "INVALID_INVOICE_DISCOUNT", message: "Coupon discount must be allocated to eligible invoice items." };
+  }
+  const remainingBases = bases.map((amount, index) => amount - couponAllocations[index]);
+  const manualInvoiceDiscountCents = discountCents - lineDiscountCents;
+  const manualAllocations = allocate(manualInvoiceDiscountCents, remainingBases);
+  const invoiceDiscountByItem = couponAllocations.map((amount, index) => amount + manualAllocations[index]);
 
   let serviceTaxableCents = 0;
   let productTaxableCents = 0;

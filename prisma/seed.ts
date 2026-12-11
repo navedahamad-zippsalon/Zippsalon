@@ -186,6 +186,12 @@ async function main() {
         { action: "coupons.delete", description: "Archive Coupons" },
         { action: "coupons.status", description: "Change Coupon Status" },
         { action: "coupons.manage", description: "Manage Coupons" },
+        { action: "billing.coupon.view", description: "View billing coupons" },
+        { action: "billing.coupon.create", description: "Create billing coupons" },
+        { action: "billing.coupon.edit", description: "Edit billing coupons and status" },
+        { action: "billing.coupon.delete", description: "Archive billing coupons" },
+        { action: "billing.coupon.apply", description: "Apply coupons to bills" },
+        { action: "billing.coupon.remove", description: "Remove coupons from bills" },
         { action: "categories.view", description: "View Categories" },
         { action: "categories.create", description: "Create Categories" },
         { action: "categories.edit", description: "Edit Categories" },
@@ -464,8 +470,11 @@ async function main() {
         const plans = await prisma.subscriptionPlan.findMany({ select: { id: true } });
         const billingPermissions = await prisma.permission.findMany({
             where: { action: { startsWith: 'billing.' } },
-            select: { id: true },
+            select: { id: true, action: true },
         });
+        const billingCouponPermissions = billingPermissions.filter((permission) =>
+            permission.action.startsWith("billing.coupon."),
+        );
         for (const plan of plans) {
             for (const permission of billingPermissions) {
                 await prisma.subscriptionPlanPermission.upsert({
@@ -479,6 +488,21 @@ async function main() {
                     update: {},
                     create: { planId: plan.id, permissionId: permission.id, userType: 'VENDOR' },
                 });
+            }
+            for (const permission of billingCouponPermissions) {
+                for (const userType of ['VENDOR', 'STAFF'] as const) {
+                    await prisma.subscriptionPlanPermission.upsert({
+                        where: {
+                            planId_permissionId_userType: {
+                                planId: plan.id,
+                                permissionId: permission.id,
+                                userType,
+                            },
+                        },
+                        update: {},
+                        create: { planId: plan.id, permissionId: permission.id, userType },
+                    });
+                }
             }
             for (const userType of ['VENDOR', 'STAFF'] as const) {
                 await prisma.subscriptionPlanMenu.upsert({

@@ -1,10 +1,10 @@
-import { AdvertisementActionType, AdvertisementDurationUnit, AdvertisementMediaType, AdvertisementStatus, AdvertisementTargetAudience, AdvertisementTargetingMode, BookingStatus, CouponDiscountType, Prisma, ReviewStatus, WalletTransactionStatus, WalletTransactionType } from "@prisma/client";
+import { AdvertisementActionType, AdvertisementDurationUnit, AdvertisementMediaType, AdvertisementStatus, AdvertisementTargetAudience, AdvertisementTargetingMode, BookingStatus, CouponCustomerEligibility, CouponDiscountType, Prisma, ReviewStatus, WalletTransactionStatus, WalletTransactionType } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { subscriptionMenuIds } from "../subscription/subscription.service";
 import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 
 const activeCouponWhere = (now = new Date()) => ({ isActive: true, startAt: { lte: now }, endAt: { gte: now } });
-const couponInclude = { vendorAssignments: { include: { vendor: { select: { id: true, firstName: true, lastName: true, email: true } } } }, salonAssignments: { include: { salon: { select: { id: true, name: true, ownerId: true } } } }, branchAssignments: { include: { branch: { select: { id: true, name: true, parentId: true, ownerId: true } } } }, serviceAssignments: { include: { service: { select: { id: true, name: true, salonId: true } } } }, productAssignments: { include: { product: { select: { id: true, name: true } } } }, redemptions: { select: { id: true, customerId: true, bookingId: true, amount: true, redeemedAt: true } } };
+const couponInclude = { vendorAssignments: { include: { vendor: { select: { id: true, firstName: true, lastName: true, email: true } } } }, salonAssignments: { include: { salon: { select: { id: true, name: true, ownerId: true } } } }, branchAssignments: { include: { branch: { select: { id: true, name: true, parentId: true, ownerId: true } } } }, serviceAssignments: { include: { service: { select: { id: true, name: true, salonId: true } } } }, productAssignments: { include: { product: { select: { id: true, name: true } } } }, serviceCategoryAssignments: { include: { category: { select: { id: true, name: true } } } }, productCategoryAssignments: { include: { category: { select: { id: true, name: true } } } }, redemptions: { select: { id: true, customerId: true, bookingId: true, amount: true, redeemedAt: true } } };
 
 const ids = (value: unknown) => Array.isArray(value) ? [...new Set(value.map(String).filter(Boolean))] : [];
 const couponAssignments = (coupon: any) => ({
@@ -13,7 +13,40 @@ const couponAssignments = (coupon: any) => ({
   branches: coupon.branchAssignments?.map((item: any) => item.branch) ?? [],
   services: coupon.serviceAssignments?.map((item: any) => item.service) ?? [],
   products: coupon.productAssignments?.map((item: any) => item.product) ?? [],
+  serviceCategories: coupon.serviceCategoryAssignments?.map((item: any) => item.category) ?? [],
+  productCategories: coupon.productCategoryAssignments?.map((item: any) => item.category) ?? [],
 });
+const activeCouponRedemptionWhere = {
+  OR: [
+    { bookingId: null },
+    { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
+  ],
+};
+
+async function couponUsageCounts(couponIds: string[]) {
+  if (!couponIds.length) return new Map<string, number>();
+  const [redemptions, invoices] = await Promise.all([
+    prisma.couponRedemption.groupBy({
+      by: ["couponId"],
+      where: { couponId: { in: couponIds }, ...activeCouponRedemptionWhere },
+      _count: { _all: true },
+    }),
+    prisma.billingInvoice.groupBy({
+      by: ["couponId"],
+      where: {
+        couponId: { in: couponIds },
+        source: "INDEPENDENT",
+        status: "ISSUED",
+      },
+      _count: { _all: true },
+    }),
+  ]);
+  const counts = new Map<string, number>();
+  for (const item of [...redemptions, ...invoices]) {
+    counts.set(item.couponId!, (counts.get(item.couponId!) ?? 0) + item._count._all);
+  }
+  return counts;
+}
 
 async function couponsEnabledForSalon(salonId: string) {
   const salon = await prisma.salon.findUnique({
@@ -44,9 +77,11 @@ async function validateCouponScope(ownerId: string, ownerType: "ADMIN" | "VENDOR
   const branchIds = ids(input.branchIds ?? (input.branchId ? [input.branchId] : []));
   const serviceIds = ids(input.serviceIds ?? (input.serviceId ? [input.serviceId] : []));
   const productIds = ids(input.productIds);
+  const serviceCategoryIds = ids(input.serviceCategoryIds);
+  const productCategoryIds = ids(input.productCategoryIds);
   if (ownerType === "VENDOR" && vendorIds.some((id) => id !== ownerId)) throw { status: 403, message: "A vendor may only assign its own coupons" };
   const effectiveVendorIds = ownerType === "VENDOR" ? [ownerId] : vendorIds;
-  const [vendors, salons, branches, services, products] = await Promise.all([
+  const [vendors, salons, branches, services, products, serviceCategories, productCategories] = await Promise.all([
     effectiveVendorIds.length ? prisma.user.findMany({ where: { id: { in: effectiveVendorIds }, roles: { some: { role: { name: "VENDOR" } } } }, select: { id: true } }) : Promise.resolve([]),
     salonIds.length ? prisma.salon.findMany({ where: { id: { in: salonIds } }, select: { id: true, ownerId: true, parentId: true } }) : Promise.resolve([]),
     branchIds.length ? prisma.salon.findMany({ where: { id: { in: branchIds } }, select: { id: true, ownerId: true, parentId: true } }) : Promise.resolve([]),
@@ -55,8 +90,13 @@ async function validateCouponScope(ownerId: string, ownerType: "ADMIN" | "VENDOR
       where: { id: { in: productIds } },
       select: { id: true, listings: { select: { vendorId: true, salonId: true, branchId: true } } },
     }) : Promise.resolve([]),
+    serviceCategoryIds.length ? prisma.serviceCategory.findMany({ where: { id: { in: serviceCategoryIds } }, select: { id: true } }) : Promise.resolve([]),
+    productCategoryIds.length ? prisma.productCategory.findMany({
+      where: { id: { in: productCategoryIds } },
+      select: { id: true, vendorId: true, salonId: true, branchId: true },
+    }) : Promise.resolve([]),
   ]);
-  if (vendors.length !== effectiveVendorIds.length || salons.length !== salonIds.length || branches.length !== branchIds.length || services.length !== serviceIds.length || products.length !== productIds.length) throw { status: 400, message: "One or more coupon assignments do not exist" };
+  if (vendors.length !== effectiveVendorIds.length || salons.length !== salonIds.length || branches.length !== branchIds.length || services.length !== serviceIds.length || products.length !== productIds.length || serviceCategories.length !== serviceCategoryIds.length || productCategories.length !== productCategoryIds.length) throw { status: 400, message: "One or more coupon assignments do not exist" };
   const allowedVendors = new Set(effectiveVendorIds);
   if (effectiveVendorIds.length && salons.some((salon: any) => !allowedVendors.has(salon.ownerId))) throw { status: 400, message: "Selected salon does not belong to a selected vendor" };
   if (effectiveVendorIds.length && branches.some((branch: any) => !allowedVendors.has(branch.ownerId))) throw { status: 400, message: "Selected branch does not belong to a selected vendor" };
@@ -64,13 +104,19 @@ async function validateCouponScope(ownerId: string, ownerType: "ADMIN" | "VENDOR
   if (ownerType === "VENDOR" && salons.some((salon: any) => salon.ownerId !== ownerId && !allowedVendors.has(salon.ownerId))) throw { status: 403, message: "Salon is outside your vendor scope" };
   if (ownerType === "VENDOR" && branches.some((branch: any) => branch.ownerId !== ownerId)) throw { status: 403, message: "Branch is outside your vendor scope" };
   if (effectiveVendorIds.length && products.some((product: any) => !product.listings.some((listing: any) => effectiveVendorIds.includes(listing.vendorId)))) throw { status: 403, message: "Product is outside your vendor scope" };
+  if (ownerType === "VENDOR" && productCategories.some((category: any) =>
+    (category.vendorId && category.vendorId !== ownerId)
+    || (category.salonId && !salons.some((salon: any) => salon.id === category.salonId && salon.ownerId === ownerId))
+    || (category.branchId && !branches.some((branch: any) => branch.id === category.branchId && branch.ownerId === ownerId)))) {
+    throw { status: 403, message: "Product category is outside your vendor scope" };
+  }
   if (salonIds.length && products.some((product: any) => !product.listings.some((listing: any) => salonIds.includes(listing.salonId)))) throw { status: 400, message: "Product is not listed for a selected salon" };
   if (branchIds.length && products.some((product: any) => !product.listings.some((listing: any) => branchIds.includes(listing.branchId)))) throw { status: 400, message: "Product is not listed for a selected branch" };
   const salonSet = new Set(salonIds);
   if (branches.some((branch: any) => !branch.parentId || (salonIds.length > 0 && !salonSet.has(branch.parentId)))) throw { status: 400, message: "Every branch must belong to a selected salon" };
   if (services.some((service: any) => salonIds.length > 0 && !salonSet.has(service.salonId))) throw { status: 400, message: "Every service must belong to a selected salon" };
   if (ownerType === "VENDOR" && services.some((service: any) => !salons.some((salon: any) => salon.id === service.salonId && salon.ownerId === ownerId))) throw { status: 403, message: "Service is outside your vendor scope" };
-  return { vendorIds: effectiveVendorIds, salonIds, branchIds, serviceIds, productIds };
+  return { vendorIds: effectiveVendorIds, salonIds, branchIds, serviceIds, productIds, serviceCategoryIds, productCategoryIds };
 }
 
 export async function listCoupons(customerId: string, salonId?: string, serviceId?: string, branchId?: string, amount?: number, vendorId?: string) {
@@ -95,7 +141,7 @@ export async function listCoupons(customerId: string, salonId?: string, serviceI
   return coupons.filter((coupon: any) => isCouponApplicable(coupon, { salonId: effectiveSalonId, branchId: effectiveBranchId, serviceIds: serviceId ? [serviceId] : [], amount, vendorId })).map((coupon: any) => ({ ...coupon, assignments: couponAssignments(coupon), usageCount: coupon.redemptions.length }));
 }
 
-export async function validateCoupon(customerId: string, input: { code: string; salonId: string; branchId?: string; serviceIds?: string[]; productIds?: string[]; amount: number; bookingAmount?: number; vendorId?: string }) {
+export async function validateCoupon(customerId: string, input: { code: string; salonId: string; branchId?: string; serviceIds?: string[]; productIds?: string[]; amount: number; bookingAmount?: number; vendorId?: string; excludeInvoiceId?: string }) {
   const amount = Number(input.amount ?? input.bookingAmount);
   if (!Number.isFinite(amount) || amount < 0) throw { status: 400, message: "A valid booking amount is required" };
   const contextSalon = await prisma.salon.findUnique({ where: { id: input.salonId }, select: { id: true, ownerId: true, parentId: true } });
@@ -117,23 +163,72 @@ export async function validateCoupon(customerId: string, input: { code: string; 
     });
     if (serviceCount !== input.serviceIds.length) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Service does not belong to this salon" };
   }
+  const [serviceCategories, productCategories] = await Promise.all([
+    input.serviceIds?.length
+      ? prisma.service.findMany({
+        where: { id: { in: input.serviceIds } },
+        select: { categoryId: true },
+      })
+      : Promise.resolve([]),
+    input.productIds?.length
+      ? prisma.product.findMany({
+        where: { id: { in: input.productIds } },
+        select: { categoryId: true },
+      })
+      : Promise.resolve([]),
+  ]);
+  const serviceCategoryIds = serviceCategories.map(({ categoryId }) => categoryId).filter((id): id is string => Boolean(id));
+  const productCategoryIds = productCategories.map(({ categoryId }) => categoryId).filter((id): id is string => Boolean(id));
   const coupon = await prisma.coupon.findFirst({ where: { code: String(input.code).trim().toUpperCase(), ...activeCouponWhere() }, include: couponInclude });
-  if (!coupon || !isCouponApplicable(coupon, { ...input, salonId: effectiveSalonId, branchId: effectiveBranchId, amount, vendorId })) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is not applicable" };
+  if (!coupon || !isCouponApplicable(coupon, { ...input, salonId: effectiveSalonId, branchId: effectiveBranchId, amount, vendorId, serviceCategoryIds, productCategoryIds })) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is not applicable" };
   if (amount < coupon.minimumOrderAmount) throw { status: 400, code: "COUPON_MINIMUM_NOT_MET", message: "Booking amount is below the coupon minimum" };
-  const [usage, customerUsage] = await Promise.all([prisma.couponRedemption.count({ where: { couponId: coupon.id } }), prisma.couponRedemption.count({ where: { couponId: coupon.id, customerId } })]);
-  if (coupon.usageLimit !== null && usage >= coupon.usageLimit) throw { status: 400, code: "COUPON_USAGE_LIMIT", message: "Coupon usage limit reached" };
-  if (coupon.usagePerCustomer !== null && customerUsage >= coupon.usagePerCustomer) throw { status: 400, code: "COUPON_CUSTOMER_LIMIT", message: "Coupon usage limit reached for this customer" };
+  if (coupon.customerEligibility !== CouponCustomerEligibility.ALL) {
+    const [priorBookings, priorInvoices] = await Promise.all([
+      prisma.booking.count({
+        where: {
+          customerId,
+          salonId: rootSalonId,
+          status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
+        },
+      }),
+      prisma.billingInvoice.count({
+        where: {
+          customerId,
+          salonId: rootSalonId,
+          status: "ISSUED",
+          ...(input.excludeInvoiceId ? { id: { not: input.excludeInvoiceId } } : {}),
+        },
+      }),
+    ]);
+    const isExistingCustomer = priorBookings + priorInvoices > 0;
+    if (coupon.customerEligibility === CouponCustomerEligibility.NEW_CUSTOMERS && isExistingCustomer) {
+      throw { status: 400, code: "COUPON_CUSTOMER_INELIGIBLE", message: "This coupon is available to new customers only." };
+    }
+    if (coupon.customerEligibility === CouponCustomerEligibility.EXISTING_CUSTOMERS && !isExistingCustomer) {
+      throw { status: 400, code: "COUPON_CUSTOMER_INELIGIBLE", message: "This coupon is available to existing customers only." };
+    }
+  }
+  const [redemptions, customerRedemptions, invoices, customerInvoices] = await Promise.all([
+    prisma.couponRedemption.count({ where: { couponId: coupon.id, ...activeCouponRedemptionWhere } }),
+    prisma.couponRedemption.count({ where: { couponId: coupon.id, customerId, ...activeCouponRedemptionWhere } }),
+    prisma.billingInvoice.count({ where: { couponId: coupon.id, source: "INDEPENDENT", status: "ISSUED" } }),
+    prisma.billingInvoice.count({ where: { couponId: coupon.id, customerId, source: "INDEPENDENT", status: "ISSUED" } }),
+  ]);
+  if (coupon.usageLimit !== null && redemptions + invoices >= coupon.usageLimit) throw { status: 400, code: "COUPON_USAGE_LIMIT", message: "Coupon usage limit reached" };
+  if (coupon.usagePerCustomer !== null && customerRedemptions + customerInvoices >= coupon.usagePerCustomer) throw { status: 400, code: "COUPON_CUSTOMER_LIMIT", message: "Coupon usage limit reached for this customer" };
   const raw = coupon.discountType === CouponDiscountType.PERCENTAGE ? amount * coupon.discountValue / 100 : coupon.discountValue;
   const discount = Math.min(raw, coupon.maximumDiscount ?? raw, amount);
   return { coupon: { id: coupon.id, code: coupon.code, title: coupon.title, discountType: coupon.discountType, discountValue: coupon.discountValue }, subtotal: amount, originalAmount: amount, discount, discountAmount: discount, total: amount - discount, finalAmount: amount - discount };
 }
 
-function isCouponApplicable(coupon: any, context: { salonId?: string; branchId?: string; serviceIds?: string[]; productIds?: string[]; amount?: number; vendorId?: string }) {
+function isCouponApplicable(coupon: any, context: { salonId?: string; branchId?: string; serviceIds?: string[]; productIds?: string[]; serviceCategoryIds?: string[]; productCategoryIds?: string[]; amount?: number; vendorId?: string }) {
   const vendors = coupon.vendorAssignments?.map((item: any) => item.vendorId) ?? [];
   const salons = coupon.salonAssignments?.map((item: any) => item.salonId) ?? [];
   const branches = coupon.branchAssignments?.map((item: any) => item.branchId) ?? [];
   const services = coupon.serviceAssignments?.map((item: any) => item.serviceId) ?? [];
   const products = coupon.productAssignments?.map((item: any) => item.productId) ?? [];
+  const serviceCategories = coupon.serviceCategoryAssignments?.map((item: any) => item.categoryId) ?? [];
+  const productCategories = coupon.productCategoryAssignments?.map((item: any) => item.categoryId) ?? [];
   if (vendors.length && context.vendorId && !vendors.includes(context.vendorId)) return false;
   if (coupon.ownerType === "VENDOR" && (!context.vendorId || (coupon.ownerId !== context.vendorId && !vendors.includes(context.vendorId)))) return false;
   if (salons.length && (!context.salonId || !salons.includes(context.salonId))) return false;
@@ -142,9 +237,13 @@ function isCouponApplicable(coupon: any, context: { salonId?: string; branchId?:
   if (coupon.branchId && coupon.branchId !== context.branchId) return false;
   const requestedServices = context.serviceIds ?? [];
   const requestedProducts = context.productIds ?? [];
-  if ((services.length || products.length)
+  const requestedServiceCategories = context.serviceCategoryIds ?? [];
+  const requestedProductCategories = context.productCategoryIds ?? [];
+  if ((services.length || products.length || serviceCategories.length || productCategories.length)
     && !services.some((id: string) => requestedServices.includes(id))
-    && !products.some((id: string) => requestedProducts.includes(id))) return false;
+    && !products.some((id: string) => requestedProducts.includes(id))
+    && !serviceCategories.some((id: string) => requestedServiceCategories.includes(id))
+    && !productCategories.some((id: string) => requestedProductCategories.includes(id))) return false;
   if (coupon.serviceId && !requestedServices.includes(coupon.serviceId)) return false;
   return true;
 }
@@ -356,31 +455,97 @@ export async function listOwnedCoupons(ownerId?: string, ownerType?: "ADMIN" | "
   if (query.expired === "true" || query.expired === true) where.endAt = { lt: new Date() };
   if (and.length) where.AND = and;
   const [items, total] = await Promise.all([prisma.coupon.findMany({ where, include: couponInclude, orderBy: { createdAt: "desc" }, skip: (page - 1) * limit, take: limit }), prisma.coupon.count({ where })]);
-  const mapped = items.map((coupon: any) => ({ ...coupon, assignments: couponAssignments(coupon), usageCount: coupon.redemptions.length }));
+  const usageCounts = await couponUsageCounts(items.map(({ id }) => id));
+  const mapped = items.map((coupon: any) => ({
+    ...coupon,
+    assignments: couponAssignments(coupon),
+    usageCount: usageCounts.get(coupon.id) ?? 0,
+  }));
   return query.page || query.limit ? { items: mapped, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } } : mapped;
 }
-export async function saveCoupon(ownerId: string, ownerType: "ADMIN" | "VENDOR", input: any, id?: string) {
-  const discountValue = Number(input.discountValue); const minimum = Number(input.minimumOrderAmount ?? 0); const maximum = input.maximumDiscount == null ? null : Number(input.maximumDiscount); const usageLimit = input.usageLimit == null ? null : Number(input.usageLimit); const perCustomer = input.usagePerCustomer == null ? null : Number(input.usagePerCustomer); const startAt = new Date(input.startAt); const endAt = new Date(input.endAt);
-  if (!input.code || !input.title || !Object.values(CouponDiscountType).includes(input.discountType) || !Number.isFinite(discountValue) || discountValue <= 0 || (input.discountType === CouponDiscountType.PERCENTAGE && discountValue > 100) || minimum < 0 || (maximum !== null && (maximum < 0 || !Number.isFinite(maximum))) || (usageLimit !== null && (!Number.isInteger(usageLimit) || usageLimit < 0)) || (perCustomer !== null && (!Number.isInteger(perCustomer) || perCustomer < 0)) || Number.isNaN(startAt.getTime()) || Number.isNaN(endAt.getTime()) || startAt > endAt) throw { status: 400, message: "Invalid coupon data" };
-  const assignments = await validateCouponScope(ownerId, ownerType, input); const existing = id ? await prisma.coupon.findUnique({ where: { id }, include: { redemptions: { select: { id: true } } } }) : null;
-  if (id && (!existing || (ownerType === "VENDOR" && existing.ownerId !== ownerId))) throw { status: 404, message: "Coupon not found" };
-  if (input.isActive && endAt < new Date()) throw { status: 400, message: "Expired coupons cannot be activated" };
-  const data = { code: String(input.code).trim().toUpperCase(), title: input.title, description: input.description, ownerType: existing?.ownerType ?? ownerType, ownerId: existing?.ownerId ?? ownerId, salonId: assignments.salonIds.length === 1 ? assignments.salonIds[0] : null, branchId: assignments.branchIds.length === 1 ? assignments.branchIds[0] : null, serviceId: assignments.serviceIds.length === 1 ? assignments.serviceIds[0] : null, discountType: input.discountType, discountValue, minimumOrderAmount: minimum, maximumDiscount: maximum, usageLimit, usagePerCustomer: perCustomer, startAt, endAt, isActive: Boolean(input.isActive) };
-  const coupon = await prisma.$transaction(async (tx) => {
-    const saved = id ? await tx.coupon.update({ where: { id }, data }) : await tx.coupon.create({ data });
-    await tx.couponVendor.deleteMany({ where: { couponId: saved.id } });
-    await tx.couponSalon.deleteMany({ where: { couponId: saved.id } });
-    await tx.couponBranch.deleteMany({ where: { couponId: saved.id } });
-    await tx.couponService.deleteMany({ where: { couponId: saved.id } });
-    await tx.couponProduct.deleteMany({ where: { couponId: saved.id } });
-    if (assignments.vendorIds.length) await tx.couponVendor.createMany({ data: assignments.vendorIds.map((vendorId) => ({ couponId: saved.id, vendorId })) });
-    if (assignments.salonIds.length) await tx.couponSalon.createMany({ data: assignments.salonIds.map((salonId) => ({ couponId: saved.id, salonId })) });
-    if (assignments.branchIds.length) await tx.couponBranch.createMany({ data: assignments.branchIds.map((branchId) => ({ couponId: saved.id, branchId })) });
-    if (assignments.serviceIds.length) await tx.couponService.createMany({ data: assignments.serviceIds.map((serviceId) => ({ couponId: saved.id, serviceId })) });
-    if (assignments.productIds.length) await tx.couponProduct.createMany({ data: assignments.productIds.map((productId) => ({ couponId: saved.id, productId })) });
-    return saved;
+export async function getOwnedCoupon(ownerId: string | undefined, id: string, ownerType: "ADMIN" | "VENDOR" = "VENDOR") {
+  const coupon = await prisma.coupon.findFirst({
+    where: { id, ...(ownerType === "VENDOR" ? { ownerId, ownerType: "VENDOR" } : {}) },
+    include: couponInclude,
   });
-  return prisma.coupon.findUnique({ where: { id: coupon.id }, include: couponInclude });
+  if (!coupon) throw { status: 404, code: "COUPON_NOT_FOUND", message: "Coupon not found." };
+  const usageCounts = await couponUsageCounts([coupon.id]);
+  return { ...coupon, assignments: couponAssignments(coupon), usageCount: usageCounts.get(coupon.id) ?? 0 };
+}
+export async function saveCoupon(ownerId: string, ownerType: "ADMIN" | "VENDOR", input: any, id?: string) {
+  const discountValue = Number(input.discountValue);
+  const minimum = Number(input.minimumOrderAmount ?? 0);
+  const maximum = input.maximumDiscount == null ? null : Number(input.maximumDiscount);
+  const usageLimit = input.usageLimit == null ? null : Number(input.usageLimit);
+  const perCustomer = input.usagePerCustomer == null ? null : Number(input.usagePerCustomer);
+  const startAt = new Date(input.startAt);
+  const endAt = new Date(input.endAt);
+  if (!input.code || !input.title || !Object.values(CouponDiscountType).includes(input.discountType)
+    || !Number.isFinite(discountValue) || discountValue <= 0
+    || (input.discountType === CouponDiscountType.PERCENTAGE && discountValue > 100)
+    || minimum < 0 || (maximum !== null && (maximum < 0 || !Number.isFinite(maximum)))
+    || (usageLimit !== null && (!Number.isInteger(usageLimit) || usageLimit < 1))
+    || (perCustomer !== null && (!Number.isInteger(perCustomer) || perCustomer < 1))
+    || Number.isNaN(startAt.getTime()) || Number.isNaN(endAt.getTime()) || startAt > endAt
+    || !Object.values(CouponCustomerEligibility).includes(input.customerEligibility ?? CouponCustomerEligibility.ALL)) {
+    throw { status: 400, code: "INVALID_COUPON", message: "Coupon details are invalid." };
+  }
+  const assignments = await validateCouponScope(ownerId, ownerType, input);
+  const existing = id ? await prisma.coupon.findUnique({ where: { id }, select: { id: true, ownerId: true, ownerType: true } }) : null;
+  if (id && (!existing || (ownerType === "VENDOR" && (existing.ownerId !== ownerId || existing.ownerType !== "VENDOR")))) {
+    throw { status: 404, code: "COUPON_NOT_FOUND", message: "Coupon not found." };
+  }
+  if (input.isActive && endAt < new Date()) {
+    throw { status: 400, code: "COUPON_EXPIRED", message: "Expired coupons cannot be activated." };
+  }
+  const data = {
+    code: String(input.code).trim().toUpperCase(),
+    title: input.title,
+    description: input.description,
+    ownerType: existing?.ownerType ?? ownerType,
+    ownerId: existing?.ownerId ?? ownerId,
+    salonId: assignments.salonIds.length === 1 ? assignments.salonIds[0] : null,
+    branchId: assignments.branchIds.length === 1 ? assignments.branchIds[0] : null,
+    serviceId: assignments.serviceIds.length === 1 ? assignments.serviceIds[0] : null,
+    discountType: input.discountType,
+    discountValue,
+    minimumOrderAmount: minimum,
+    maximumDiscount: maximum,
+    usageLimit,
+    usagePerCustomer: perCustomer,
+    customerEligibility: input.customerEligibility ?? CouponCustomerEligibility.ALL,
+    startAt,
+    endAt,
+    isActive: Boolean(input.isActive),
+  };
+  try {
+    const coupon = await prisma.$transaction(async (tx) => {
+      const saved = id ? await tx.coupon.update({ where: { id }, data }) : await tx.coupon.create({ data });
+      await Promise.all([
+        tx.couponVendor.deleteMany({ where: { couponId: saved.id } }),
+        tx.couponSalon.deleteMany({ where: { couponId: saved.id } }),
+        tx.couponBranch.deleteMany({ where: { couponId: saved.id } }),
+        tx.couponService.deleteMany({ where: { couponId: saved.id } }),
+        tx.couponProduct.deleteMany({ where: { couponId: saved.id } }),
+        tx.couponServiceCategory.deleteMany({ where: { couponId: saved.id } }),
+        tx.couponProductCategory.deleteMany({ where: { couponId: saved.id } }),
+      ]);
+      if (assignments.vendorIds.length) await tx.couponVendor.createMany({ data: assignments.vendorIds.map((vendorId) => ({ couponId: saved.id, vendorId })) });
+      if (assignments.salonIds.length) await tx.couponSalon.createMany({ data: assignments.salonIds.map((salonId) => ({ couponId: saved.id, salonId })) });
+      if (assignments.branchIds.length) await tx.couponBranch.createMany({ data: assignments.branchIds.map((branchId) => ({ couponId: saved.id, branchId })) });
+      if (assignments.serviceIds.length) await tx.couponService.createMany({ data: assignments.serviceIds.map((serviceId) => ({ couponId: saved.id, serviceId })) });
+      if (assignments.productIds.length) await tx.couponProduct.createMany({ data: assignments.productIds.map((productId) => ({ couponId: saved.id, productId })) });
+      if (assignments.serviceCategoryIds.length) await tx.couponServiceCategory.createMany({ data: assignments.serviceCategoryIds.map((categoryId) => ({ couponId: saved.id, categoryId })) });
+      if (assignments.productCategoryIds.length) await tx.couponProductCategory.createMany({ data: assignments.productCategoryIds.map((categoryId) => ({ couponId: saved.id, categoryId })) });
+      return saved;
+    });
+    return prisma.coupon.findUnique({ where: { id: coupon.id }, include: couponInclude });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      throw { status: 409, code: "COUPON_CODE_EXISTS", message: "A coupon with this code already exists." };
+    }
+    throw error;
+  }
 }
 export async function setCouponStatus(ownerId: string | undefined, id: string, isActive: boolean, ownerType: "ADMIN" | "VENDOR" = "VENDOR") { const coupon = await prisma.coupon.findFirst({ where: { id, ...(ownerType === "VENDOR" ? { ownerId, ownerType: "VENDOR" } : {}) } }); if (!coupon) throw { status: 404, message: "Coupon not found" }; if (isActive && coupon.endAt < new Date()) throw { status: 400, message: "Expired coupons cannot be activated" }; return prisma.coupon.update({ where: { id }, data: { isActive } }); }
 export async function deleteCoupon(ownerId: string | undefined, id: string, ownerType: "ADMIN" | "VENDOR" = "VENDOR") { await setCouponStatus(ownerId, id, false, ownerType); return { archived: true }; }

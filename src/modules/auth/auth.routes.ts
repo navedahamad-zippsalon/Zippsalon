@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { register, login, forgotPasswordController, resetPasswordController, changePasswordController } from "./auth.controller";
-import { authenticate } from "../../common/middleware/auth.middleware";
+import { register, login, loginIdAvailability, forgotPasswordController, resetPasswordController, changePasswordController } from "./auth.controller";
+import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
-import { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema } from "../../validators/auth";
+import { registerSchema, loginSchema, loginIdAvailabilitySchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema } from "../../validators/auth";
 import { prisma } from "../../infrastructure/database/prisma";
 import { getEffectivePermissions, getMenus } from "../rbac/rbac.service";
 import { currentSubscription, ensureDefaultVendorSubscription, getSubscriptionPermissionActions, subscriptionMenuIds, subscriptionOwnerIdForUser } from "../subscription/subscription.service";
@@ -36,6 +36,9 @@ const router = Router();
  *                 type: string
  *               email:
  *                 type: string
+ *               loginId:
+ *                 type: string
+ *                 pattern: '^[a-z0-9._]{3,30}$'
  *               password:
  *                 type: string
  *               confirmPassword:
@@ -64,7 +67,9 @@ const router = Router();
  *       201:
  *         description: User registered successfully
  *       400:
- *         description: Validation error or user already exists
+ *         description: Validation error or email/phone already exists
+ *       409:
+ *         description: Login ID uniqueness conflict
  */
 router.post("/register", validate({ body: registerSchema }), register);
 
@@ -84,20 +89,82 @@ router.post("/register", validate({ body: registerSchema }), register);
  *             properties:
  *               identifier:
  *                 type: string
- *                 description: Email address or mobile number, with or without its country code.
+ *                 description: Email address, mobile number, or login ID. Email and login ID are case-insensitive.
  *                 example: "9876543210"
  *               email:
  *                 type: string
- *                 description: Legacy email field. Use identifier for email or mobile login.
+ *                 description: Legacy email field. Prefer identifier for email, mobile, or login ID.
  *               password:
  *                 type: string
+ *               appRole:
+ *                 type: string
+ *                 enum: [OWNER, STAFF]
+ *                 description: Optional Partner App tab guard; mismatch returns the actual account type and correct tab to switch to.
  *     responses:
  *       200:
  *         description: Successful login
  *       401:
  *         description: Invalid credentials
+ *       403:
+ *         description: Inactive account or ACCOUNT_TYPE_MISMATCH when appRole does not match; the message identifies the correct tab
  */
 router.post("/login", validate({ body: loginSchema }), login);
+
+/**
+ * @swagger
+ * /api/v1/auth/login-id/availability:
+ *   get:
+ *     summary: Check login ID availability
+ *     tags: [Auth]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: query
+ *         name: loginId
+ *         required: true
+ *         schema:
+ *           type: string
+ *           pattern: '^[a-z0-9._]{3,30}$'
+ *     responses:
+ *       200:
+ *         description: Availability status and a safe alternative when unavailable
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [success, data]
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 data:
+ *                   type: object
+ *                   required: [loginId, available]
+ *                   properties:
+ *                     loginId:
+ *                       type: string
+ *                       example: salon.owner
+ *                     available:
+ *                       type: boolean
+ *                       example: false
+ *                     suggestion:
+ *                       type: string
+ *                       nullable: true
+ *                       description: Safe available alternative, or null if no alternative was found.
+ *                       example: salon.owner.1
+ *       400:
+ *         description: Missing or invalid login ID; accepted format is 3-30 lowercase letters, numbers, dots, or underscores
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Only vendor and admin accounts may check availability
+ */
+router.get(
+    "/login-id/availability",
+    authenticate,
+    authorizeRoles("VENDOR", "ADMIN"),
+    validate({ query: loginIdAvailabilitySchema }),
+    loginIdAvailability,
+);
 /** @swagger
  * /api/v1/auth/email/request-otp:
  *   post:
@@ -186,7 +253,7 @@ router.post("/whatsapp/verify-otp", publicWhatsappVerifyOtp);
  *     tags: [Auth]
  *     security: [{ bearerAuth: [] }]
  *     responses:
- *       200: { description: Current user profile and permissions }
+ *       200: { description: Current user profile (including optional login ID) and permissions }
  *       401: { description: Unauthorized }
  */
 router.get("/me", authenticate, async (req: any, res, next) => {
@@ -198,6 +265,7 @@ router.get("/me", authenticate, async (req: any, res, next) => {
 				firstName: true,
 				lastName: true,
 				email: true,
+				loginId: true,
 				phone: true,
 				countryCode: true,
 				isActive: true,

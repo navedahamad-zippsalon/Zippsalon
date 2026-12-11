@@ -5,11 +5,18 @@ import PDFDocument from "pdfkit";
 import { AuthRequest } from "../../common/middleware/auth.middleware";
 import * as billingService from "./billing.service";
 import {
+  couponIdParamsSchema,
+  couponListQuerySchema,
+  couponManagementSchema,
+  couponStatusSchema,
+} from "../customer/customer-commerce.validation";
+import {
   billingReportQuerySchema,
   billingDashboardQuerySchema,
   billingBookingsQuerySchema,
   bookingBillingSearchQuerySchema,
   couponValidationSchema,
+  couponScopeQuerySchema,
   bookingSearchQuerySchema,
   pendingBookingsQuerySchema,
   customerSearchQuerySchema,
@@ -35,6 +42,8 @@ import {
   upsellInvoiceItemParamsSchema,
   billingCatalogQuerySchema,
   invoiceRevisionSchema,
+  invoiceApplyCouponSchema,
+  invoiceRemoveCouponSchema,
   invoiceWhatsAppShareSchema,
   invoiceShareTokenParamsSchema,
 } from "./billing.validation";
@@ -234,6 +243,83 @@ export const billingController = {
     try {
       const input = couponValidationSchema.parse(req.body);
       const data = await billingService.validateBillingCoupon(input, actor(req));
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async listCoupons(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = couponListQuerySchema.parse(req.query);
+      const data = await billingService.listBillingCoupons(query, actor(req));
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async getCoupon(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = couponIdParamsSchema.parse(req.params);
+      const query = couponScopeQuerySchema.parse(req.query);
+      const scopeId = query.branchId ?? query.salonId ?? actor(req).salonId;
+      const data = await billingService.getBillingCoupon(id, scopeId, actor(req));
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async createCoupon(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const input = couponManagementSchema.parse(req.body);
+      const scope = couponScopeQuerySchema.parse(req.query);
+      const scopeId = input.branchId ?? input.salonId ?? scope.branchId ?? scope.salonId ?? actor(req).salonId;
+      const data = await billingService.saveBillingCoupon(input, undefined, actor(req), scopeId);
+      res.status(201).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async updateCoupon(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = couponIdParamsSchema.parse(req.params);
+      const input = couponManagementSchema.parse(req.body);
+      const scope = couponScopeQuerySchema.parse(req.query);
+      const scopeId = input.branchId ?? input.salonId ?? scope.branchId ?? scope.salonId ?? actor(req).salonId;
+      const data = await billingService.saveBillingCoupon(input, id, actor(req), scopeId);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async updateCouponStatus(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = couponIdParamsSchema.parse(req.params);
+      const body = couponStatusSchema.parse(req.body);
+      const scope = couponScopeQuerySchema.parse(req.query);
+      const scopeId = req.body.branchId ?? req.body.salonId ?? scope.branchId ?? scope.salonId ?? actor(req).salonId;
+      const data = await billingService.updateBillingCouponStatus(
+        id,
+        body.isActive ?? body.status === "ACTIVE",
+        scopeId,
+        actor(req),
+      );
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async deleteCoupon(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = couponIdParamsSchema.parse(req.params);
+      const scope = couponScopeQuerySchema.parse(req.query);
+      const scopeId = scope.branchId ?? scope.salonId ?? actor(req).salonId;
+      const data = await billingService.archiveBillingCoupon(id, scopeId, actor(req));
       res.json({ success: true, data });
     } catch (error) {
       next(error);
@@ -636,6 +722,38 @@ export const billingController = {
       const data = await billingService.reviseInvoice(id, actor(req), input, idempotencyKey);
       res.json({ success: true, message: "Invoice revision saved successfully", data });
     } catch (error) { next(error); }
+  },
+
+  async applyCoupon(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const input = invoiceApplyCouponSchema.parse(req.body);
+      const data = await billingService.reviseInvoice(
+        id,
+        actor(req),
+        { reason: input.reason, changes: [], couponCode: input.code },
+        req.header("Idempotency-Key") ?? "",
+      );
+      res.json({ success: true, message: "Coupon applied to invoice successfully", data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async removeCoupon(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { id } = invoiceIdParamsSchema.parse(req.params);
+      const input = invoiceRemoveCouponSchema.parse(req.body);
+      const data = await billingService.reviseInvoice(
+        id,
+        actor(req),
+        { reason: input.reason, changes: [], couponCode: null },
+        req.header("Idempotency-Key") ?? "",
+      );
+      res.json({ success: true, message: "Coupon removed from invoice successfully", data });
+    } catch (error) {
+      next(error);
+    }
   },
 
   async invoiceRevisions(req: AuthRequest, res: Response, next: NextFunction) {

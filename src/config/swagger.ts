@@ -20,8 +20,12 @@ const options = {
                 description: "Current Server",
             },
             {
-                url: "http://localhost:5000",
+                url: "http://localhost:4000",
                 description: "Local Development Server",
+            },
+            {
+                url: "https://api.zippsalon.com",
+                description: "Production",
             },
         ],
         tags: [
@@ -37,6 +41,10 @@ const options = {
             { name: "Customers", description: "Customer management, search, salon mapping, and profile details" },
             { name: "Staff", description: "Salon staff and stylists management, roles, and attendance tracking" },
             { name: "Staff Attendance", description: "Staff check-in and check-out sessions, working duration, and attendance status" },
+            { name: "Staff Leave", description: "Staff leave balances, requests, policies, and approval workflows" },
+            { name: "Staff Payouts", description: "Staff payout summaries, deductions, and payout administration" },
+            { name: "Notifications", description: "User notifications, read state, and partner app push tokens" },
+            { name: "Partner App", description: "Mobile partner app aggregates for salon owners and staff" },
             { name: "Staff Availability", description: "Live staff booking availability and availability change history" },
             { name: "Staff Dashboard", description: "Live staff attendance, active service, checkout eligibility, and remaining slots" },
             { name: "Staff Schedule", description: "Staff shifts, daily schedules, booking totals, earnings, and appointment timeline" },
@@ -118,6 +126,8 @@ const options = {
                 "slot:booking:completed",
                 "slot:booking:cancelled",
                 "slot:configuration:updated",
+                "staff:attendance:updated",
+                "notification:new",
             ],
             privacy: "Public salon and branch events omit customer details and booking IDs. Booking IDs are sent only to authorized staff and booking rooms.",
         },

@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
-import { registerUser, loginUser, forgotPassword, resetPassword, changePasswordService } from "./auth.service";
-import { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema } from "./auth.validation";
+import { registerUser, loginUser, forgotPassword, resetPassword, changePasswordService, checkLoginIdAvailability } from "./auth.service";
+import { registerSchema, loginSchema, loginIdAvailabilitySchema, forgotPasswordSchema, resetPasswordSchema } from "./auth.validation";
 import { z } from "zod";
 import { createLoginSession } from "../tracking/tracking.service";
 import logger from "../../infrastructure/logger/logger";
@@ -24,7 +24,7 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
 export const login = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const data = loginSchema.parse(req.body);
-        const result = await loginUser(data.identifier ?? data.email!, data.password);
+        const result = await loginUser(data.identifier ?? data.email!, data.password, data.appRole);
         try {
             await createLoginSession(result.user.userId, result.trackingSessionId, req);
         } catch (trackingError) {
@@ -40,6 +40,25 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
             message: req.t?.("auth.login_successful") ?? "Login successful.",
             data: result,
         });
+    } catch (err) {
+        if ((err as any)?.code === "ACCOUNT_TYPE_MISMATCH") {
+            return res.status(403).json({
+                success: false,
+                statusCode: 403,
+                code: "ACCOUNT_TYPE_MISMATCH",
+                messageKey: "auth.account_type_mismatch",
+                message: (err as any).message,
+            });
+        }
+        next(err);
+    }
+};
+
+export const loginIdAvailability = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { loginId } = loginIdAvailabilitySchema.parse(req.query);
+        const result = await checkLoginIdAvailability(loginId, (req as any).user.userId);
+        res.status(200).json({ success: true, data: { loginId, ...result } });
     } catch (err) {
         next(err);
     }

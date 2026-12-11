@@ -66,6 +66,10 @@ function dateRange(query: DashboardQuery) {
   return { start, end };
 }
 
+export function resolveDashboardDateRange(query: DashboardQuery = {}) {
+  return dateRange(normalizedDashboardQuery(query));
+}
+
 async function salonsFor(query: DashboardQuery, user: DashboardUser) {
   const normalized = normalizedDashboardQuery(query);
   const branchModuleEnabled = admin(user)
@@ -106,6 +110,18 @@ async function salonsFor(query: DashboardQuery, user: DashboardUser) {
     salonIds,
     branchId: branchModuleEnabled ? query.branchId ?? (selected?.parentId ? selected.id : undefined) : undefined,
   };
+}
+
+export async function resolveDashboardScope(query: DashboardQuery = {}, user: DashboardUser = { userId: '', roles: [] }) {
+  const normalized = normalizedDashboardQuery(query);
+  const selected = await salonsFor(normalized, user);
+  const scope: Scope = { salonIds: selected.salonIds, branchId: selected.branchId };
+  const locationIds = scope.branchId
+    ? [scope.branchId]
+    : selected.all
+      .filter((salon) => !salon.parentId ? scope.salonIds.includes(salon.id) : scope.salonIds.includes(salon.parentId))
+      .map((salon) => salon.id);
+  return { ...scope, locationIds };
 }
 
 function bookingWhere(query: DashboardQuery, scope: Scope, start: Date, end: Date): any {
@@ -425,7 +441,7 @@ export const dashboardService = {
       customerName: `${booking.customer.firstName} ${booking.customer.lastName ?? ''}`.trim(),
       serviceName: booking.services[0]?.name ?? null,
       staffName: booking.staff ? `${booking.staff.user.firstName} ${booking.staff.user.lastName ?? ''}`.trim() : null,
-      time: booking.bookingDate.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }),
+      time: booking.bookingDate.toLocaleTimeString('en-IN', { timeZone: BUSINESS_TIMEZONE, hour: 'numeric', minute: '2-digit', hour12: true }),
       amount: booking.finalAmount ?? 0,
       status: booking.status.toLowerCase(),
       salonName: booking.salon.name,
@@ -484,16 +500,16 @@ function bookingSqlFilters(query: DashboardQuery, alias = 'b') {
 async function trendBookings(query: DashboardQuery, scope: Scope, start: Date, end: Date) {
   const yearly = query.period === 'year' || query.range === 'thisYear';
   const dateBucket = yearly
-    ? Prisma.sql`TO_CHAR(DATE_TRUNC('month', b."bookingDate"), 'YYYY-MM')`
-    : Prisma.sql`TO_CHAR(DATE_TRUNC('day', b."bookingDate"), 'YYYY-MM-DD')`;
+    ? Prisma.sql`TO_CHAR(DATE_TRUNC('month', (b."bookingDate" AT TIME ZONE 'UTC') AT TIME ZONE ${BUSINESS_TIMEZONE}), 'YYYY-MM')`
+    : Prisma.sql`TO_CHAR(DATE_TRUNC('day', (b."bookingDate" AT TIME ZONE 'UTC') AT TIME ZONE ${BUSINESS_TIMEZONE}), 'YYYY-MM-DD')`;
   return prisma.$queryRaw<Array<{ date: string; bookings: number; completed: number; confirmed: number; cancelled: number; pending: number; noShow: number }>>(Prisma.sql`SELECT ${dateBucket} AS date, COUNT(*)::int AS bookings, COUNT(*) FILTER (WHERE b.status = 'DONE')::int AS completed, COUNT(*) FILTER (WHERE b.status = 'CONFIRMED')::int AS confirmed, COUNT(*) FILTER (WHERE b.status = 'CANCELLED')::int AS cancelled, COUNT(*) FILTER (WHERE b.status = 'PENDING')::int AS pending, COUNT(*) FILTER (WHERE b.status = 'NO_SHOW')::int AS "noShow" FROM "Booking" b WHERE b."salonId" IN (${Prisma.join(scope.salonIds)}) AND b."bookingDate" >= ${start} AND b."bookingDate" <= ${end} ${scope.branchId ? Prisma.sql`AND b."branchId" = ${scope.branchId}` : Prisma.empty} ${bookingSqlFilters(query)} GROUP BY 1 ORDER BY 1`);
 }
 
 async function trendRevenue(query: DashboardQuery, scope: Scope, start: Date, end: Date) {
   const yearly = query.period === 'year' || query.range === 'thisYear';
   const dateBucket = yearly
-    ? Prisma.sql`TO_CHAR(DATE_TRUNC('month', p."createdAt"), 'YYYY-MM')`
-    : Prisma.sql`TO_CHAR(DATE_TRUNC('day', p."createdAt"), 'YYYY-MM-DD')`;
+    ? Prisma.sql`TO_CHAR(DATE_TRUNC('month', (p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${BUSINESS_TIMEZONE}), 'YYYY-MM')`
+    : Prisma.sql`TO_CHAR(DATE_TRUNC('day', (p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${BUSINESS_TIMEZONE}), 'YYYY-MM-DD')`;
   return prisma.$queryRaw<Array<{ date: string; revenue: number }>>(Prisma.sql`SELECT ${dateBucket} AS date, COALESCE(SUM(p.amount), 0)::float AS revenue FROM "Payment" p JOIN "Booking" b ON b.id = p."bookingId" WHERE p.status = 'COMPLETED' AND b.status NOT IN ('CANCELLED', 'NO_SHOW') AND p."createdAt" >= ${start} AND p."createdAt" <= ${end} AND b."salonId" IN (${Prisma.join(scope.salonIds)}) ${scope.branchId ? Prisma.sql`AND b."branchId" = ${scope.branchId}` : Prisma.empty} ${bookingSqlFilters({ ...query, paymentStatus: undefined })} GROUP BY 1 ORDER BY 1`);
 }
 

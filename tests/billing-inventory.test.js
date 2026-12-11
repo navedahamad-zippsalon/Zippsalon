@@ -50,6 +50,7 @@ const {
   invoiceShareTokenParamsSchema,
 } = require("../dist/modules/billing/billing.validation");
 const { updateGSTConfigSchema } = require("../dist/validators/gst");
+const { couponManagementSchema } = require("../dist/modules/customer/customer-commerce.validation");
 const { calculateItemizedInvoiceTotals } = require("../dist/modules/billing/billing-calculation");
 const { gstService } = require("../dist/modules/gst/gst.service");
 const {
@@ -390,6 +391,87 @@ test("category GST applies invoice discounts before tax and extracts inclusive t
   assert.equal(Number(inclusive.grandTotal), 105);
 });
 
+test("coupon discounts are allocated only to eligible invoice items before category GST", () => {
+  const totals = calculateItemizedInvoiceTotals({
+    items: [
+      { itemType: "SERVICE", amountCents: 100000, lineDiscountCents: 0 },
+      { itemType: "PRODUCT", amountCents: 100000, lineDiscountCents: 0 },
+    ],
+    discountCents: 0,
+    couponDiscountCents: 10000,
+    couponDiscountByItemCents: [10000, 0],
+    couponEligibleByItem: [true, false],
+    serviceGstRate: 5,
+    productGstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "EXCLUSIVE",
+  });
+  assert.equal(Number(totals.serviceTaxableAmount), 900);
+  assert.equal(Number(totals.productTaxableAmount), 1000);
+  assert.equal(Number(totals.serviceGst), 45);
+  assert.equal(Number(totals.productGst), 180);
+  assert.equal(Number(totals.grandTotal), 2125);
+  assert.throws(() => calculateItemizedInvoiceTotals({
+    items: [
+      { itemType: "SERVICE", amountCents: 100000, lineDiscountCents: 0 },
+      { itemType: "PRODUCT", amountCents: 100000, lineDiscountCents: 0 },
+    ],
+    discountCents: 0,
+    couponDiscountCents: 10000,
+    couponDiscountByItemCents: [0, 10000],
+    couponEligibleByItem: [true, false],
+    serviceGstRate: 5,
+    productGstRate: 18,
+    taxType: "CGST_SGST",
+    pricingMode: "EXCLUSIVE",
+  }), { code: "INVALID_INVOICE_DISCOUNT" });
+});
+
+test("coupon management accepts salon eligibility and date aliases while enforcing discount limits", () => {
+  const coupon = couponManagementSchema.parse({
+    code: "save10",
+    name: "New customer offer",
+    discountType: "PERCENTAGE",
+    discountValue: 10,
+    minimumBillAmount: 250,
+    startDate: "2026-12-10T00:00:00.000Z",
+    expiryDate: "2026-12-31T23:59:59.000Z",
+    customerEligibility: "NEW_CUSTOMERS",
+    salonId: "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+    serviceId: "6ba7b812-9dad-11d1-80b4-00c04fd430c8",
+    applicableCategories: {
+      serviceCategoryIds: ["6ba7b810-9dad-11d1-80b4-00c04fd430c8"],
+    },
+  });
+  assert.equal(coupon.title, "New customer offer");
+  assert.equal(coupon.minimumOrderAmount, 250);
+  assert.equal(coupon.customerEligibility, "NEW_CUSTOMERS");
+  assert.deepEqual(coupon.salonIds, ["6ba7b811-9dad-11d1-80b4-00c04fd430c8"]);
+  assert.deepEqual(coupon.serviceIds, ["6ba7b812-9dad-11d1-80b4-00c04fd430c8"]);
+  assert.deepEqual(coupon.serviceCategoryIds, ["6ba7b810-9dad-11d1-80b4-00c04fd430c8"]);
+  const managementAliases = couponManagementSchema.parse({
+    couponCode: " fixed20 ",
+    couponName: "Fixed discount",
+    discountType: "FIXED_AMOUNT",
+    discountValue: 20,
+    startAt: "2026-12-10T00:00:00.000Z",
+    endAt: "2026-12-31T00:00:00.000Z",
+    status: "ACTIVE",
+  });
+  assert.equal(managementAliases.code, "fixed20");
+  assert.equal(managementAliases.title, "Fixed discount");
+  assert.equal(managementAliases.discountType, "FIXED");
+  assert.equal(managementAliases.isActive, true);
+  assert.equal(couponManagementSchema.safeParse({
+    code: "invalid",
+    title: "Invalid",
+    discountType: "PERCENTAGE",
+    discountValue: 101,
+    startAt: "2026-12-10T00:00:00.000Z",
+    endAt: "2026-12-31T00:00:00.000Z",
+  }).success, false);
+});
+
 test("invoice refunds preserve the original GST treatment and reject excess tax credits", () => {
   const gstRefund = calculateRefundTaxBreakdown({
     taxMode: "GST",
@@ -669,6 +751,21 @@ test("billing booking and coupon lookups validate their scoped query contracts",
   });
   assert.equal(coupon.items[0].quantity, 2);
   assert.equal(coupon.items[1].quantity, 1);
+  const couponAliases = couponValidationSchema.parse({
+    couponCode: " WELCOME10 ",
+    billId: randomUUID(),
+    services: [{ id: randomUUID(), quantity: 2 }],
+    products: [{ variantId: randomUUID() }],
+    subtotal: 125,
+  });
+  assert.equal(couponAliases.code, "WELCOME10");
+  assert.equal(couponAliases.items.length, 2);
+  assert.equal(couponAliases.items[0].quantity, 2);
+  assert.equal(couponAliases.items[1].quantity, 1);
+  assert.ok(couponValidationSchema.parse({
+    couponCode: "WELCOME10",
+    billId: randomUUID(),
+  }).billId);
   assert.throws(() => couponValidationSchema.parse({
     code: "WELCOME10",
     customerId: randomUUID(),

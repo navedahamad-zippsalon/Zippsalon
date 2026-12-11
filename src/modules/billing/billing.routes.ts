@@ -4,6 +4,7 @@ import { requireAnyPermissionOrRoles, requirePermission } from "../../common/mid
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { requireFeature } from "../subscription/entitlement.middleware";
+import { checkModuleAccess } from "../subscription/module-access.middleware";
 import { billingController } from "./billing.controller";
 import {
   billingDashboardQuerySchema,
@@ -25,6 +26,8 @@ import {
   invoiceRefundSchema,
   invoiceCreditNoteSchema,
   invoiceRevisionSchema,
+  invoiceApplyCouponSchema,
+  invoiceRemoveCouponSchema,
   updateInvoiceSchema,
   addUpsellServicesSchema,
   addInvoiceServicesSchema,
@@ -37,6 +40,7 @@ import {
   billingCatalogQuerySchema,
   invoiceWhatsAppShareSchema,
 } from "./billing.validation";
+import couponManagementRouter from "./coupon-management.routes";
 
 const router = Router();
 const allow = (permission: string) => {
@@ -50,6 +54,7 @@ const allow = (permission: string) => {
 
 router.get("/invoices/shared/:token/pdf", billingController.sharedInvoicePdf);
 router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
+router.use("/coupons", couponManagementRouter);
 
 /**
  * @swagger
@@ -69,7 +74,7 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *             discountAmount: { type: number, minimum: 0, multipleOf: 0.01 }
  *             discountPercent: { type: number, minimum: 0, maximum: 100 }
  *             notes: { type: string, maxLength: 1000 }
- *             couponCode: { type: string, description: Must match a coupon already applied to the completed booking }
+ *             couponCode: { type: string, description: Independent invoices validate and apply this coupon; booking invoices must match the booking's existing coupon }
  *             taxType: { type: string, enum: [CGST_SGST, IGST], description: Optional override is checked against configured registration and place-of-supply state codes }
  *             gstEnabled: { type: boolean, description: Backward-compatible GST checkbox field; normalized to applyGst }
  *             applyGst: { type: boolean, description: Applies configured salon rates, or default rates of 9% CGST + 9% SGST (18%) if unavailable; requires invoice creation permission to override the default }
@@ -399,13 +404,101 @@ router.use(authenticate, rejectCustomerAccount, requireFeature("billing"));
  *     responses:
  *       200: { description: Paginated recent bookings with customer, service, staff, payment, invoice, appointmentLocalDate, startTime, durationMinutes, and duration-derived endTime details }
  *       403: { description: Missing Billing or Booking access or requested branch is unauthorized }
+ * /api/v1/billing/coupons:
+ *   get:
+ *     tags: [Billing]
+ *     summary: List coupons owned by the salon
+ *     description: Requires billing.coupon.view (or legacy coupons.view) and the Coupons subscription module.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: status, schema: { type: string, enum: [ACTIVE, INACTIVE, ARCHIVED] } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses:
+ *       200: { description: Paginated salon coupons and usage counts }
+ *       403: { description: Missing coupon permission, module entitlement, or salon access }
+ *   post:
+ *     tags: [Billing]
+ *     summary: Create a salon coupon
+ *     description: Requires billing.coupon.create (or legacy coupons.create/manage). Coupon codes are normalized to uppercase.
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CouponManagementInput' } } } }
+ *     responses:
+ *       201: { description: Coupon created }
+ *       400: { description: Invalid coupon details or assignments }
+ *       403: { description: Missing permission, module entitlement, or salon ownership }
+ *       409: { description: Coupon code already exists }
+ * /api/v1/billing/coupons/{id}:
+ *   get:
+ *     tags: [Billing]
+ *     summary: Get coupon details
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Coupon details and assignments }
+ *       404: { description: Coupon not found in the salon scope }
+ *   put:
+ *     tags: [Billing]
+ *     summary: Update a salon coupon
+ *     description: Requires billing.coupon.edit (or legacy coupons.update/manage).
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CouponManagementInput' } } } }
+ *     responses:
+ *       200: { description: Coupon updated }
+ *       400: { description: Invalid coupon details or assignments }
+ *       404: { description: Coupon not found in the salon scope }
+ *   delete:
+ *     tags: [Billing]
+ *     summary: Archive a salon coupon safely
+ *     description: Requires billing.coupon.delete (or legacy coupons.delete/manage). Historical invoices keep their coupon snapshots.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses:
+ *       200: { description: Coupon archived; historical billing records are preserved }
+ *       404: { description: Coupon not found in the salon scope }
+ * /api/v1/billing/coupons/{id}/status:
+ *   patch:
+ *     tags: [Billing]
+ *     summary: Activate or deactivate a salon coupon
+ *     description: Requires billing.coupon.edit (or legacy coupons.status/manage).
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { isActive: { type: boolean }, status: { type: string, enum: [ACTIVE, INACTIVE] } } } } } }
+ *     responses:
+ *       200: { description: Coupon status updated }
+ *       400: { description: Invalid status or expired coupon activation }
+ *       404: { description: Coupon not found in the salon scope }
  * /api/v1/billing/coupons/validate:
  *   post:
  *     tags: [Billing]
- *     summary: Validate a coupon against catalogue prices and customer eligibility
+ *     summary: Validate a coupon against a bill or catalogue items
  *     security: [{ bearerAuth: [] }]
- *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code, customerId, items] } } } }
- *     responses: { 200: { description: Coupon discount and eligible subtotal calculated from salon catalogue prices }, 400: { description: Coupon is invalid or ineligible } }
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { code: { type: string }, couponCode: { type: string }, customerId: { type: string, format: uuid }, billId: { type: string, format: uuid }, services: { type: array, items: { type: object, properties: { serviceId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 } } } }, products: { type: array, items: { type: object, properties: { variantId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 } } } }, subtotal: { type: number, minimum: 0, description: Optional consistency check; the backend recomputes the authoritative subtotal } } } } } }
+ *     responses: { 200: { description: Valid coupon with eligible subtotal, discount, taxable amount, GST, and final payable amount }, 400: { description: Invalid coupon, bill/customer mismatch, or submitted subtotal mismatch } }
+ * /api/v1/billing/{id}/apply-coupon:
+ *   post:
+ *     tags: [Billing]
+ *     summary: Apply a validated coupon to an editable invoice
+ *     description: Recalculates eligible item discounts and GST, and records an invoice revision. Requires billing.invoice.edit and billing.coupon.apply (or legacy coupons.manage), plus an Idempotency-Key header.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }, { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 120 } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code, reason], properties: { code: { type: string, example: SAVE10 }, reason: { type: string, minLength: 3, maxLength: 500 } } } } } }
+ *     responses: { 200: { description: Updated invoice with coupon snapshot, eligible subtotal, recalculated taxes, and payable total }, 400: { description: Coupon validation failed }, 403: { description: Missing invoice-edit or coupon-apply permission }, 409: { description: Invoice is not editable or coupon limit is reached } }
+ * /api/v1/billing/{id}/remove-coupon:
+ *   delete:
+ *     tags: [Billing]
+ *     summary: Remove the coupon from an editable invoice
+ *     description: Recalculates the invoice and releases its coupon usage when finalized. Requires billing.invoice.edit and billing.coupon.remove (or legacy coupons.manage), plus an Idempotency-Key header.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }, { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 120 } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 3, maxLength: 500 } } } } } }
+ *     responses: { 200: { description: Updated invoice without the coupon }, 403: { description: Missing invoice-edit permission }, 409: { description: Invoice is not editable } }
  * /api/v1/billing/bookings/search:
  *   get:
  *     tags: [Billing]
@@ -811,7 +904,9 @@ router.get("/search-booking", allow("billing.view"), validate({ query: bookingSe
 router.get("/bookings/search", allow("billing.view"), validate({ query: bookingBillingSearchQuerySchema }), billingController.searchBillingBookings);
 router.get("/bookings", allow("billing.view"), validate({ query: billingBookingsQuerySchema }), billingController.listBookings);
 router.get("/recent-bookings", allow("billing.view"), validate({ query: billingBookingsQuerySchema }), billingController.recentBookings);
-router.post("/coupons/validate", allow("billing.view"), validate({ body: couponValidationSchema }), billingController.validateCoupon);
+router.post("/coupons/validate", allow("billing.view"), checkModuleAccess("coupons"), validate({ body: couponValidationSchema }), billingController.validateCoupon);
+router.post("/:id/apply-coupon", allow("billing.invoice.edit"), requireAnyPermissionOrRoles(["billing.coupon.apply", "coupons.manage"], "ADMIN", "SUPER_ADMIN"), validate({ params: invoiceIdParamsSchema, body: invoiceApplyCouponSchema }), billingController.applyCoupon);
+router.delete("/:id/remove-coupon", allow("billing.invoice.edit"), requireAnyPermissionOrRoles(["billing.coupon.remove", "coupons.manage"], "ADMIN", "SUPER_ADMIN"), validate({ params: invoiceIdParamsSchema, body: invoiceRemoveCouponSchema }), billingController.removeCoupon);
 router.get("/pending-bookings", allow("billing.view"), validate({ query: pendingBookingsQuerySchema }), billingController.pendingBookings);
 router.get("/services", allow("billing.view"), allow("services.view"), requireFeature("service_management"), validate({ query: billingCatalogQuerySchema }), billingController.serviceCatalog);
 router.get("/products", allow("billing.view"), allow("inventory.view"), requireFeature("inventory_management"), validate({ query: billingCatalogQuerySchema }), billingController.productCatalog);

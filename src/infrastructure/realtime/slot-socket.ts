@@ -346,6 +346,11 @@ export function publishSlotConfigurationUpdated(input: { salonId?: string; branc
   }
 }
 
+export function publishNotificationNew(userId: string, notification: Record<string, unknown>) {
+  if (!io || !realtimeEnabled) return;
+  io.to(`user:${userId}`).emit("notification:new", notification);
+}
+
 export function initializeSlotRealtime(httpServer: HttpServer, dependencies: SlotRealtimeDependencies) {
   if (io) throw new Error("Slot realtime server is already initialized.");
   const origins = env.CORS_ORIGIN?.split(",").map((origin) => origin.trim()).filter(Boolean);
@@ -363,6 +368,10 @@ export function initializeSlotRealtime(httpServer: HttpServer, dependencies: Slo
     });
   });
   io.on("connection", (socket) => {
+    const identity = socket.data.identity as SocketIdentity | undefined;
+    if (identity?.userId) {
+      void socket.join(`user:${identity.userId}`);
+    }
     socket.on("slot:subscribe", (input: unknown, ack?: unknown) => {
       void (async () => {
         try {

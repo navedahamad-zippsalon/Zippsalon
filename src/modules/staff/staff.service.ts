@@ -3,7 +3,7 @@ import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 import fs from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
-import { AttendanceStatus, Prisma, StaffDocumentType } from "@prisma/client";
+import { AttendanceStatus, BookingStatus, Prisma, StaffDocumentType } from "@prisma/client";
 import { startOfDay, endOfDay, subDays } from "date-fns";
 import bcrypt from "bcrypt";
 import { hasSalonPermission } from "../../common/utils/permission.util";
@@ -17,6 +17,7 @@ import { ensureStaffProfile } from "./staff-profile.helper";
 import { publishSlotAvailabilityUpdated, publishStaffStatusChanged } from "../../infrastructure/realtime/slot-socket";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import { getLocalDateTimeParts } from "../salon/branch-working-hours";
+import { notificationService } from "../notification/notification.service";
 
 const currentSalonDate = () => getLocalDateTimeParts(new Date(), customerDiscoveryConfig.timeZone).date;
 
@@ -1232,7 +1233,11 @@ export const getMyDashboardService = async (userId: string) => {
 
     const staffRecord = await prisma.salonStaff.findFirst({
         where: { userId },
-        include: { user: true, salon: true, staffProfile: { include: { commissionConfig: true } } }
+        include: {
+            user: { select: { id: true, firstName: true, lastName: true } },
+            salon: true,
+            staffProfile: { include: { commissionConfig: true } },
+        }
     });
 
     if (!staffRecord) throw { status: 404, message: "Staff record not found for this user" };
@@ -1466,6 +1471,83 @@ export const getMyAppointmentsService = async (userId: string, query: any = {}) 
         paymentMethod: b.payments[0]?.method || 'UPI',
         notes: b.notes
     }));
+};
+
+const maskAppointmentPhone = (phone?: string | null) => {
+    const value = phone?.trim();
+    if (!value) return null;
+    return value.length < 7
+        ? "******"
+        : `${value.slice(0, 3)}${"*".repeat(Math.max(4, value.length - 7))}${value.slice(-4)}`;
+};
+
+export const getMyAppointmentDetailsService = async (userId: string, bookingId: string) => {
+    const staffRecords = await prisma.salonStaff.findMany({
+        where: { userId, isActive: true },
+        select: { id: true },
+    });
+    const staffIds = staffRecords.map(({ id }) => id);
+    if (!staffIds.length) throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+
+    const booking = await prisma.booking.findFirst({
+        where: { id: bookingId, staffId: { in: staffIds } },
+        include: {
+            customer: { select: { id: true, firstName: true, lastName: true, phone: true } },
+            services: {
+                include: {
+                    service: { select: { baseDuration: true } },
+                    combo: { select: { duration: true } },
+                    staffCommissionTransaction: { select: { commissionAmount: true, payoutStatus: true } },
+                },
+            },
+            payments: {
+                select: { method: true, createdAt: true },
+                orderBy: { createdAt: "desc" },
+            },
+        },
+    });
+    if (!booking || !staffIds.includes(booking.staffId ?? "")) {
+        throw { status: 404, code: "BOOKING_NOT_FOUND", message: "Booking not found." };
+    }
+
+    const completedVisits = await prisma.booking.count({
+        where: { customerId: booking.customer.id, status: BookingStatus.DONE },
+    });
+    const timeFields = getBookingAppointmentTimeFields(booking);
+    const start = getLocalDateTimeParts(timeFields.startTime, customerDiscoveryConfig.timeZone);
+    const end = getLocalDateTimeParts(timeFields.endTime, customerDiscoveryConfig.timeZone);
+    const myCommission = booking.services.reduce((total, service) => total
+        + (service.staffCommissionTransaction?.payoutStatus === "REVERSED"
+            ? 0
+            : Number(service.staffCommissionTransaction?.commissionAmount ?? 0)), 0);
+
+    return {
+        id: booking.id,
+        customer: {
+            name: `${booking.customer.firstName} ${booking.customer.lastName ?? ""}`.trim(),
+            phoneMasked: maskAppointmentPhone(booking.customer.phone),
+            completedVisits,
+        },
+        services: booking.services.map((service) => ({
+            id: service.id,
+            name: service.name,
+            price: service.price,
+            quantity: service.quantity,
+        })),
+        date: timeFields.appointmentLocalDate,
+        start: start.time,
+        end: end.time,
+        durationMinutes: timeFields.durationMinutes,
+        amount: booking.finalAmount,
+        myCommission,
+        paymentMethod: booking.payments[0]?.method ?? null,
+        source: booking.bookingSource ?? booking.medium,
+        status: booking.status,
+        actions: {
+            canStart: booking.status === BookingStatus.CONFIRMED,
+            canComplete: booking.status === BookingStatus.CHECKED_IN,
+        },
+    };
 };
 
 export const getMyEarningsService = async (userId: string) => {
@@ -2203,91 +2285,6 @@ export const getMyPortfolioPostsService = async (userId: string) => {
     return getMyPostsService(userId, { page: 1, limit: 20 });
 };
 
-const supportTicketStore = new Map<string, any[]>();
-const notificationStore = new Map<string, any[]>();
-
-const buildDefaultNotifications = (userName: string) => {
-    const now = new Date();
-    return [
-        {
-            id: "NOTIF-001",
-            title: "New appointment assigned",
-            message: `You have a new Hair Spa appointment assigned for 05:30 PM today, ${userName}.`,
-            time: "Today at 09:15 AM",
-            timestamp: new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString(),
-            type: "APPOINTMENT",
-            isRead: false
-        },
-        {
-            id: "NOTIF-002",
-            title: "Appointment completed successfully",
-            message: "Premium Haircut for Aarav Patel marked as completed. ₹800 added to today's earnings.",
-            time: "Today at 11:20 AM",
-            timestamp: new Date(now.getTime() - 1 * 60 * 60 * 1000).toISOString(),
-            type: "EARNING",
-            isRead: false
-        },
-        {
-            id: "NOTIF-003",
-            title: "Commission payment processed",
-            message: "Payout of ₹15,000 for period 6-15 Mar 2026 has been credited to your account.",
-            time: "Yesterday",
-            timestamp: subDays(now, 1).toISOString(),
-            type: "COMMISSION",
-            isRead: true
-        },
-        {
-            id: "NOTIF-004",
-            title: "New customer review received",
-            message: `${userName} received a 5-star rating from Aarav Patel for a premium haircut.`,
-            time: "2 days ago",
-            timestamp: subDays(now, 2).toISOString(),
-            type: "REVIEW",
-            isRead: true
-        },
-        {
-            id: "NOTIF-005",
-            title: "Upcoming appointment reminder",
-            message: "You have 4 appointments scheduled for tomorrow starting at 10:00 AM.",
-            time: "Tomorrow",
-            timestamp: new Date(now.getTime() + 12 * 60 * 60 * 1000).toISOString(),
-            type: "REMINDER",
-            isRead: false
-        },
-        {
-            id: "NOTIF-006",
-            title: "Your monthly commission has been updated",
-            message: "Your current month commission reached ₹37,500 across 156 completed services.",
-            time: "Today at 08:30 AM",
-            timestamp: new Date(now.getTime() - 3 * 60 * 60 * 1000).toISOString(),
-            type: "COMMISSION",
-            isRead: false
-        }
-    ];
-};
-
-const buildDefaultSupportTickets = (userName: string) => [
-    {
-        id: "TKT-1001",
-        subject: "Payout timing clarification",
-        category: "PAYMENTS",
-        priority: "MEDIUM",
-        status: "RESOLVED",
-        message: `Hello ${userName}, I would like to understand the current payout schedule and pending commission amount.`,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-    },
-    {
-        id: "TKT-1002",
-        subject: "Schedule adjustment request",
-        category: "SCHEDULE",
-        priority: "LOW",
-        status: "OPEN",
-        message: `Hello ${userName}, I would like to request a schedule adjustment for next Saturday evening.`,
-        createdAt: subDays(new Date(), 2).toISOString(),
-        updatedAt: subDays(new Date(), 1).toISOString()
-    }
-];
 
 const getRequiredStaffRecord = async (userId: string) => {
     let staffRecords = await prisma.salonStaff.findMany({
@@ -2451,77 +2448,62 @@ export const getMySupportFaqsService = async () => {
 };
 
 export const getMySupportTicketsService = async (userId: string) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId }, select: { user: { select: { firstName: true, lastName: true } } } });
-    const userName = staffRecord ? `${staffRecord.user.firstName} ${staffRecord.user.lastName || ""}`.trim() : "Staff";
-
-    const tickets = supportTicketStore.get(userId) || buildDefaultSupportTickets(userName);
-    supportTicketStore.set(userId, tickets);
-
-    return tickets;
+    return prisma.supportTicket.findMany({
+        where: { userId },
+        orderBy: { createdAt: "desc" },
+    });
 };
 
 export const createMySupportTicketService = async (userId: string, payload: any) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId }, include: { user: { select: { firstName: true, lastName: true } } } });
+    const staffRecord = await prisma.salonStaff.findFirst({
+        where: { userId, isActive: true },
+        select: { salonId: true },
+    });
     if (!staffRecord) {
         throw { status: 404, message: "Staff record not found" };
     }
+    const ticketNo = `TKT-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+    return prisma.supportTicket.create({
+        data: {
+            ticketNo,
+            userId,
+            salonId: staffRecord.salonId,
+            subject: payload?.subject || "General support request",
+            category: payload?.category || "GENERAL",
+            priority: payload?.priority === "MEDIUM" ? "NORMAL" : payload?.priority || "NORMAL",
+            status: "OPEN",
+            message: payload?.message || "",
+        },
+    });
+};
 
-    const following = supportTicketStore.get(userId) || buildDefaultSupportTickets(`${staffRecord.user.firstName} ${staffRecord.user.lastName || ""}`.trim());
-
-    const ticket = {
-        id: `TKT-${Date.now()}`,
-        subject: payload?.subject || "General support request",
-        category: payload?.category || "GENERAL",
-        priority: payload?.priority || "MEDIUM",
-        status: "OPEN",
-        message: payload?.message || "",
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-    };
-
-    following.unshift(ticket);
-    supportTicketStore.set(userId, following);
+export const getMySupportTicketService = async (userId: string, ticketId: string) => {
+    const ticket = await prisma.supportTicket.findFirst({
+        where: { id: ticketId, userId },
+    });
+    if (!ticket) throw { status: 404, code: "SUPPORT_TICKET_NOT_FOUND", message: "Support ticket not found." };
     return ticket;
 };
 
 export const markMyNotificationReadService = async (userId: string, notificationId: string) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId }, select: { user: { select: { firstName: true, lastName: true } } } });
-    const userName = staffRecord ? `${staffRecord.user.firstName} ${staffRecord.user.lastName || ""}`.trim() : "Staff";
-
-    const notifications = notificationStore.get(userId) || buildDefaultNotifications(userName);
-    const updated = notifications.map((notification) =>
-        notification.id === notificationId ? { ...notification, isRead: true } : notification
-    );
-
-    notificationStore.set(userId, updated);
-
-    const updatedNotification = updated.find((notification) => notification.id === notificationId);
-    if (!updatedNotification) {
-        throw { status: 404, message: "Notification not found" };
-    }
-
-    return updatedNotification;
+    return notificationService.markRead(userId, notificationId);
 };
 
 export const markAllMyNotificationsReadService = async (userId: string) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId }, select: { user: { select: { firstName: true, lastName: true } } } });
-    const userName = staffRecord ? `${staffRecord.user.firstName} ${staffRecord.user.lastName || ""}`.trim() : "Staff";
-
-    const notifications = notificationStore.get(userId) || buildDefaultNotifications(userName);
-    const updated = notifications.map((notification) => ({ ...notification, isRead: true }));
-
-    notificationStore.set(userId, updated);
-    return updated;
+    return notificationService.markAllRead(userId);
 };
 
 export const getMyNotificationsService = async (userId: string) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId }, select: { user: { select: { firstName: true, lastName: true } } } });
-    const userName = staffRecord ? `${staffRecord.user.firstName} ${staffRecord.user.lastName || ""}`.trim() : "Staff";
-
-    const notifications = notificationStore.get(userId) || buildDefaultNotifications(userName);
-    notificationStore.set(userId, notifications);
-
-    return notifications;
+    const result = await notificationService.list(userId, false, 1, 20);
+    return result.data.map((notification) => ({
+        id: notification.id,
+        title: notification.title,
+        message: notification.body,
+        time: null,
+        timestamp: notification.createdAt,
+        type: notification.type,
+        isRead: Boolean(notification.readAt),
+    }));
 };
 
 const getManagedStaffProfile = async (staffId: string, actorId: string, roles: string[] = []) => {

@@ -32,6 +32,96 @@ const customerSelect = {
   address: true,
 } as const;
 
+const customerPublicSelect = {
+  id: true,
+  firstName: true,
+  lastName: true,
+  phone: true,
+  countryCode: true,
+  email: true,
+  gender: true,
+  dob: true,
+  createdAt: true,
+} as const;
+
+const customerPublicProfile = (user: {
+  id: string;
+  firstName: string;
+  lastName: string | null;
+  phone: string | null;
+  countryCode: string | null;
+  email: string | null;
+  gender: Gender | null;
+  dob: Date | null;
+  createdAt: Date;
+}) => ({
+  id: user.id,
+  firstName: user.firstName,
+  lastName: user.lastName,
+  phone: user.phone,
+  countryCode: user.countryCode,
+  email: user.email,
+  gender: user.gender,
+  dob: user.dob,
+  createdAt: user.createdAt,
+});
+
+export const customerVisitProfile = (bookings: any[], now = new Date()) => {
+  const completed = bookings.filter((booking) => booking.status === "DONE");
+  const cancelled = bookings.filter((booking) => ["CANCELLED", "NO_SHOW"].includes(booking.status));
+  const upcoming = bookings.filter((booking) =>
+    ["CONFIRMED", "PENDING", "CHECKED_IN"].includes(booking.status) && booking.bookingDate >= now,
+  );
+  const serviceCounts = new Map<string, { id: string; name: string; count: number }>();
+  const staffCounts = new Map<string, { id: string; name: string; count: number }>();
+
+  for (const booking of completed) {
+    for (const service of booking.services ?? []) {
+      const id = service.serviceId ?? service.comboId;
+      if (!id) continue;
+      const current = serviceCounts.get(id) ?? { id, name: service.name, count: 0 };
+      current.count += 1;
+      serviceCounts.set(id, current);
+    }
+    if (booking.staffId && booking.staff?.user) {
+      const current = staffCounts.get(booking.staffId) ?? {
+        id: booking.staffId,
+        name: `${booking.staff.user.firstName} ${booking.staff.user.lastName ?? ""}`.trim(),
+        count: 0,
+      };
+      current.count += 1;
+      staffCounts.set(booking.staffId, current);
+    }
+  }
+
+  const firstVisit = completed.reduce<Date | null>(
+    (first, booking) => !first || booking.bookingDate < first ? booking.bookingDate : first,
+    null,
+  );
+  const lastVisit = completed.reduce<Date | null>(
+    (last, booking) => !last || booking.bookingDate > last ? booking.bookingDate : last,
+    null,
+  );
+  const totalSpentCents = completed.reduce((sum, booking) => sum + Math.round(Number(booking.totalPaid ?? 0) * 100), 0);
+  const totalSpent = Number((totalSpentCents / 100).toFixed(2));
+  const completedVisits = completed.length;
+  const favouriteService = [...serviceCounts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0];
+  const preferredStaff = [...staffCounts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0];
+
+  return {
+    segment: completedVisits >= 6 ? "LOYAL" : completedVisits >= 2 ? "REPEAT" : "NEW",
+    completedVisits,
+    cancelled: cancelled.length,
+    upcoming: upcoming.length,
+    totalSpent,
+    avgTicket: completedVisits ? Number((totalSpentCents / completedVisits / 100).toFixed(2)) : 0,
+    firstVisit,
+    lastVisit,
+    favouriteService: favouriteService ? { id: favouriteService.id, name: favouriteService.name } : null,
+    preferredStaff: preferredStaff ? { id: preferredStaff.id, name: preferredStaff.name } : null,
+  };
+};
+
 const normalizeMobile = (mobile: string, countryCode = '+91') => {
   try {
     const normalizedMobile = normalizePhone(mobile, countryCode);
@@ -116,7 +206,7 @@ async function ensureSalonCustomerMapping(
         userId,
         ...(context.source ? { source: context.source } : {}),
       },
-      include: { user: true },
+      include: { user: { select: customerSelect } },
     });
     if (!mapping.source && context.source) {
       await tx.salonCustomer.update({ where: { id: mapping.id }, data: { source: context.source } });
@@ -506,9 +596,7 @@ export const customerService = {
           userId: customerId,
         },
       },
-      include: {
-        user: true,
-      },
+      include: { user: { select: customerPublicSelect } },
     });
   },
 
@@ -534,12 +622,12 @@ export const customerService = {
       }),
       prisma.salonCustomer.findMany({
         where: { userId },
-        include: { salon: { select: { id: true, name: true } }, user: true }
+        include: { salon: { select: { id: true, name: true } }, user: { select: customerPublicSelect } }
       })
     ]);
 
     if (salonMappings.length === 0) throw { status: 404, message: "Customer not found" };
-    const user = salonMappings[0].user;
+    const user = customerPublicProfile(salonMappings[0].user);
 
     const totalBookings = bookings.length;
     const totalAmount = bookings.reduce((sum, b) => sum + b.finalAmount, 0);
@@ -548,6 +636,7 @@ export const customerService = {
 
     return {
       customer: user,
+      profile: customerVisitProfile(bookings),
       salonsVisited: salonMappings.map(m => m.salon),
       stats: {
         totalBookings,

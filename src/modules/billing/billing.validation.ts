@@ -135,16 +135,56 @@ export const customerSearchQuerySchema = z.preprocess((value) => {
 }).refine((value) => Boolean(value.customerId || value.search || value.name || value.email || value.bookingNumber || value.mobile), {
   message: "customerId, search, name, email, bookingNumber, or mobile is required",
 }));
-export const couponValidationSchema = z.object({
+const couponValidationItemSchema = z.object({
+  serviceId: z.string().uuid().optional(),
+  variantId: z.string().uuid().optional(),
+  quantity: z.number().int().positive().max(10000).default(1),
+}).refine((item) => Boolean(item.serviceId || item.variantId) && !(item.serviceId && item.variantId), {
+  message: "Each coupon item must reference one service or product variant.",
+});
+
+export const couponValidationSchema = z.preprocess((value) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const input = value as Record<string, unknown>;
+  const services = Array.isArray(input.services) ? input.services : [];
+  const products = Array.isArray(input.products) ? input.products : [];
+  const toItem = (item: unknown, type: "SERVICE" | "PRODUCT") => {
+    if (typeof item === "string") {
+      return type === "SERVICE" ? { serviceId: item, quantity: 1 } : { variantId: item, quantity: 1 };
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return item;
+    const row = item as Record<string, unknown>;
+    return {
+      ...(type === "SERVICE"
+        ? { serviceId: row.serviceId ?? row.id }
+        : { variantId: row.variantId ?? row.productVariantId ?? row.id }),
+      quantity: row.quantity ?? 1,
+    };
+  };
+  return {
+    ...input,
+    code: input.code ?? input.couponCode,
+    items: input.items ?? [
+      ...services.map((item) => toItem(item, "SERVICE")),
+      ...products.map((item) => toItem(item, "PRODUCT")),
+    ],
+  };
+}, z.object({
   code: z.string().trim().min(1).max(100),
-  customerId: z.string().uuid(),
-  items: z.array(z.object({
-    serviceId: z.string().uuid().optional(),
-    variantId: z.string().uuid().optional(),
-    quantity: z.number().int().positive().max(10000).default(1),
-  }).refine((item) => Boolean(item.serviceId || item.variantId) && !(item.serviceId && item.variantId), {
-    message: "Each coupon item must reference one service or product variant.",
-  })).min(1).max(100),
+  customerId: z.string().uuid().optional(),
+  billId: z.string().uuid().optional(),
+  items: z.array(couponValidationItemSchema).max(100).optional(),
+  subtotal: monetaryAmount.optional(),
+  branchId: z.string().uuid().optional(),
+}).refine((value) => Boolean(value.customerId || value.billId), {
+  path: ["customerId"],
+  message: "Provide customerId or billId.",
+}).refine((value) => Boolean(value.billId || value.items?.length), {
+  path: ["items"],
+  message: "Provide billId or at least one service or product.",
+}));
+export const couponScopeQuerySchema = z.object({
+  salonId: z.string().uuid().optional(),
   branchId: z.string().uuid().optional(),
 });
 
@@ -401,6 +441,15 @@ export const invoiceRevisionSchema = z.preprocess((value) => {
     .map((change) => change.itemId);
   return new Set(itemIds).size === itemIds.length;
 }, "Each existing invoice item may only be changed once per revision."));
+
+export const invoiceApplyCouponSchema = z.object({
+  code: z.string().trim().min(1).max(100),
+  reason: z.string().trim().min(3).max(500),
+});
+
+export const invoiceRemoveCouponSchema = z.object({
+  reason: z.string().trim().min(3).max(500),
+});
 
 export const createInvoicePaymentSchema = z.object({
   amount: positiveMonetaryAmount,

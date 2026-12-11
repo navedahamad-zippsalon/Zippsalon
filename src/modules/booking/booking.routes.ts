@@ -99,7 +99,11 @@ router.get('/lookups/:type', requireAnyPermissionOrRoles(['bookings.view', 'book
  *         description: Filter by the original booking source.
  *         schema:
  *           type: string
- *           enum: [APP, WEB, DIRECT_LINK, WHATSAPP]
+ *           enum: [APP, WEB, DIRECT_LINK, WHATSAPP, FRONT_DESK, STAFF_APP]
+ *       - in: query
+ *         name: includeSummary
+ *         description: Include filtered-day booking summary
+ *         schema: { type: boolean, default: false }
  *     responses:
  *       200:
  *         description: List of bookings

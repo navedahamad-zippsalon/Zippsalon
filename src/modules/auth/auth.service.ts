@@ -13,6 +13,18 @@ import { currentSubscription, ensureDefaultVendorSubscription } from "../subscri
 import { normalizePhone } from "../whatsapp/utils/phone";
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
+type LoginCandidate = {
+    id: string;
+    email: string;
+    firstName: string;
+    lastName: string | null;
+    loginId: string | null;
+    phone: string;
+    countryCode: string;
+    password: string;
+    isActive: boolean;
+    roles: { role: { name: string } }[];
+};
 
 export const registerUser = async (data: any) => {
     const existing = await findUserByEmail(data.email);
@@ -47,7 +59,12 @@ export const registerUser = async (data: any) => {
 
     return prisma.$transaction(async (tx) => {
         const user = await tx.user.create({
-            data: { ...userData, password: hashedPassword, source },
+            data: {
+                ...userData,
+                ...(typeof userData.loginId === "string" ? { loginId: userData.loginId.trim().toLowerCase() } : {}),
+                password: hashedPassword,
+                source,
+            },
         });
         const roleName = source === "WEBSITE" ? "VENDOR" : "CUSTOMER";
         const role = await tx.role.upsert({ where: { name: roleName }, update: {}, create: { name: roleName } });
@@ -94,6 +111,7 @@ export const registerUser = async (data: any) => {
             firstName: user.firstName,
             lastName: user.lastName,
             email: user.email,
+            loginId: user.loginId,
             phone: user.phone,
             countryCode: user.countryCode,
             roles: [roleName],
@@ -102,38 +120,49 @@ export const registerUser = async (data: any) => {
     });
 };
 
-export const loginUser = async (identifier: string, passwordString: string) => {
+export const loginUser = async (identifier: string, passwordString: string, appRole?: "OWNER" | "STAFF") => {
     const normalizedIdentifier = identifier.trim();
-    const userCandidates = normalizedIdentifier.includes("@")
-        ? await prisma.user.findMany({
+    let userCandidates: LoginCandidate[];
+    if (normalizedIdentifier.includes("@")) {
+        userCandidates = await prisma.user.findMany({
             where: { email: { equals: normalizedIdentifier.toLowerCase(), mode: "insensitive" } },
             include: { roles: { where: { role: { isActive: true } }, include: { role: true } } },
-        })
-        : await (async () => {
+        });
+    } else {
+        userCandidates = await prisma.user.findMany({
+            where: { loginId: { equals: normalizedIdentifier.toLowerCase(), mode: "insensitive" } },
+            include: { roles: { where: { role: { isActive: true } }, include: { role: true } } },
+        });
+        if (userCandidates.length === 0) {
             let normalizedPhone: string;
             try {
                 normalizedPhone = normalizePhone(normalizedIdentifier, "+91");
             } catch {
-                return [];
+                normalizedPhone = "";
             }
-            const phoneTail = normalizedPhone.slice(-10);
-            const matches = await prisma.user.findMany({
-                where: {
-                    OR: [
-                        { phone: normalizedPhone },
-                        { phone: { contains: phoneTail } },
-                    ],
-                },
-                include: { roles: { where: { role: { isActive: true } }, include: { role: true } } },
-            });
-            return matches.filter((candidate) => {
-                try {
-                    return normalizePhone(candidate.phone, candidate.countryCode) === normalizedPhone;
-                } catch {
-                    return false;
-                }
-            });
-        })();
+            if (normalizedPhone) {
+                const phoneTail = normalizedPhone.slice(-10);
+                const matches = await prisma.user.findMany({
+                    where: {
+                        OR: [
+                            { phone: normalizedPhone },
+                            { phone: { contains: phoneTail } },
+                        ],
+                    },
+                    include: { roles: { where: { role: { isActive: true } }, include: { role: true } } },
+                });
+                userCandidates = matches.filter((candidate) => {
+                    try {
+                        return normalizePhone(candidate.phone, candidate.countryCode) === normalizedPhone;
+                    } catch {
+                        return false;
+                    }
+                });
+            } else {
+                userCandidates = [];
+            }
+        }
+    }
     if (userCandidates.length !== 1) {
         throw { status: 401, message: "Invalid credentials", messageKey: "errors.invalid_credentials" };
     }
@@ -155,6 +184,21 @@ export const loginUser = async (identifier: string, passwordString: string) => {
     }
 
     const roles = user.roles.map((r) => r.role.name);
+    if (appRole) {
+        const expectedRole = appRole === "OWNER" ? "VENDOR" : "STAFF";
+        if (!roles.includes(expectedRole)) {
+            throw {
+                status: 403,
+                code: "ACCOUNT_TYPE_MISMATCH",
+                messageKey: "auth.account_type_mismatch",
+                message: roles.includes("VENDOR")
+                    ? "This is a Salon Owner account — switch to the Owner tab"
+                    : roles.includes("STAFF")
+                        ? "This is a Staff account — switch to the Staff tab"
+                        : "This account does not match the selected Partner App tab.",
+            };
+        }
+    }
     let salonId: string | undefined;
 
     // Also repairs vendors created before automatic onboarding existed.  This
@@ -234,6 +278,7 @@ export const loginUser = async (identifier: string, passwordString: string) => {
             // accessible, before they have necessarily called /auth/me.
             userId: user.id,
             email: user.email,
+            loginId: user.loginId,
             firstName: user.firstName,
             lastName: user.lastName,
             phone: user.phone,
@@ -256,6 +301,24 @@ export const loginUser = async (identifier: string, passwordString: string) => {
         onboardingRequired: roles.includes("VENDOR") && !salonId,
         subscription,
     };
+};
+
+export const checkLoginIdAvailability = async (loginId: string, userId?: string) => {
+    const normalizedLoginId = loginId.trim().toLowerCase();
+    const where = (value: string) => ({
+        loginId: { equals: value, mode: "insensitive" as const },
+        ...(userId ? { id: { not: userId } } : {}),
+    });
+    const existing = await prisma.user.findFirst({ where: where(normalizedLoginId), select: { id: true } });
+    if (!existing) return { available: true, suggestion: null };
+
+    for (let suffix = 1; suffix <= 99; suffix += 1) {
+        const suffixText = `.${suffix}`;
+        const suggestion = `${normalizedLoginId.slice(0, 30 - suffixText.length)}${suffixText}`;
+        const collision = await prisma.user.findFirst({ where: where(suggestion), select: { id: true } });
+        if (!collision) return { available: false, suggestion };
+    }
+    return { available: false, suggestion: null };
 };
 
 export const forgotPassword = async (email: string) => {
