@@ -1,6 +1,7 @@
 import { PaymentMethod, PaymentStatus, Prisma, RefundStatus, StaffCommissionPayoutStatus } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { createClient } from "../payment-gateway/razorpay.service";
+import { decrypt } from "../whatsapp/utils/encryption";
 import { userNameContains, userSearchWhere } from "./payment-wallet.helpers";
 
 const refundInclude = {
@@ -350,7 +351,15 @@ export async function createRazorpayRefund(input: {
     throw { status: 422, code: "REFUND_EXCEEDS_PAYMENT", message: "The refund amount exceeds the unrefunded payment balance" };
   }
 
-  const { client } = await createClient("PLATFORM");
+  let client;
+  if (payment.gatewayConfigId) {
+    const config = await prisma.razorpayConfiguration.findUnique({ where: { id: payment.gatewayConfigId } });
+    if (!config?.enabled) throw { status: 503, code: "PAYMENT_GATEWAY_UNAVAILABLE", message: "The Razorpay account for this payment is unavailable." };
+    const Razorpay = (await import("razorpay")).default;
+    client = new Razorpay({ key_id: config.keyId, key_secret: decrypt(config.encryptedKeySecret) });
+  } else {
+    ({ client } = await createClient("PLATFORM"));
+  }
   const refund = await prisma.$transaction(async (tx) => {
     if (input.invoiceId && input.invoiceTotal !== undefined) {
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "BillingInvoice" WHERE "id" = ${input.invoiceId} FOR UPDATE`);

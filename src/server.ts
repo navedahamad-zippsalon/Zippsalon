@@ -20,6 +20,24 @@ const trackingCleanup = setInterval(() => {
 }, 5 * 60 * 1000);
 trackingCleanup.unref();
 
+const paymentReconciliation = env.PAYMENT_RECONCILIATION_ENABLED
+    ? setInterval(() => {
+        void prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payment-reconciliation'))`;
+            const expiredRequests = await tx.paymentRequest.updateMany({
+                where: { status: "ACTIVE", expiresAt: { lt: new Date() } },
+                data: { status: "EXPIRED" },
+            });
+            const stalePayments = await tx.payment.updateMany({
+                where: { status: "PENDING", gatewayStatus: { in: ["created", "creating"] }, createdAt: { lt: new Date(Date.now() - 15 * 60_000) } },
+                data: { gatewayStatus: "expired" },
+            });
+            logger.info("payment_reconciliation_summary", { expiredRequests: expiredRequests.count, stalePayments: stalePayments.count });
+        }).catch((error) => logger.error("payment_reconciliation_failed", { message: error instanceof Error ? error.message : "Reconciliation failed" }));
+    }, 10 * 60 * 1000)
+    : null;
+paymentReconciliation?.unref();
+
 const server = createServer(app);
 initializeSlotRealtime(server, {
     getAvailabilitySnapshot: (request) => directBookingService.getPublicAvailability(request.slug, {
@@ -62,6 +80,7 @@ void refreshGlobalSlotConfiguration().then(() => {
 const shutdown = async (signal: string) => {
     logger.info("server_shutdown", { signal });
     clearInterval(slotConfigurationRefresh);
+    if (paymentReconciliation) clearInterval(paymentReconciliation);
     await closeSlotRealtime();
     await prisma.$disconnect();
     if (redis.status !== "end") redis.disconnect();

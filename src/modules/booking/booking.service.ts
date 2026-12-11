@@ -26,6 +26,7 @@ import {
   getLocalDateTimeParts,
   getWorkingHoursViolation,
 } from '../salon/branch-working-hours';
+import { paymentService } from '../payments/payment.service';
 
 type BookingActor = { userId: string; roles: string[] };
 type BookingPriceItem = { price: number | string; quantity?: number };
@@ -321,118 +322,32 @@ async function completeRazorpayOrder(orderId: string, paymentId: string) {
     where: {
       method: PaymentMethod.RAZORPAY,
       bookingId: { not: null },
-      transactionId: { in: [orderId, paymentId] },
+      OR: [
+        { gatewayOrderId: orderId },
+        { gatewayPaymentId: paymentId },
+        { transactionId: { in: [orderId, paymentId] } },
+      ],
     },
     select: { id: true, bookingId: true },
   });
   if (!initialPayment?.bookingId) {
     throw { status: 404, code: 'BOOKING_PAYMENT_NOT_FOUND', message: 'Booking payment transaction not found.' };
   }
-
-  const result = await prisma.$transaction(async (tx) => {
-    await lockBooking(tx, initialPayment.bookingId!);
-    const payment = await tx.payment.findFirst({
-      where: {
-        id: initialPayment.id,
-        method: PaymentMethod.RAZORPAY,
-        bookingId: initialPayment.bookingId,
-        transactionId: { in: [orderId, paymentId] },
-      },
-    });
-    if (!payment) {
-      throw { status: 404, code: 'BOOKING_PAYMENT_NOT_FOUND', message: 'Booking payment transaction not found.' };
-    }
-    const booking = await tx.booking.findUnique({
-      where: { id: initialPayment.bookingId! },
-      select: { id: true, customerId: true, status: true, finalAmount: true, totalPaid: true },
-    });
-    if (!booking) throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
-    if (payment.status === PaymentStatus.COMPLETED || payment.status === PaymentStatus.REFUNDED) {
-      return { payment, booking, newlyCompleted: false };
-    }
-
-    const updatedPayment = await tx.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: PaymentStatus.COMPLETED,
-        completedAt: payment.completedAt ?? new Date(),
-        failureReason: null,
-        transactionId: paymentId,
-      },
-    });
-    const updatedBooking = await tx.booking.update({
-      where: { id: booking.id },
-      data: { totalPaid: { increment: payment.amount } },
-      select: { id: true, customerId: true, status: true, finalAmount: true, totalPaid: true },
-    });
-    if (updatedBooking.status !== BookingStatus.CANCELLED && updatedBooking.status !== BookingStatus.NO_SHOW) {
-      await recordEligibleBookingFinance(tx, booking.id);
-    }
-    return { payment: updatedPayment, booking: updatedBooking, newlyCompleted: true };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-
-  const overpaidAmount = Math.max(0, roundCurrency(result.booking.totalPaid - result.booking.finalAmount));
-  const refundAmount = result.booking.status === BookingStatus.CANCELLED || result.booking.status === BookingStatus.NO_SHOW
-    ? Number(result.payment.amount)
-    : Math.min(Number(result.payment.amount), overpaidAmount);
-  let refund: { id?: string; refundAmount?: number; status?: string; failureReason?: string | null } | undefined;
-  if (refundAmount > 0) {
-    const idempotencyKey = result.booking.status === BookingStatus.CANCELLED || result.booking.status === BookingStatus.NO_SHOW
-      ? `cancel:${result.booking.id}:${result.payment.id}`
-      : `overpay:${result.payment.id}`;
-    try {
-      const createdRefund = await createRazorpayRefund({
-        paymentReference: result.payment.id,
-        amount: roundCurrency(refundAmount),
-        reason: result.booking.status === BookingStatus.CANCELLED || result.booking.status === BookingStatus.NO_SHOW
-          ? 'Booking was cancelled before payment capture completed'
-          : 'Booking payment exceeded the outstanding balance',
-        idempotencyKey,
-        actorId: result.booking.customerId,
-      });
-      refund = {
-        id: createdRefund.id,
-        refundAmount: Number(createdRefund.refundAmount),
-        status: createdRefund.status,
-        failureReason: createdRefund.failureReason,
-      };
-    } catch (error) {
-      const saved = await prisma.paymentRefund.findUnique({
-        where: { idempotencyKey },
-        select: { id: true, amount: true, status: true, failureReason: true },
-      });
-      console.error('booking_razorpay_auto_refund_error', {
-        bookingId: result.booking.id,
-        paymentId: result.payment.id,
-        code: (error as { code?: string })?.code,
-      });
-      refund = {
-        id: saved?.id,
-        refundAmount: Number(saved?.amount ?? 0),
-        status: saved?.status ?? 'FAILED',
-        failureReason: saved?.failureReason ?? (error as { message?: string })?.message ?? 'Refund request failed.',
-      };
-    }
-  }
-  const refundedImmediately = result.newlyCompleted && refund?.status === 'PROCESSED'
-    ? Number(refund.refundAmount ?? 0)
-    : 0;
-  const totalPaid = Math.max(0, roundCurrency(result.booking.totalPaid - refundedImmediately));
-  const payment = result.newlyCompleted
-    && refundedImmediately >= Number(result.payment.amount) - 0.000001
-    ? { ...result.payment, status: PaymentStatus.REFUNDED }
-    : result.payment;
+  const updatedPayment = await paymentService.completePayment(initialPayment.id, { id: paymentId, order_id: orderId, status: "captured" });
+  const booking = await prisma.booking.findUnique({
+    where: { id: initialPayment.bookingId },
+    select: { id: true, finalAmount: true, totalPaid: true, status: true },
+  });
   return {
-    payment,
+    payment: updatedPayment,
     booking: {
-      id: result.booking.id,
-      finalAmount: result.booking.finalAmount,
-      totalPaid,
-      remainingAmount: Math.max(0, roundCurrency(result.booking.finalAmount - totalPaid)),
-      paymentStatus: paymentStatusFor(totalPaid, result.booking.finalAmount),
-      status: result.booking.status,
+      id: booking!.id,
+      finalAmount: booking!.finalAmount,
+      totalPaid: booking!.totalPaid,
+      remainingAmount: Math.max(0, roundCurrency(booking!.finalAmount - booking!.totalPaid)),
+      paymentStatus: paymentStatusFor(booking!.totalPaid, booking!.finalAmount),
+      status: booking!.status,
     },
-    ...(refund ? { refund } : {}),
   };
 }
 
@@ -2745,19 +2660,21 @@ export const bookingService = {
       where: {
         bookingId,
         method: PaymentMethod.RAZORPAY,
-        transactionId: { in: [payload.razorpayOrderId, payload.razorpayPaymentId] },
+        OR: [
+          { gatewayOrderId: payload.razorpayOrderId },
+          { gatewayPaymentId: payload.razorpayPaymentId },
+          { transactionId: { in: [payload.razorpayOrderId, payload.razorpayPaymentId] } },
+        ],
       },
       select: { id: true },
     });
     if (!payment) throw { status: 404, message: "Booking payment transaction not found" };
-    const { config } = await createRazorpayClient();
-    const expected = crypto.createHmac("sha256", config.keySecret).update(`${payload.razorpayOrderId}|${payload.razorpayPaymentId}`).digest("hex");
-    const supplied = Buffer.from(payload.razorpaySignature, 'hex');
-    const expectedBytes = Buffer.from(expected, 'hex');
-    if (supplied.length !== expectedBytes.length || !crypto.timingSafeEqual(expectedBytes, supplied)) {
-      throw { status: 400, code: "PAYMENT_VERIFICATION_FAILED", message: "Payment signature verification failed" };
-    }
-    return completeRazorpayOrder(payload.razorpayOrderId, payload.razorpayPaymentId);
+    return paymentService.verifyCheckout({
+      paymentId: payment.id,
+      razorpayOrderId: payload.razorpayOrderId,
+      razorpayPaymentId: payload.razorpayPaymentId,
+      razorpaySignature: payload.razorpaySignature,
+    });
   },
 
   async cancelBooking(id: string, actorOrReason?: BookingActor | string, suppliedReason?: string) {

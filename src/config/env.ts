@@ -30,6 +30,10 @@ const envSchema = z.object({
     RAZORPAY_KEY_ID: z.string().optional(),
     RAZORPAY_KEY_SECRET: z.string().optional(),
     RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+    BOOKING_ENGINE_V2: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+    PAYMENT_REQUESTS_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+    PAYMENT_RECONCILIATION_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+    BILLING_BOOKING_COUPON_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
     PAYMENT_ENCRYPTION_KEY: z.string().optional(),
     SMTP_CONFIG_ENCRYPTION_KEY: z.string().optional(),
 });

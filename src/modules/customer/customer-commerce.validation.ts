@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CouponCustomerEligibility, CouponDiscountType } from "@prisma/client";
+import { CouponCustomerEligibility, CouponDiscountType, CouponVisibility } from "@prisma/client";
 
 const uuidList = z.array(z.string().uuid()).max(100).default([]);
 const dateValue = z.coerce.date().refine((date) => !Number.isNaN(date.getTime()), "Enter a valid coupon date.");
@@ -43,6 +43,7 @@ export const couponManagementSchema = z.preprocess((value) => {
   usageLimit: z.coerce.number().int().positive().nullable().optional(),
   usagePerCustomer: z.coerce.number().int().positive().nullable().optional(),
   customerEligibility: z.nativeEnum(CouponCustomerEligibility).default(CouponCustomerEligibility.ALL),
+  visibility: z.nativeEnum(CouponVisibility).default(CouponVisibility.PUBLIC),
   vendorIds: uuidList,
   salonIds: uuidList,
   salonId: z.string().uuid().optional(),
@@ -71,6 +72,7 @@ export const couponListQuerySchema = z.object({
   startDate: dateValue.optional(),
   endDate: dateValue.optional(),
   expired: z.enum(["true", "false"]).optional(),
+  visibility: z.nativeEnum(CouponVisibility).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });

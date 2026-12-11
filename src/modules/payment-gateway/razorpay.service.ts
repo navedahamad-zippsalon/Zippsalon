@@ -30,8 +30,20 @@ export async function getConfiguration(scope: RazorpayScope = "PLATFORM", ownerI
 
 export async function publicConfiguration(scope: RazorpayScope = "PLATFORM", ownerId?: string) {
   const config = await getConfiguration(scope, ownerId);
-  if (!config) return { provider: "RAZORPAY", environment: null, enabled: false, keyId: null, keySecretConfigured: false, webhookSecretConfigured: false };
-  return { provider: "RAZORPAY", scope: config.scope, ownerId: config.ownerId ?? null, environment: config.environment, enabled: config.enabled, keyId: config.keyId, keySecretConfigured: Boolean(config.keySecret), webhookSecretConfigured: Boolean(config.webhookSecret) };
+  if (!config) return { provider: "RAZORPAY", environment: null, enabled: false, keyId: null, keySecretConfigured: false, webhookSecretConfigured: false, ...(scope === "VENDOR" ? { webhookUrl: null, webhookEvents: [] } : {}) };
+  return {
+    provider: "RAZORPAY",
+    scope: config.scope,
+    ownerId: config.ownerId ?? null,
+    environment: config.environment,
+    enabled: config.enabled,
+    keyId: config.keyId,
+    keySecretConfigured: Boolean(config.keySecret),
+    webhookSecretConfigured: Boolean(config.webhookSecret),
+    ...(scope === "VENDOR" && config.source === "database"
+      ? { webhookUrl: `${env.APP_PUBLIC_URL.replace(/\/$/, "")}/webhooks/razorpay/accounts/${config.id}`, webhookEvents: ["payment.authorized", "payment.captured", "payment.failed", "order.paid", "refund.created", "refund.processed", "refund.failed", "payment_link.paid", "payment_link.expired", "payment_link.cancelled", "qr_code.credited", "qr_code.closed", "payment.dispute.created", "payment.dispute.won", "payment.dispute.lost"] }
+      : {}),
+  };
 }
 
 export async function updateConfiguration(actorId: string, input: RazorpayConfigInput, scope: RazorpayScope = "PLATFORM", ownerId?: string) {

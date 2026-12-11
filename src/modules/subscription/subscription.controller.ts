@@ -82,10 +82,34 @@ export const adminPayments = run(async (req) => service.adminPayments(req.query)
 export const adminInvoices = run(async (req) => service.adminInvoices(req.query));
 export const adminAuditLogs = run(async (req) => service.auditLogs(req.query));
 export const webhook = (req: Request, res: Response, next: NextFunction) => {
-	const rawBody = (req as any).rawBody ?? Buffer.from(JSON.stringify(req.body));
-	const eventType = typeof req.body?.event === "string" ? req.body.event : "";
+	const rawBody = (req as any).body;
+	if (!Buffer.isBuffer(rawBody)) {
+		res.status(400).json({ success: false, code: "RAW_BODY_REQUIRED", message: "Raw webhook body is required." });
+		return;
+	}
+	let parsed: any = {};
+	try { parsed = JSON.parse(rawBody.toString("utf8")); } catch {
+		res.status(400).json({ success: false, code: "INVALID_WEBHOOK_PAYLOAD", message: "Webhook payload is invalid." });
+		return;
+	}
+	const eventType = typeof parsed.event === "string" ? parsed.event : "";
 	const process = eventType.startsWith("payout.")
 		? processRazorpayXPayoutWebhook(rawBody, req.header("x-razorpay-signature"), req.header("x-razorpay-event-id") ?? undefined)
-		: service.processWebhook(rawBody, req.header("x-razorpay-signature"), req.header("x-razorpay-event-id") ?? undefined);
+		: eventType.startsWith("payment.") || eventType.startsWith("refund.") || eventType.startsWith("order.") || eventType.startsWith("payment_link.") || eventType.startsWith("qr_code.") || eventType.startsWith("payment.dispute.")
+			? import("../payments/payment-webhook.service").then(({ paymentWebhookService }) =>
+				import("../payment-gateway/razorpay.service").then(({ getConfiguration }) =>
+					getConfiguration("PLATFORM").then((config) => {
+						if (!config?.enabled) throw { status: 503, code: "RAZORPAY_WEBHOOK_NOT_CONFIGURED", message: "Razorpay webhook is not configured." };
+						return paymentWebhookService.process({
+							configId: (config as any).id,
+							webhookSecret: config.webhookSecret ?? "",
+							rawBody,
+							signature: req.header("x-razorpay-signature"),
+							eventId: req.header("x-razorpay-event-id") ?? undefined,
+						});
+					}),
+				),
+			)
+			: service.processWebhook(rawBody, req.header("x-razorpay-signature"), req.header("x-razorpay-event-id") ?? undefined);
 	return process.then((data) => res.json({ success: true, data })).catch(next);
 };

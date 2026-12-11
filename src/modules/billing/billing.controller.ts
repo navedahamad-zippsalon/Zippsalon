@@ -142,7 +142,7 @@ function writeInvoicePdf(invoice: Awaited<ReturnType<typeof billingService.getSh
   const totals: Array<[string, number | string]> = [
     ["Subtotal", Number(invoice.subtotal)],
     ["Discount", Number(invoice.discount)],
-    ["Coupon discount", Number(invoice.couponDiscount)],
+    [`Coupon (${invoice.couponCode ?? "Coupon"})`, Number(invoice.couponDiscount)],
     ...taxTotals,
     ["Grand total", Number(invoice.grandTotal)],
     ["Amount paid", Number(invoice.amountPaid)],
@@ -816,7 +816,7 @@ export const billingController = {
         .filter((payment) => payment.status === "COMPLETED")
         .map((payment) => payment.method))].join(", ") || "Not recorded";
       res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(invoice.invoiceNumber)}</title><style>body{font:14px Arial;margin:40px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd}.totals{margin-left:auto;width:280px}.totals td:last-child{text-align:right}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print</button>${logo}<h1>${escape(invoice.salonName)}</h1><p>${escape(invoice.salonAddress ?? "")}</p><p>${escape(invoice.salonPhone ?? "")} ${escape(invoice.salonEmail ?? "")}</p>${gstSummary}<h2>${invoiceHeading} ${escape(invoice.invoiceNumber)}</h2><p>Customer: ${escape(invoice.customerName)} · ${escape(invoice.customerMobile)} ${escape(invoice.customerEmail ?? "")}</p><table><thead><tr><th>Item</th><th>Type</th><th>Staff</th><th>Qty</th><th>Rate</th><th>Discount</th><th>GST</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table><table class="totals">${[
-        ["Subtotal", invoice.subtotal], ["Discount", invoice.discount], ["Coupon discount", invoice.couponDiscount],
+        ["Subtotal", invoice.subtotal], ["Discount", invoice.discount], [`Coupon (${invoice.couponCode ?? "Coupon"})`, invoice.couponDiscount],
         ...taxRows, ["Grand total", invoice.grandTotal],
         ["Paid", invoice.amountPaid], ["Balance due", invoice.balanceDue],
         ["Payment method", paymentMethods], ["Payment status", invoice.paymentStatus],

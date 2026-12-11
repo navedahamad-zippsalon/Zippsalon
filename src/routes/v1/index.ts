@@ -56,6 +56,7 @@ import partnerCustomersRoutes from "../../modules/partner-customers/partner-cust
 import notificationRoutes from "../../modules/notification/notification.routes";
 import deviceRoutes from "../../modules/notification/device.routes";
 import partnerBookingRoutes from "../../modules/partner-booking/partner-booking.routes";
+import paymentRoutes from "../../modules/payments/payment.routes";
 
 const router = Router();
 const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunction) => {
@@ -78,6 +79,7 @@ router.use("/partner/customers", partnerCustomersRoutes);
 router.use("/notifications", notificationRoutes);
 router.use("/devices", deviceRoutes);
 router.use("/partner/booking", partnerBookingRoutes);
+router.use("/", paymentRoutes);
 router.use("/customer/auth", customerAuthRoutes);
 /**
  * @swagger

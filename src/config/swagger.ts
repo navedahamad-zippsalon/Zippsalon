@@ -75,6 +75,10 @@ const options = {
             { name: "Master Data", description: "Geographical master reference data for countries, states, and cities" },
             { name: "Settings", description: "Tenant-scoped SMTP and WhatsApp delivery configuration" },
             { name: "Tracking", description: "Admin-only CRM and customer app session, activity, location, and usage analytics" },
+            { name: "Payments", description: "Razorpay orders, payment links, QR codes, reconciliation and payment status" },
+            { name: "Razorpay Webhooks", description: "Signed platform and vendor Razorpay webhook events" },
+            { name: "Billing Coupons", description: "Billing coupon visibility, availability and booking invoice coupon support" },
+            { name: "Booking Engine", description: "Unified multi-channel booking creation and lifecycle" },
         ],
         components: {
             securitySchemes: {
@@ -87,6 +91,10 @@ const options = {
             schemas: openapiSchemas,
         },
         paths: { ...openapiPaths, ...additionalOpenapiPaths },
+        "x-webhooks": {
+            platform: { url: "/webhooks/razorpay", account: "PLATFORM", events: ["payment.authorized", "payment.captured", "payment.failed", "order.paid", "refund.created", "refund.processed", "refund.failed", "payment_link.paid", "payment_link.expired", "payment_link.cancelled", "qr_code.credited", "qr_code.closed", "payment.dispute.created", "payment.dispute.won", "payment.dispute.lost"] },
+            vendor: { url: "/webhooks/razorpay/accounts/{configId}", account: "VENDOR", secret: "Per-vendor webhook secret" },
+        },
         "x-socket-io": {
             endpoint: "/socket.io",
             authentication: {

@@ -19,6 +19,30 @@ if (trustedProxyIps?.length && !trustedProxyIps.includes("*")) {
 
 app.use(requestContext);
 app.use(cors(env.CORS_ORIGIN ? { origin: env.CORS_ORIGIN.split(",").map((origin) => origin.trim()) } : undefined));
+app.post("/webhooks/razorpay", express.raw({ type: "application/json", limit: "1mb" }), webhook);
+app.post("/webhooks/razorpay/accounts/:configId", express.raw({ type: "application/json", limit: "1mb" }), async (req, res, next) => {
+    try {
+        const rawBody = (req as any).body;
+        if (!Buffer.isBuffer(rawBody)) return res.status(400).json({ success: false, code: "RAW_BODY_REQUIRED", message: "Raw webhook body is required." });
+        const { prisma } = await import("./infrastructure/database/prisma");
+        const { decrypt } = await import("./modules/whatsapp/utils/encryption");
+        const { paymentWebhookService } = await import("./modules/payments/payment-webhook.service");
+        const config = await prisma.razorpayConfiguration.findUnique({ where: { id: String(req.params.configId) } });
+        if (!config || config.scope !== "VENDOR" || !config.enabled || !config.encryptedWebhookSecret) {
+            return res.status(503).json({ success: false, code: "RAZORPAY_WEBHOOK_NOT_CONFIGURED", message: "Razorpay webhook is not configured." });
+        }
+        const data = await paymentWebhookService.process({
+            configId: config.id,
+            webhookSecret: decrypt(config.encryptedWebhookSecret),
+            rawBody,
+            signature: req.header("x-razorpay-signature"),
+            eventId: req.header("x-razorpay-event-id") ?? undefined,
+        });
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+});
 const captureRawBody = (req: express.Request, _res: express.Response, buffer: Buffer) => {
     (req as any).rawBody = Buffer.from(buffer);
 };
@@ -52,8 +76,6 @@ app.use(
 );
 
 setupSwagger(app);
-
-app.post("/webhooks/razorpay", webhook);
 
 app.use("/api/v1", languageMiddleware);
 app.use("/api/v1", v1Routes);

@@ -1,4 +1,4 @@
-import { AdvertisementActionType, AdvertisementDurationUnit, AdvertisementMediaType, AdvertisementStatus, AdvertisementTargetAudience, AdvertisementTargetingMode, BookingStatus, CouponCustomerEligibility, CouponDiscountType, Prisma, ReviewStatus, WalletTransactionStatus, WalletTransactionType } from "@prisma/client";
+import { AdvertisementActionType, AdvertisementDurationUnit, AdvertisementMediaType, AdvertisementStatus, AdvertisementTargetAudience, AdvertisementTargetingMode, BookingStatus, CouponCustomerEligibility, CouponDiscountType, CouponVisibility, Prisma, ReviewStatus, WalletTransactionStatus, WalletTransactionType } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { subscriptionMenuIds } from "../subscription/subscription.service";
 import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
@@ -180,6 +180,9 @@ export async function validateCoupon(customerId: string, input: { code: string; 
   const serviceCategoryIds = serviceCategories.map(({ categoryId }) => categoryId).filter((id): id is string => Boolean(id));
   const productCategoryIds = productCategories.map(({ categoryId }) => categoryId).filter((id): id is string => Boolean(id));
   const coupon = await prisma.coupon.findFirst({ where: { code: String(input.code).trim().toUpperCase(), ...activeCouponWhere() }, include: couponInclude });
+  if (coupon?.visibility === CouponVisibility.BILLING_ONLY) {
+    throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "This coupon is available only for owner billing." };
+  }
   if (!coupon || !isCouponApplicable(coupon, { ...input, salonId: effectiveSalonId, branchId: effectiveBranchId, amount, vendorId, serviceCategoryIds, productCategoryIds })) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is not applicable" };
   if (amount < coupon.minimumOrderAmount) throw { status: 400, code: "COUPON_MINIMUM_NOT_MET", message: "Booking amount is below the coupon minimum" };
   if (coupon.customerEligibility !== CouponCustomerEligibility.ALL) {
@@ -514,6 +517,7 @@ export async function saveCoupon(ownerId: string, ownerType: "ADMIN" | "VENDOR",
     usageLimit,
     usagePerCustomer: perCustomer,
     customerEligibility: input.customerEligibility ?? CouponCustomerEligibility.ALL,
+    visibility: input.visibility ?? CouponVisibility.PUBLIC,
     startAt,
     endAt,
     isActive: Boolean(input.isActive),

@@ -351,6 +351,22 @@ export function publishNotificationNew(userId: string, notification: Record<stri
   io.to(`user:${userId}`).emit("notification:new", notification);
 }
 
+export function publishPaymentUpdated(input: {
+  paymentId: string;
+  bookingId?: string | null;
+  invoiceId?: string | null;
+  status: string;
+}) {
+  if (!io || !realtimeEnabled) return;
+  const payload = { ...input, updatedAt: new Date().toISOString() };
+  if (input.bookingId) io.to(`booking:${input.bookingId}`).emit("booking:payment:updated", payload);
+  if (input.invoiceId) io.to(`invoice:${input.invoiceId}`).emit("invoice:payment:updated", payload);
+  if (input.invoiceId || input.bookingId) {
+    // Salon rooms are supplied by callers after resolving the tenant; this event
+    // remains available for direct booking and invoice room subscribers.
+  }
+}
+
 export function initializeSlotRealtime(httpServer: HttpServer, dependencies: SlotRealtimeDependencies) {
   if (io) throw new Error("Slot realtime server is already initialized.");
   const origins = env.CORS_ORIGIN?.split(",").map((origin) => origin.trim()).filter(Boolean);

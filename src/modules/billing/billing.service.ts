@@ -11,6 +11,7 @@ import {
 } from "@prisma/client";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import { prisma } from "../../infrastructure/database/prisma";
+import { env } from "../../config/env";
 import { assertBookingAccess } from "../booking/booking.service";
 import { createRazorpayRefund } from "../booking/payment-refund.service";
 import { hasSalonPermission } from "../../common/utils/permission.util";
@@ -5089,7 +5090,10 @@ export async function reviseInvoice(
     }
     const current = await tx.billingInvoice.findUnique({
       where: { id: invoiceId },
-      include: { items: { where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } } },
+      include: {
+        items: { where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } },
+        booking: { select: { id: true, couponId: true, coupon: { select: { id: true, code: true } } } },
+      },
     });
     if (!current || (current.status !== BillingInvoiceStatus.DRAFT && current.status !== BillingInvoiceStatus.ISSUED)) {
       throw { status: 409, code: "INVOICE_NOT_EDITABLE", message: "Only draft or issued invoices can be revised." };
@@ -5299,7 +5303,16 @@ export async function reviseInvoice(
     let couponEligibleByItem = activeItems.map((item) => item.couponEligible);
     if (input.couponCode !== undefined) {
       if (current.bookingId) {
-        throw { status: 409, code: "BOOKING_COUPON_LOCKED", message: "Booking coupons are linked to the booking and cannot be changed on its invoice." };
+        if (!env.BILLING_BOOKING_COUPON_ENABLED) {
+          throw { status: 409, code: "BOOKING_COUPON_LOCKED", message: "Booking coupons are linked to the booking and cannot be changed on its invoice." };
+        }
+        if (current.booking?.couponId
+          && input.couponCode !== current.booking.coupon?.code
+          && !actor.roles.includes("VENDOR")
+          && !actor.roles.includes("ADMIN")
+          && !actor.roles.includes("SUPER_ADMIN")) {
+          throw { status: 403, code: "FORBIDDEN", message: "You do not have permission to override a booking coupon." };
+        }
       }
       if (input.couponCode === null) {
         couponId = null;
