@@ -7,8 +7,8 @@ const router = Router();
  *   post:
  *     summary: Register a customer and request OTP
  *     tags: [Customer Authentication]
- *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [firstName, email, phone, countryCode, vendorId], properties: { firstName: { type: string }, email: { type: string, format: email }, phone: { type: string }, countryCode: { type: string }, vendorId: { type: string, format: uuid }, branchId: { type: string, format: uuid } } } } } }
- *     responses: { 200: { description: OTP requested }, 400: { description: Validation error }, 409: { description: Existing customer } }
+ *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [firstName, email, phone, countryCode], properties: { firstName: { type: string }, email: { type: string, format: email }, phone: { type: string }, countryCode: { type: string }, vendorId: { type: string, format: uuid, description: "Required unless inviteCode is supplied." }, branchId: { type: string, format: uuid }, inviteCode: { type: string, pattern: "^CUST-[A-Z0-9]{6}$" }, inviteToken: { type: string, description: "Optional token from the invitation URL." } } } } } }
+ *     responses: { 200: { description: "OTP requested. With inviteCode, the SalonCustomer link and invitation acceptance are completed only after OTP verification." }, 400: { description: Validation error }, 409: { description: Existing customer or invitation already used } }
  */
 router.post("/register", controller.register);
 /**

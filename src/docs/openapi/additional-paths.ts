@@ -1216,10 +1216,79 @@ for (const channel of ["email", "whatsapp"] as const) {
   };
 }
 
+additionalOpenapiPaths["/api/v1/invites/generate"] = {
+  post: {
+    summary: "Generate a staff invitation code",
+    description: "Creates a staff onboarding invitation, an opaque URL token, and a unique one-time-display code. Vendors are restricted to their salons; staff require staff.create permission for their active salon.",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: { type: "object", properties: {
+        salonId: { type: "string", format: "uuid", description: "Optional salon scope; admin users must select a salon when more than one exists." },
+        staffName: { type: "string", maxLength: 200 },
+        email: { type: "string", format: "email" },
+        phone: { type: "string" },
+        branchId: { type: "string", format: "uuid", nullable: true },
+        designation: { type: "string", maxLength: 120 },
+        expiresInHours: { type: "integer", minimum: 1, maximum: 720, default: 72 },
+      } } } },
+    },
+    responses: { "201": { description: "Invitation created with a ZIPP-XXXXXX code and onboarding URL." }, "400": { description: "Invalid salon, branch, or expiry." }, "401": { description: "Authentication required." }, "403": { description: "Permission or salon scope denied." }, "503": { description: "Unable to allocate a unique invitation code." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/invites"] = {
+  get: {
+    summary: "List authorized staff invitation codes",
+    description: "Returns codes only for salons owned by the vendor or accessible to the authenticated staff member. Supports pagination, status, branch, date, and search filters.",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { name: "status", in: "query", schema: { type: "string", enum: ["PENDING", "IN_PROGRESS", "COMPLETED", "EXPIRED", "REVOKED"] } },
+      { name: "branchId", in: "query", schema: { type: "string", format: "uuid" } },
+      { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
+      { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+    ],
+    responses: { "200": { description: "Paginated invitations including authorized display codes." }, "401": { description: "Authentication required." }, "403": { description: "Permission denied." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/invites/validate"] = {
+  post: {
+    summary: "Validate a staff invitation code",
+    tags: ["Staff"],
+    security: [],
+    requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["inviteCode"], properties: { inviteCode: { type: "string", pattern: "^ZIPP-[A-Z0-9]{6}$", example: "ZIPP-A8K92X" } } } } } },
+    responses: { "200": { description: "Code is active and onboarding context is returned." }, "400": { description: "Invalid code format." }, "404": { description: "Code not found." }, "409": { description: "Invitation already accepted." }, "410": { description: "Code expired or revoked." }, "429": { description: "Rate limit reached." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/invites/accept"] = {
+  post: {
+    summary: "Accept a completed staff onboarding invitation",
+    description: "Submits the saved onboarding draft and creates the staff account in the invitation's salon within a single database transaction.",
+    tags: ["Staff"],
+    security: [],
+    requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["inviteCode"], properties: { inviteCode: { type: "string", pattern: "^ZIPP-[A-Z0-9]{6}$", example: "ZIPP-A8K92X" } } } } } },
+    responses: { "201": { description: "Staff account created and invitation marked completed." }, "400": { description: "Onboarding draft is incomplete or invalid." }, "409": { description: "Duplicate account details or invitation already accepted." }, "410": { description: "Invitation expired or revoked." }, "429": { description: "Rate limit reached." } },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/invites/{id}/revoke"] = {
+  patch: {
+    summary: "Revoke an active staff invitation",
+    tags: ["Staff"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: { "200": { description: "Invitation revoked and code invalidated." }, "401": { description: "Authentication required." }, "403": { description: "Permission or salon scope denied." }, "404": { description: "Invitation not found." }, "409": { description: "Only active invitations can be revoked." } },
+  },
+};
+
 additionalOpenapiPaths["/api/v1/staff/invitations"] = {
   post: {
     summary: "Generate a secure staff onboarding invitation",
-    description: "Requires staff.create permission and is automatically associated with the authenticated vendor's owned salon.",
+    description: "Requires staff.create permission and is automatically associated with an authorized salon. Returns both the onboarding URL and a unique inviteCode.",
     tags: ["Staff"],
     security: [{ bearerAuth: [] }],
     requestBody: {
@@ -1233,11 +1302,11 @@ additionalOpenapiPaths["/api/v1/staff/invitations"] = {
         expiresInHours: { type: "integer", minimum: 1, maximum: 720, default: 72 },
       } } } },
     },
-    responses: { "201": { description: "Invitation generated with a secret URL; only a token hash is stored." }, "400": { description: "Invalid branch or expiry." }, "401": { description: "Authentication required." }, "403": { description: "Permission or salon ownership denied." } },
+    responses: { "201": { description: "Invitation generated with a secret URL and one-time-display code; only hashes and encrypted code are stored." }, "400": { description: "Invalid branch or expiry." }, "401": { description: "Authentication required." }, "403": { description: "Permission or salon scope denied." } },
   },
   get: {
     summary: "List staff onboarding invitations",
-    description: "Requires staff.view permission and is scoped to accessible salon accounts.",
+    description: "Requires staff.view permission and is scoped to accessible salon accounts. Invite codes are decrypted only for authorized accounts.",
     tags: ["Staff"],
     security: [{ bearerAuth: [] }],
     parameters: [
@@ -1249,7 +1318,7 @@ additionalOpenapiPaths["/api/v1/staff/invitations"] = {
       { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
       { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
     ],
-    responses: { "200": { description: "Paginated invitation list without token hashes." }, "401": { description: "Authentication required." }, "403": { description: "Permission denied." } },
+    responses: { "200": { description: "Paginated invitation list without secret URL token hashes." }, "401": { description: "Authentication required." }, "403": { description: "Permission denied." } },
   },
 };
 
@@ -1259,15 +1328,15 @@ additionalOpenapiPaths["/api/v1/staff/invitations/{id}"] = {
     tags: ["Staff"],
     security: [{ bearerAuth: [] }],
     parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-    responses: { "200": { description: "Invitation details and draft progress." }, "404": { description: "Invitation not found or outside salon scope." } },
+    responses: { "200": { description: "Invitation details, invite code, and draft progress." }, "404": { description: "Invitation not found or outside salon scope." } },
   },
   delete: {
     summary: "Revoke a staff onboarding invitation",
-    description: "Requires staff.delete permission and immediately invalidates the invitation token.",
+    description: "Requires staff.delete permission and immediately invalidates the invitation token. Only active invitations may be revoked.",
     tags: ["Staff"],
     security: [{ bearerAuth: [] }],
     parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-    responses: { "200": { description: "Invitation revoked." }, "404": { description: "Invitation not found." } },
+    responses: { "200": { description: "Invitation revoked." }, "404": { description: "Invitation not found." }, "409": { description: "Only active invitations can be revoked." } },
   },
 };
 
@@ -1278,13 +1347,13 @@ additionalOpenapiPaths["/api/v1/staff/invitations/{id}/resend"] = {
     tags: ["Staff"],
     security: [{ bearerAuth: [] }],
     parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-    responses: { "200": { description: "New invitation URL returned." }, "409": { description: "Completed invitation cannot be resent." }, "404": { description: "Invitation not found." } },
+    responses: { "200": { description: "New invitation URL and unique invite code returned; previous credentials are invalidated." }, "409": { description: "Completed invitation cannot be resent." }, "404": { description: "Invitation not found." } },
   },
 };
 
 additionalOpenapiPaths["/api/v1/staff/onboarding/{token}"] = {
   get: {
-    summary: "Validate a public staff onboarding invitation",
+    summary: "Validate a public staff onboarding invitation URL token or code",
     tags: ["Staff"],
     security: [],
     parameters: [{ name: "token", in: "path", required: true, schema: { type: "string" } }],
@@ -1769,3 +1838,186 @@ const bookingListOperation = documentedOperation(
 );
 additionalOpenapiPaths["/api/v1/bookings"] = { get: bookingListOperation };
 additionalOpenapiPaths["/api/v1/bookings/all"] = { get: bookingListOperation };
+
+additionalOpenapiPaths["/api/v1/customer-invitations/generate"] = {
+  post: {
+    summary: "Generate a salon customer invitation",
+    description: "Requires customers.create permission and access to the selected active salon. Contact details are optional; invitation codes and tokens are stored only as hashes plus encrypted values. WhatsApp delivery is best-effort and requires an opted-in contact and approved template.",
+    tags: ["Customer Invitations"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object",
+        required: ["salonId"],
+        properties: {
+          salonId: { type: "string", format: "uuid" },
+          customerName: { type: "string", maxLength: 120 },
+          mobile: { type: "string", minLength: 5, maxLength: 20 },
+          email: { type: "string", format: "email", maxLength: 254 },
+          expiresAt: { type: "string", format: "date-time", nullable: true },
+          sendWhatsApp: { type: "boolean", default: false },
+          whatsAppConnectionId: { type: "string", format: "uuid" },
+          whatsAppTemplateId: { type: "string", format: "uuid" },
+        },
+      } } },
+    },
+    responses: {
+      "201": { description: "Invitation code, shareable URL, pending status, and optional WhatsApp queue status." },
+      "400": { description: "Invalid salon, contact details, or expiration." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Create permission or salon access denied." },
+      "404": { description: "Salon not found or inactive." },
+      "409": { description: "An active invitation already exists for the supplied contact details." },
+      "503": { description: "Invitation URL configuration or unique-code allocation is unavailable." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customer-invitations"] = {
+  get: {
+    summary: "List customer invitations for authorized salons",
+    description: "Requires customers.view permission. Results are scoped to active salons owned by or accessible to the authenticated user.",
+    tags: ["Customer Invitations"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { name: "salonId", in: "query", schema: { type: "string", format: "uuid" } },
+      { name: "search", in: "query", schema: { type: "string", maxLength: 100, description: "Search by customer name, mobile number, or email." } },
+      { name: "status", in: "query", schema: { type: "string", enum: ["PENDING", "ACCEPTED", "EXPIRED", "REVOKED"] } },
+      { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
+      { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+    ],
+    responses: {
+      "200": { description: "Newest-first paginated invitations with customer, accepted, created, and expiration details." },
+      "401": { description: "Authentication required." },
+      "403": { description: "View permission or salon access denied." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customer-invitations/validate"] = {
+  post: {
+    summary: "Validate a customer invitation code",
+    description: "Public, rate-limited validation. Returns only the salon identity and invitation status; optional mobile/email fields are checked against preassigned details.",
+    tags: ["Customer Invitations"],
+    security: [],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object",
+        required: ["inviteCode"],
+        properties: {
+          inviteCode: { type: "string", pattern: "^CUST-[A-Z0-9]{6}$", example: "CUST-A82K91" },
+          inviteToken: { type: "string", description: "Optional token from the invitation link." },
+          mobile: { type: "string" },
+          email: { type: "string", format: "email" },
+        },
+      } } },
+    },
+    responses: {
+      "200": { description: "Invitation is pending and unexpired; safe salon name and logo are returned." },
+      "400": { description: "Invalid code format or preassigned contact mismatch." },
+      "404": { description: "Invitation code or token is invalid." },
+      "409": { description: "Invitation is already accepted." },
+      "410": { description: "Invitation expired, revoked, or salon inactive." },
+      "429": { description: "Invitation validation rate limit reached." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customer-invitations/accept"] = {
+  post: {
+    summary: "Accept a customer invitation for the authenticated customer",
+    description: "Requires a customer JWT. The SalonCustomer relationship and invitation status are updated atomically; an existing mapping is retained without duplication.",
+    tags: ["Customer Invitations"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object",
+        required: ["inviteCode"],
+        properties: {
+          inviteCode: { type: "string", pattern: "^CUST-[A-Z0-9]{6}$" },
+          inviteToken: { type: "string" },
+        },
+      } } },
+    },
+    responses: {
+      "200": { description: "Customer is linked to the invited salon and the invitation is marked accepted." },
+      "401": { description: "Customer authentication required." },
+      "403": { description: "Customer account or preassigned contact mismatch." },
+      "404": { description: "Invitation or customer not found." },
+      "409": { description: "Invitation has already been accepted or is otherwise unavailable." },
+      "410": { description: "Invitation expired, revoked, or salon inactive." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customer-invitations/{id}/resend"] = {
+  post: {
+    summary: "Resend an active customer invitation",
+    description: "Requires customers.edit permission and salon access. Rotates the invitation token while preserving the invitation record and history.",
+    tags: ["Customer Invitations"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: {
+      "200": { description: "Updated shareable invitation URL." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Edit permission or salon access denied." },
+      "404": { description: "Invitation not found." },
+      "409": { description: "Accepted or revoked invitation cannot be resent." },
+      "410": { description: "Expired invitation; generate a new invitation instead." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customer-invitations/{id}/revoke"] = {
+  patch: {
+    summary: "Revoke a pending customer invitation",
+    description: "Requires customers.delete permission and salon access. Revocation is terminal and the invitation record is retained.",
+    tags: ["Customer Invitations"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: {
+      "200": { description: "Invitation marked revoked." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Delete permission or salon access denied." },
+      "404": { description: "Invitation not found." },
+      "409": { description: "Only pending invitations can be revoked." },
+      "410": { description: "Expired invitation cannot be revoked." },
+    },
+  },
+};
+
+additionalOpenapiPaths["/api/v1/customer/auth/register"] = {
+  post: {
+    summary: "Register a customer and request email OTP",
+    description: "Use vendorId/branchId for existing salon registration or inviteCode for invitation-based registration. Invitation-based registration creates the salon relationship and accepts the invite only after successful OTP verification.",
+    tags: ["Customer Authentication"],
+    security: [],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object",
+        required: ["firstName", "email", "phone", "countryCode"],
+        properties: {
+          firstName: { type: "string", minLength: 2 },
+          lastName: { type: "string" },
+          email: { type: "string", format: "email" },
+          phone: { type: "string" },
+          countryCode: { type: "string" },
+          vendorId: { type: "string", format: "uuid", description: "Required unless inviteCode is supplied." },
+          branchId: { type: "string", format: "uuid" },
+          inviteCode: { type: "string", pattern: "^CUST-[A-Z0-9]{6}$" },
+          inviteToken: { type: "string" },
+        },
+      } } },
+    },
+    responses: {
+      "200": { description: "Customer created and email OTP challenge issued." },
+      "400": { description: "Invalid registration or invitation details." },
+      "409": { description: "Customer already exists or invitation unavailable." },
+      "503": { description: "OTP delivery unavailable." },
+    },
+  },
+};

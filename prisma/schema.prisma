@@ -27,6 +27,13 @@ enum SalonCustomerSource {
   WHATSAPP
 }
 
+enum CustomerInvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
 enum BookingStatus {
   PENDING
   CONFIRMED
@@ -677,6 +684,8 @@ model User {
   staffProfilesAsUser   StaffProfile[]    @relation("StaffProfileUser")
   staffProfilesAsVendor StaffProfile[]    @relation("StaffProfileVendor")
   staffInvitationsSent  StaffInvitation[] @relation("StaffInvitationInviter")
+  customerInvitationsSent CustomerInvitation[] @relation("CustomerInvitationInviter")
+  customerInvitations    CustomerInvitation[] @relation("CustomerInvitationCustomer")
   createdExpenses       Expense[]         @relation("ExpenseCreatedBy")
   updatedExpenses       Expense[]         @relation("ExpenseUpdatedBy")
   expenseCategories     ExpenseCategory[] @relation("ExpenseCategoryVendor")
@@ -1078,6 +1087,7 @@ model Salon {
   branchBookingLinks                     SalonBookingLink[]              @relation("SalonBookingLinkBranch")
   staffInvitations                       StaffInvitation[]               @relation("StaffInvitationSalon")
   branchStaffInvitations                 StaffInvitation[]               @relation("StaffInvitationBranch")
+  customerInvitations                    CustomerInvitation[]
   inventoryDailyReportSettings           InventoryDailyReportSetting[]
   inventoryDailyReportSettingsForBranch  InventoryDailyReportSetting[]   @relation("InventoryDailyReportSettingBranch")
   inventoryDailyReports                  InventoryDailyReport[]
@@ -2026,6 +2036,8 @@ model StaffInvitation {
   staffPhone  String?
   designation String?
   tokenHash   String                @unique
+  inviteCodeHash      String?               @unique
+  inviteCodeEncrypted String?
   status      StaffInvitationStatus @default(PENDING)
   expiresAt   DateTime
   submittedAt DateTime?
@@ -2073,6 +2085,35 @@ model StaffInvitationDocument {
   invitation StaffInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
 
   @@index([invitationId, documentType])
+}
+
+model CustomerInvitation {
+  id                 String                    @id @default(uuid())
+  salonId            String
+  customerId         String?
+  customerName       String?
+  mobile             String?
+  email              String?
+  inviteCodeHash     String                    @unique
+  inviteCodeEncrypted String
+  inviteTokenHash    String                    @unique
+  inviteTokenEncrypted String
+  status             CustomerInvitationStatus  @default(PENDING)
+  invitedById        String
+  expiresAt          DateTime?
+  acceptedAt         DateTime?
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+
+  salon      Salon @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  customer   User? @relation("CustomerInvitationCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  invitedBy  User  @relation("CustomerInvitationInviter", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([salonId, status, createdAt])
+  @@index([customerId])
+  @@index([mobile])
+  @@index([email])
+  @@index([status, expiresAt])
 }
 
 model StaffProfile {

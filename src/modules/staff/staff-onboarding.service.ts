@@ -3,13 +3,14 @@ import bcrypt from "bcrypt";
 import fs from "fs/promises";
 import path from "path";
 import { Prisma } from "@prisma/client";
+import { ZodError } from "zod";
 import { prisma } from "../../infrastructure/database/prisma";
 import { staffOnboardingSubmitSchema } from "../../validators/staff-onboarding";
-import { addStaffService } from "./staff.service";
+import { addStaffService, publishStaffCreatedEvents } from "./staff.service";
 import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
 import { encrypt, decrypt } from "../whatsapp/utils/encryption";
 
-type Actor = { userId: string; roles: string[] };
+type Actor = { userId: string; roles: string[]; salonId?: string };
 
 const fail = (status: number, code: string, message: string): never => {
   throw { status, code, message };
@@ -17,17 +18,45 @@ const fail = (status: number, code: string, message: string): never => {
 
 const tokenHash = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
 const randomToken = () => crypto.randomBytes(32).toString("hex");
+const INVITE_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+const randomInviteCode = () => `ZIPP-${Array.from({ length: 6 }, () => INVITE_CODE_ALPHABET[crypto.randomInt(INVITE_CODE_ALPHABET.length)]).join("")}`;
+const normalizedInviteCode = (code: string) => code.trim().toUpperCase();
+const inviteCodeHash = (code: string) => tokenHash(normalizedInviteCode(code));
+const invitationUrl = (token: string) => `${process.env.PUBLIC_APP_URL || process.env.APP_PUBLIC_URL || "https://zippsalon.com"}/staff/onboarding/${token}`;
 const normalizePhone = (phone: string) => phone.replace(/[\s()-]/g, "");
+
+const isInviteCodeConflict = (error: unknown) => {
+  const knownError = error as { code?: string; meta?: { target?: string | string[] } };
+  if (knownError?.code !== "P2002") return false;
+  const target = knownError.meta?.target;
+  return Array.isArray(target)
+    ? target.includes("inviteCodeHash")
+    : typeof target === "string" && target.includes("inviteCodeHash");
+};
+
+const publicInvitation = (invitation: any) => {
+  const { tokenHash: _tokenHash, inviteCodeHash: _inviteCodeHash, inviteCodeEncrypted, ...safeInvitation } = invitation;
+  return { ...safeInvitation, inviteCode: inviteCodeEncrypted ? decrypt(inviteCodeEncrypted) : null };
+};
 
 const privateDocumentDirectory = () =>
   path.resolve(process.env.STAFF_DOCUMENT_STORAGE_DIR || path.join(process.cwd(), "private", "staff-documents"));
 
 async function assertInvitationSalonAccess(actor: Actor, salonId: string) {
   const admin = actor.roles.includes("ADMIN") || actor.roles.includes("SUPER_ADMIN");
-  const salon = await prisma.salon.findUnique({ where: { id: salonId }, select: { id: true, parentId: true, ownerId: true, isActive: true } });
+  const salon = await prisma.salon.findUnique({
+    where: { id: salonId },
+    select: { id: true, parentId: true, ownerId: true, parent: { select: { ownerId: true } }, isActive: true },
+  });
   if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
   if (!admin) {
-    if (!actor.roles.includes("VENDOR") || salon.ownerId !== actor.userId) {
+    const vendorOwner = actor.roles.includes("VENDOR")
+      && (salon.ownerId === actor.userId || salon.parent?.ownerId === actor.userId);
+    const staffMember = actor.roles.includes("STAFF") && Boolean(await prisma.salonStaff.findFirst({
+      where: { userId: actor.userId, salonId, isActive: true },
+      select: { id: true },
+    }));
+    if (!vendorOwner && !staffMember) {
       fail(403, "STAFF_INVITATION_ACCESS_DENIED", "You do not have access to this salon.");
     }
   }
@@ -36,9 +65,10 @@ async function assertInvitationSalonAccess(actor: Actor, salonId: string) {
 
 async function resolvePublicInvitation(token: string) {
   const now = new Date();
-  const hash = tokenHash(token);
+  const normalizedCode = normalizedInviteCode(token);
+  const isCode = /^ZIPP-[A-Z0-9]{6}$/.test(normalizedCode);
   const invitation = await prisma.staffInvitation.findUnique({
-    where: { tokenHash: hash },
+    where: isCode ? { inviteCodeHash: inviteCodeHash(normalizedCode) } : { tokenHash: tokenHash(token) },
     include: {
       salon: {
         include: {
@@ -70,75 +100,129 @@ async function resolvePublicInvitation(token: string) {
 
 export const staffOnboardingService = {
   async generateInvitation(actor: Actor, payload: any) {
-    const requiredSalonId = await prisma.salon.findFirst({
-      where: {
-        ownerId: actor.userId,
-        parentId: null,
-        isActive: true,
-      },
-      select: { id: true, name: true, ownerId: true },
-      orderBy: { createdAt: "asc" },
-    });
     const admin = actor.roles.includes("ADMIN") || actor.roles.includes("SUPER_ADMIN");
-    if (!admin && !requiredSalonId) fail(404, "SALON_NOT_FOUND", "No owned salon was found.");
-    if (!admin) await assertInvitationSalonAccess(actor, requiredSalonId!.id);
-    if (admin && payload.salonId) fail(400, "SALON_ID_NOT_ACCEPTED", "Salon selection is not accepted in the guest invitation request.");
-
-    let salon = requiredSalonId;
-    if (admin) {
+    const vendor = actor.roles.includes("VENDOR");
+    const staff = actor.roles.includes("STAFF") && !admin && !vendor;
+    let salon;
+    if (admin || vendor) {
       salon = await prisma.salon.findFirst({
-        where: { parentId: null, isActive: true, ...(payload.salonId ? { id: payload.salonId } : {}) },
+        where: {
+          parentId: null,
+          isActive: true,
+          ...(admin ? (payload.salonId ? { id: payload.salonId } : {}) : { ownerId: actor.userId, ...(payload.salonId ? { id: payload.salonId } : {}) }),
+        },
         select: { id: true, name: true, ownerId: true },
         orderBy: { createdAt: "asc" },
       });
+    } else if (staff) {
+      const membershipSalonId = payload.salonId ?? actor.salonId;
+      if (!membershipSalonId) fail(403, "STAFF_INVITATION_ACCESS_DENIED", "You do not have access to this salon.");
+      const membership = await prisma.salonStaff.findFirst({
+        where: { userId: actor.userId, salonId: membershipSalonId, isActive: true },
+        select: { salon: { select: { id: true, parentId: true } } },
+      });
+      if (!membership) return fail(403, "STAFF_INVITATION_ACCESS_DENIED", "You do not have access to this salon.");
+      const rootSalonId = membership.salon.parentId ?? membership.salon.id;
+      const rootMembership = await prisma.salonStaff.findFirst({
+        where: { userId: actor.userId, salonId: rootSalonId, isActive: true },
+        select: { id: true },
+      });
+      if (!rootMembership) return fail(403, "STAFF_INVITATION_ACCESS_DENIED", "You do not have access to this salon.");
+      salon = await prisma.salon.findUnique({
+        where: { id: rootSalonId },
+        select: { id: true, name: true, ownerId: true },
+      });
+    } else {
+      fail(403, "STAFF_INVITATION_ACCESS_DENIED", "You do not have access to generate staff invitations.");
     }
     if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
+    await assertInvitationSalonAccess(actor, salon.id);
 
     if (payload.branchId) {
       const branch = await prisma.salon.findUnique({ where: { id: payload.branchId }, select: { id: true, parentId: true, isActive: true } });
       if (!branch || branch.parentId !== salon.id || !branch.isActive) fail(400, "INVALID_STAFF_INVITATION_BRANCH", "The branch does not belong to this salon.");
+      if (staff) await assertInvitationSalonAccess(actor, payload.branchId);
     }
 
-    const token = randomToken();
     const expiresAt = new Date(Date.now() + (payload.expiresInHours ?? 72) * 60 * 60 * 1000);
-    const invitation = await prisma.staffInvitation.create({
-      data: {
-        salonId: salon.id,
-        branchId: payload.branchId ?? null,
-        invitedById: actor.userId,
-        staffName: payload.staffName?.trim() || null,
-        staffEmail: payload.email?.trim().toLowerCase() || null,
-        staffPhone: payload.phone ? normalizePhone(payload.phone) : null,
-        designation: payload.designation?.trim() || null,
-        tokenHash: tokenHash(token),
-        expiresAt,
-        status: "PENDING",
-      },
-    });
-    await prisma.subscriptionAuditLog.create({
-      data: {
-        actorId: actor.userId,
-        vendorId: salon.ownerId,
-        action: "STAFF_INVITATION_GENERATED",
-        targetType: "STAFF_INVITATION",
-        targetId: invitation.id,
-        details: { branchId: invitation.branchId, expiresAt },
-      },
-    });
-    const invitationUrl = `${process.env.PUBLIC_APP_URL || "https://zippsalon.com"}/staff/onboarding/${token}`;
-    return { invitationId: invitation.id, invitationUrl, status: invitation.status, expiresAt };
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const inviteCode = randomInviteCode();
+      const codeHash = inviteCodeHash(inviteCode);
+      if (await prisma.staffInvitation.findUnique({ where: { inviteCodeHash: codeHash }, select: { id: true } })) continue;
+      const token = randomToken();
+      try {
+        const invitation = await prisma.$transaction(async (tx) => {
+          const created = await tx.staffInvitation.create({
+            data: {
+              salonId: salon.id,
+              branchId: payload.branchId ?? null,
+              invitedById: actor.userId,
+              staffName: payload.staffName?.trim() || null,
+              staffEmail: payload.email?.trim().toLowerCase() || null,
+              staffPhone: payload.phone ? normalizePhone(payload.phone) : null,
+              designation: payload.designation?.trim() || null,
+              tokenHash: tokenHash(token),
+              inviteCodeHash: codeHash,
+              inviteCodeEncrypted: encrypt(inviteCode),
+              expiresAt,
+              status: "PENDING",
+            },
+          });
+          await tx.subscriptionAuditLog.create({
+            data: {
+              actorId: actor.userId,
+              vendorId: salon.ownerId,
+              action: "STAFF_INVITATION_GENERATED",
+              targetType: "STAFF_INVITATION",
+              targetId: created.id,
+              details: { branchId: created.branchId, expiresAt },
+            },
+          });
+          return created;
+        });
+        return { invitationId: invitation.id, invitationUrl: invitationUrl(token), inviteCode, status: invitation.status, expiresAt };
+      } catch (error) {
+        if (isInviteCodeConflict(error)) continue;
+        throw error;
+      }
+    }
+    fail(503, "INVITATION_CODE_UNAVAILABLE", "Unable to generate an invitation code. Please try again.");
   },
 
   async listInvitations(actor: Actor, query: any) {
     const admin = actor.roles.includes("ADMIN") || actor.roles.includes("SUPER_ADMIN");
+    const vendor = actor.roles.includes("VENDOR");
+    let branchScope: string | undefined;
     const ownedSalons = await prisma.salon.findMany({
-      where: admin ? { parentId: null } : { parentId: null, ownerId: actor.userId },
+      where: admin || vendor
+        ? { parentId: null, ...(admin ? {} : { ownerId: actor.userId }) }
+        : { id: actor.salonId, isActive: true },
       select: { id: true },
     });
-    const salonIds = ownedSalons.map((item) => item.id);
+    let salonIds = ownedSalons.map((item) => item.id);
+    if (!admin && !vendor && salonIds.length) {
+      const location = await prisma.salon.findUnique({
+        where: { id: salonIds[0] },
+        select: { id: true, parentId: true },
+      });
+      if (!location) salonIds = [];
+      else if (location.parentId) {
+        branchScope = location.id;
+        salonIds = [location.parentId];
+        await assertInvitationSalonAccess(actor, location.parentId);
+        await assertInvitationSalonAccess(actor, location.id);
+      } else {
+        await assertInvitationSalonAccess(actor, location.id);
+      }
+    }
     const now = new Date();
     await prisma.staffInvitation.updateMany({
-      where: { salonId: { in: salonIds }, status: { in: ["PENDING", "IN_PROGRESS"] }, expiresAt: { lte: now } },
+      where: {
+        salonId: { in: salonIds },
+        ...(branchScope ? { branchId: branchScope } : {}),
+        status: { in: ["PENDING", "IN_PROGRESS"] },
+        expiresAt: { lte: now },
+      },
       data: { status: "EXPIRED" },
     });
     const page = Math.max(1, Number(query.page) || 1);
@@ -146,7 +230,7 @@ export const staffOnboardingService = {
     const where: any = {
       salonId: { in: salonIds },
       ...(query.status ? { status: query.status } : {}),
-      ...(query.branchId ? { branchId: query.branchId } : {}),
+      ...(branchScope ? { branchId: branchScope } : query.branchId ? { branchId: query.branchId } : {}),
       ...(query.search ? { OR: [
         { staffName: { contains: query.search, mode: "insensitive" } },
         { staffEmail: { contains: query.search, mode: "insensitive" } },
@@ -167,7 +251,7 @@ export const staffOnboardingService = {
       }),
       prisma.staffInvitation.count({ where }),
     ]);
-    return { items: items.map((item) => ({ ...item, tokenHash: undefined })), pagination: { page, limit, total, pages: Math.ceil(total / limit) } };
+    return { items: items.map(publicInvitation), pagination: { page, limit, total, pages: Math.ceil(total / limit) } };
   },
 
   async getInvitation(actor: Actor, invitationId: string) {
@@ -177,39 +261,91 @@ export const staffOnboardingService = {
     });
     if (!invitation) throw { status: 404, code: "STAFF_INVITATION_NOT_FOUND", message: "Invitation not found." };
     await assertInvitationSalonAccess(actor, invitation.salonId);
-    const result: any = { ...invitation, tokenHash: undefined };
-    return result;
+    if (invitation.branchId) await assertInvitationSalonAccess(actor, invitation.branchId);
+    return publicInvitation(invitation);
   },
 
   async resendInvitation(actor: Actor, invitationId: string) {
     const invitation = await prisma.staffInvitation.findUnique({ where: { id: invitationId }, include: { salon: { select: { id: true, name: true, ownerId: true } } } });
     if (!invitation) throw { status: 404, code: "STAFF_INVITATION_NOT_FOUND", message: "Invitation not found." };
     await assertInvitationSalonAccess(actor, invitation.salonId);
+    if (invitation.branchId) await assertInvitationSalonAccess(actor, invitation.branchId);
     if (invitation.status === "COMPLETED") fail(409, "STAFF_INVITATION_COMPLETED", "A completed invitation cannot be resent.");
-    const token = randomToken();
     const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
-    const updated = await prisma.staffInvitation.update({
-      where: { id: invitationId },
-      data: { tokenHash: tokenHash(token), status: "PENDING", expiresAt, revokedAt: null, submittedAt: null },
-    });
-    await prisma.subscriptionAuditLog.create({
-      data: { actorId: actor.userId, vendorId: invitation.salon.ownerId, action: "STAFF_INVITATION_RESENT", targetType: "STAFF_INVITATION", targetId: invitationId, details: { expiresAt } },
-    });
-    return { invitationId: updated.id, invitationUrl: `${process.env.PUBLIC_APP_URL || "https://zippsalon.com"}/staff/onboarding/${token}`, status: updated.status, expiresAt };
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const inviteCode = randomInviteCode();
+      const codeHash = inviteCodeHash(inviteCode);
+      if (await prisma.staffInvitation.findUnique({ where: { inviteCodeHash: codeHash }, select: { id: true } })) continue;
+      const token = randomToken();
+      try {
+        const updated = await prisma.$transaction(async (tx) => {
+          const row = await tx.staffInvitation.update({
+            where: { id: invitationId },
+            data: {
+              tokenHash: tokenHash(token),
+              inviteCodeHash: codeHash,
+              inviteCodeEncrypted: encrypt(inviteCode),
+              status: "PENDING",
+              expiresAt,
+              revokedAt: null,
+              submittedAt: null,
+            },
+          });
+          await tx.subscriptionAuditLog.create({
+            data: { actorId: actor.userId, vendorId: invitation.salon.ownerId, action: "STAFF_INVITATION_RESENT", targetType: "STAFF_INVITATION", targetId: invitationId, details: { expiresAt } },
+          });
+          return row;
+        });
+        return {
+          invitationId: updated.id,
+          invitationUrl: invitationUrl(token),
+          inviteCode,
+          status: updated.status,
+          expiresAt,
+        };
+      } catch (error) {
+        if (isInviteCodeConflict(error)) continue;
+        throw error;
+      }
+    }
+    fail(503, "INVITATION_CODE_UNAVAILABLE", "Unable to generate an invitation code. Please try again.");
   },
 
   async revokeInvitation(actor: Actor, invitationId: string) {
     const invitation = await prisma.staffInvitation.findUnique({ where: { id: invitationId }, include: { salon: { select: { ownerId: true } } } });
     if (!invitation) throw { status: 404, code: "STAFF_INVITATION_NOT_FOUND", message: "Invitation not found." };
     await assertInvitationSalonAccess(actor, invitation.salonId);
-    const updated = await prisma.staffInvitation.update({
-      where: { id: invitationId },
-      data: { status: "REVOKED", revokedAt: new Date(), tokenHash: tokenHash(randomToken()) },
+    if (invitation.branchId) await assertInvitationSalonAccess(actor, invitation.branchId);
+    const now = new Date();
+    const updated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.staffInvitation.updateMany({
+        where: {
+          id: invitationId,
+          status: { in: ["PENDING", "IN_PROGRESS"] },
+          expiresAt: { gt: now },
+          revokedAt: null,
+        },
+        data: { status: "REVOKED", revokedAt: now, tokenHash: tokenHash(randomToken()) },
+      });
+      if (changed.count !== 1) {
+        const current = await tx.staffInvitation.findUnique({
+          where: { id: invitationId },
+          select: { status: true, expiresAt: true },
+        });
+        if (current?.expiresAt && current.expiresAt <= now && current.status !== "COMPLETED") {
+          await tx.staffInvitation.updateMany({
+            where: { id: invitationId, status: { in: ["PENDING", "IN_PROGRESS"] } },
+            data: { status: "EXPIRED" },
+          });
+        }
+        fail(409, "STAFF_INVITATION_NOT_ACTIVE", "Only active invitations can be revoked.");
+      }
+      await tx.subscriptionAuditLog.create({
+        data: { actorId: actor.userId, vendorId: invitation.salon.ownerId, action: "STAFF_INVITATION_REVOKED", targetType: "STAFF_INVITATION", targetId: invitationId },
+      });
+      return tx.staffInvitation.findUniqueOrThrow({ where: { id: invitationId } });
     });
-    await prisma.subscriptionAuditLog.create({
-      data: { actorId: actor.userId, vendorId: invitation.salon.ownerId, action: "STAFF_INVITATION_REVOKED", targetType: "STAFF_INVITATION", targetId: invitationId },
-    });
-    return updated;
+    return publicInvitation(updated);
   },
 
   async validateGuestInvitation(token: string) {
@@ -335,7 +471,13 @@ export const staffOnboardingService = {
     const invitation = await resolvePublicInvitation(token);
     const draft = invitation.draft;
     if (!draft) throw { status: 400, code: "STAFF_ONBOARDING_DRAFT_REQUIRED", message: "Save onboarding information before submission." };
-    const payload = staffOnboardingSubmitSchema.parse(draft.data);
+    let payload;
+    try {
+      payload = staffOnboardingSubmitSchema.parse(draft.data);
+    } catch (error) {
+      if (error instanceof ZodError) fail(400, "STAFF_ONBOARDING_INVALID", "Complete the required onboarding fields before submitting.");
+      throw error;
+    }
 
     if (invitation.staffEmail && payload.personal.email && payload.personal.email.toLowerCase() !== invitation.staffEmail.toLowerCase()) {
       fail(400, "STAFF_INVITATION_EMAIL_MISMATCH", "The submitted email does not match the invitation.");
@@ -343,99 +485,128 @@ export const staffOnboardingService = {
     if (invitation.staffPhone && normalizePhone(payload.personal.phone) !== normalizePhone(invitation.staffPhone)) {
       fail(400, "STAFF_INVITATION_PHONE_MISMATCH", "The submitted phone does not match the invitation.");
     }
-    if (payload.personal.email) {
-      const existingEmail = await prisma.user.findFirst({ where: { email: { equals: payload.personal.email, mode: "insensitive" } }, select: { id: true } });
-      if (existingEmail) fail(409, "STAFF_DUPLICATE_EMAIL", "A staff user with this email already exists.");
+    const generatedPassword = await bcrypt.hash(crypto.randomBytes(24).toString("hex"), 12);
+    let result;
+    try {
+      result = await prisma.$transaction(async (tx) => {
+        const now = new Date();
+        const claim = await tx.staffInvitation.updateMany({
+          where: {
+            id: invitation.id,
+            status: { in: ["PENDING", "IN_PROGRESS"] },
+            expiresAt: { gt: now },
+            revokedAt: null,
+          },
+          data: { status: "COMPLETED" },
+        });
+        if (claim.count !== 1) {
+          const current = await tx.staffInvitation.findUnique({
+            where: { id: invitation.id },
+            select: { status: true, expiresAt: true, revokedAt: true },
+          });
+          if (!current) return fail(404, "STAFF_INVITATION_NOT_FOUND", "Invitation not found.");
+          if (current.status === "COMPLETED") fail(409, "STAFF_INVITATION_COMPLETED", "This invitation has already been submitted.");
+          if (current.status === "REVOKED" || current.revokedAt) fail(410, "STAFF_INVITATION_REVOKED", "This invitation has been revoked.");
+          if (current.status === "EXPIRED" || current.expiresAt <= now) fail(410, "STAFF_INVITATION_EXPIRED", "This invitation has expired.");
+          fail(409, "STAFF_INVITATION_UNAVAILABLE", "This invitation cannot be submitted.");
+        }
+
+        if (payload.personal.email) {
+          const existingEmail = await tx.user.findFirst({
+            where: { email: { equals: payload.personal.email, mode: "insensitive" } },
+            select: { id: true },
+          });
+          if (existingEmail) fail(409, "STAFF_DUPLICATE_EMAIL", "A staff user with this email already exists.");
+        }
+        const existingPhone = await tx.user.findFirst({
+          where: { phone: normalizePhone(payload.personal.phone), countryCode: "+91" },
+          select: { id: true },
+        });
+        if (existingPhone) fail(409, "STAFF_DUPLICATE_PHONE", "A staff user with this phone already exists.");
+
+        const inviter = await tx.user.findUnique({
+          where: { id: invitation.invitedById },
+          select: { roles: { where: { role: { isActive: true } }, select: { role: { select: { name: true } } } } },
+        });
+        if (!inviter) return fail(404, "STAFF_INVITATION_INVITER_NOT_FOUND", "The invitation is no longer available.");
+        const inviterRoles = inviter.roles.map(({ role }) => role.name);
+        const profilePayload = {
+          salonId: invitation.salonId,
+          branchId: invitation.branchId,
+          role: payload.employment.designation ?? payload.employment.jobRole ?? null,
+          isActive: true,
+          user: {
+            firstName: payload.personal.firstName,
+            lastName: payload.personal.lastName,
+            email: payload.personal.email ?? `${normalizePhone(payload.personal.phone)}@staff.zippsalon.local`,
+            phone: normalizePhone(payload.personal.phone),
+            countryCode: "+91",
+            password: generatedPassword,
+            gender: payload.personal.gender,
+            dob: payload.personal.dateOfBirth,
+          },
+          profile: {
+            personal: {
+              profilePhotoUrl: payload.personal.profilePhotoUrl,
+              whatsappNumber: payload.personal.whatsappNumber,
+              alternateMobileNumber: payload.personal.alternateMobileNumber,
+              address: payload.personal.address,
+              country: payload.personal.country,
+              state: payload.personal.state,
+              city: payload.personal.city,
+              pincode: payload.personal.pincode,
+              emergencyContactName: payload.personal.emergencyContactName,
+              emergencyContactNumber: payload.personal.emergencyContactNumber,
+            },
+            employment: payload.employment,
+            professional: payload.professional,
+            bankDetails: payload.bankDetails,
+            salary: payload.salary,
+            commission: payload.commission,
+            schedule: payload.schedule,
+          },
+        };
+        const staffMember = await addStaffService(invitation.invitedById, profilePayload, inviterRoles, tx);
+        const staffId = staffMember.id;
+        const profileId = staffMember.staffProfileId ?? staffMember.staffProfile?.id;
+        if (!profileId) return fail(500, "STAFF_PROFILE_CREATION_FAILED", "The staff profile could not be linked.");
+        const stagedDocuments = await tx.staffInvitationDocument.findMany({ where: { invitationId: invitation.id } });
+        for (const document of stagedDocuments) {
+          await tx.staffDocument.create({
+            data: {
+              staffProfileId: profileId,
+              documentType: document.documentType,
+              encryptedDocumentNumber: document.encryptedDocumentNumber,
+              storageKey: document.storageKey,
+              originalFileName: document.originalFileName,
+              mimeType: document.mimeType,
+              verificationStatus: document.verificationStatus,
+              expiryDate: document.expiryDate,
+            },
+          });
+        }
+        await tx.staffInvitation.update({
+          where: { id: invitation.id },
+          data: { submittedAt: now, staffId },
+        });
+        await tx.staffInvitationDraft.updateMany({
+          where: { invitationId: invitation.id },
+          data: { completed: ["personal", "employment", "professional", "bank", "salaryCommission", "schedule", "documents", "access"] },
+        });
+        return staffMember;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if ((error as { code?: string })?.code === "P2034") {
+        fail(409, "STAFF_INVITATION_COMPLETED", "This invitation has already been submitted.");
+      }
+      throw error;
     }
-    const existingPhone = await prisma.user.findFirst({ where: { phone: payload.personal.phone, countryCode: "+91" }, select: { id: true } });
-    if (existingPhone) fail(409, "STAFF_DUPLICATE_PHONE", "A staff user with this phone already exists.");
-
-    const result = await prisma.$transaction(async (tx) => {
-      const current = await tx.staffInvitation.findUnique({ where: { id: invitation.id }, select: { id: true, status: true, staffId: true } });
-      if (current?.status === "COMPLETED" && current.staffId) {
-        return tx.salonStaff.findUnique({
-          where: { id: current.staffId },
-          include: {
-            user: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true } },
-            salon: true,
-            staffProfile: true,
-          },
-        });
-      }
-      if (current?.status === "COMPLETED") fail(409, "STAFF_INVITATION_COMPLETED", "This invitation has already been submitted.");
-
-      const requestedLocationId = invitation.branchId ?? invitation.salonId;
-      const profilePayload = {
-        salonId: invitation.salonId,
-        branchId: invitation.branchId,
-        role: payload.employment.designation ?? payload.employment.jobRole ?? null,
-        isActive: true,
-        user: {
-          firstName: payload.personal.firstName,
-          lastName: payload.personal.lastName,
-          email: payload.personal.email ?? `${normalizePhone(payload.personal.phone)}@staff.zippsalon.local`,
-          phone: normalizePhone(payload.personal.phone),
-          countryCode: "+91",
-          password: await bcrypt.hash(crypto.randomBytes(24).toString("hex"), 12),
-          gender: payload.personal.gender,
-          dob: payload.personal.dateOfBirth,
-        },
-        profile: {
-          personal: {
-            profilePhotoUrl: payload.personal.profilePhotoUrl,
-            whatsappNumber: payload.personal.whatsappNumber,
-            alternateMobileNumber: payload.personal.alternateMobileNumber,
-            address: payload.personal.address,
-            country: payload.personal.country,
-            state: payload.personal.state,
-            city: payload.personal.city,
-            pincode: payload.personal.pincode,
-            emergencyContactName: payload.personal.emergencyContactName,
-            emergencyContactNumber: payload.personal.emergencyContactNumber,
-          },
-          employment: payload.employment,
-          professional: payload.professional,
-          bankDetails: payload.bankDetails,
-          salary: payload.salary,
-          commission: payload.commission,
-          schedule: payload.schedule,
-        },
-      };
-
-      const staff = await addStaffService(invitation.invitedById, profilePayload, ["VENDOR"]);
-      return staff;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-
-    await prisma.$transaction(async (tx) => {
-      const staffId = (result as any).id;
-      const profileId = (result as any).staffProfileId ?? (result as any).staffProfile?.id;
-      if (!profileId) fail(500, "STAFF_PROFILE_CREATION_FAILED", "The staff profile could not be linked.");
-      const stagedDocuments = await tx.staffInvitationDocument.findMany({ where: { invitationId: invitation.id } });
-      for (const document of stagedDocuments) {
-        await tx.staffDocument.create({
-          data: {
-            staffProfileId: profileId,
-            documentType: document.documentType,
-            encryptedDocumentNumber: document.encryptedDocumentNumber,
-            storageKey: document.storageKey,
-            originalFileName: document.originalFileName,
-            mimeType: document.mimeType,
-            verificationStatus: document.verificationStatus,
-            expiryDate: document.expiryDate,
-          },
-        });
-      }
-      await tx.staffInvitation.update({
-        where: { id: invitation.id },
-        data: { status: "COMPLETED", submittedAt: new Date(), staffId },
-      });
-      await tx.staffInvitationDraft.updateMany({ where: { invitationId: invitation.id }, data: { completed: ["personal", "employment", "professional", "bank", "salaryCommission", "schedule", "documents", "access"] } });
-    });
+    publishStaffCreatedEvents(result);
 
     return {
-      staffId: (result as any).id,
-      mainSalonId: (result as any).mainSalonId,
-      branchId: (result as any).branchId,
+      staffId: result.id,
+      mainSalonId: result.mainSalonId,
+      branchId: result.branchId,
       name: `${payload.personal.firstName} ${payload.personal.lastName ?? ""}`.trim(),
       status: "COMPLETED",
     };

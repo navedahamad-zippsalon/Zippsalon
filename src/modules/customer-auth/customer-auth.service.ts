@@ -9,6 +9,7 @@ import { sendOtp as sendWhatsAppOtp } from "../delivery/whatsapp-config.service"
 import { ConfigurationScope } from "../delivery/smtp.service";
 import { createTranslator, languageFromDatabase, SupportedLanguage } from "../i18n/i18n.translations";
 import { getCustomerProfileStatus } from "../customer/customer-profile.service";
+import { customerInvitationsService } from "../customer-invitations/customer-invitations.service";
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
 const OTP_TTL_MS = 5 * 60 * 1000;
@@ -90,9 +91,33 @@ async function issueChallenge(userId: string, channel: "EMAIL" | "WHATSAPP", ema
   return { accepted: true, challengeId: challenge.id, expiresInSeconds: OTP_TTL_MS / 1000, ...(process.env.NODE_ENV === "test" && process.env.CUSTOMER_OTP_EXPOSE_TEST === "true" ? { testOtp: code } : {}) };
 }
 
-export async function register(input: { firstName: string; lastName?: string; email: string; phone: string; countryCode: string; vendorId: string; branchId?: string }, language: SupportedLanguage = "en") {
+export async function register(input: {
+  firstName: string;
+  lastName?: string;
+  email: string;
+  phone: string;
+  countryCode: string;
+  vendorId?: string;
+  branchId?: string;
+  inviteCode?: string;
+  inviteToken?: string;
+}, language: SupportedLanguage = "en", ip?: string) {
   const email = normalizeEmail(input.email)!; const phone = normalizePhone(input.phone)!;
-  const salon = await validateSalon(input.vendorId, input.branchId);
+  const invitation = input.inviteCode
+    ? await customerInvitationsService.validateInvitationForRegistration(input.inviteCode, input.inviteToken, {
+      email,
+      mobile: phone,
+      countryCode: input.countryCode,
+      vendorId: input.vendorId,
+      branchId: input.branchId,
+    })
+    : null;
+  if (!invitation && !input.vendorId) {
+    throw { status: 400, code: "INVALID_SALON_OR_BRANCH", message: "Select a salon or provide a valid invitation code." };
+  }
+  const salon = invitation
+    ? { id: invitation.salonId, ownerId: invitation.ownerId }
+    : await validateSalon(input.vendorId!, input.branchId);
   const existing = await prisma.user.findFirst({ where: { OR: [{ email }, { phone }] }, include: { roles: { include: { role: true } } } });
   if (existing) throw { status: 409, code: "CUSTOMER_ALREADY_EXISTS", message: "A customer account already exists for this email or phone." };
   const role = await ensureCustomerRole();
@@ -100,31 +125,68 @@ export async function register(input: { firstName: string; lastName?: string; em
   const user = await prisma.$transaction(async (tx) => {
     const created = await tx.user.create({ data: { firstName: input.firstName, lastName: input.lastName, email, phone, countryCode: input.countryCode, password, passwordConfigured: false, source: "CUSTOMER", isActive: false } });
     await tx.userRole.create({ data: { userId: created.id, roleId: role.id } });
-    await tx.salonCustomer.create({ data: { userId: created.id, salonId: salon.id } });
+    if (invitation) {
+      await customerInvitationsService.linkRegistrationToInvitation(tx, invitation.id, created.id);
+    } else {
+      await tx.salonCustomer.create({ data: { userId: created.id, salonId: salon.id } });
+    }
     return created;
   });
-  return { userId: user.id, ...(await issueChallenge(user.id, "EMAIL", email, undefined, undefined, {}, language)) };
+  const configurationScope = invitation ? { vendorId: invitation.ownerId, salonId: invitation.salonId } : {};
+  return {
+    userId: user.id,
+    ...(invitation ? { invitationId: invitation.id } : {}),
+    ...(await issueChallenge(user.id, "EMAIL", email, undefined, ip, configurationScope, language)),
+  };
 }
 
 export async function requestOtp(channel: "EMAIL" | "WHATSAPP", identifier: string, ip?: string, requestedLanguage: SupportedLanguage = "en", explicitLanguage?: SupportedLanguage) {
   const email = channel === "EMAIL" ? normalizeEmail(identifier) : undefined;
   const phone = channel === "WHATSAPP" ? normalizePhone(identifier) : undefined;
+  const now = new Date();
+  const invitationEligibility = {
+    status: "PENDING" as const,
+    OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    salon: { isActive: true, OR: [{ parentId: null }, { parent: { isActive: true } }] },
+  };
   const user = await prisma.user.findFirst({
-    // Resolve a contact only within an active customer-salon relationship.
-    // A staff/vendor record with the same non-unique phone must not shadow the
-    // intended customer record.
-    where: { AND: [email ? { email } : { phone }, { salonCustomers: { some: { salon: { isActive: true } } } }] },
-    include: { roles: { include: { role: true } }, salonCustomers: { where: { salon: { isActive: true } }, select: { salonId: true, salon: { select: { ownerId: true } } }, take: 1 } },
+    where: {
+      AND: [
+        email ? { email } : { phone },
+        {
+          OR: [
+            { salonCustomers: { some: { salon: { isActive: true } } } },
+            { customerInvitations: { some: invitationEligibility } },
+          ],
+        },
+      ],
+    },
+    include: {
+      roles: { include: { role: true } },
+      salonCustomers: {
+        where: { salon: { isActive: true } },
+        select: { salonId: true, salon: { select: { ownerId: true } } },
+        take: 1,
+      },
+      customerInvitations: {
+        where: invitationEligibility,
+        select: { salon: { select: { id: true, ownerId: true } } },
+        take: 1,
+      },
+    },
   });
-  // A salon-customer mapping is the source of truth for customer eligibility.
-  // Do not issue an unbound challenge and then try to discover/create an
-  // account during verification.
-  if (!user || !user.salonCustomers.length) {
+  if (!user || (!user.salonCustomers.length && !user.customerInvitations.length)) {
     throw { status: 404, code: "CUSTOMER_NOT_FOUND", message: "No customer account is registered for these contact details." };
   }
   const membership = user.salonCustomers[0];
+  const invitation = user.customerInvitations[0];
   const language = explicitLanguage ?? languageFromDatabase(user.preferredLanguage) ?? requestedLanguage;
-  return issueChallenge(user.id, channel, email, phone, ip, membership ? { vendorId: membership.salon.ownerId, salonId: membership.salonId } : {}, language);
+  const configurationScope = membership
+    ? { vendorId: membership.salon.ownerId, salonId: membership.salonId }
+    : invitation
+      ? { vendorId: invitation.salon.ownerId, salonId: invitation.salon.id }
+      : {};
+  return issueChallenge(user.id, channel, email, phone, ip, configurationScope, language);
 }
 
 export async function verifyOtp(channel: "EMAIL" | "WHATSAPP", identifier: string, code: string, challengeId?: string) {
@@ -145,10 +207,25 @@ export async function verifyOtp(channel: "EMAIL" | "WHATSAPP", identifier: strin
   // The challenge's userId was fixed when the OTP was requested.  Never run a
   // second email/phone lookup here: it could select a different account and
   // was the source of the false account-conflict error.
+  const now = new Date();
   const user = challenge.userId
-    ? await prisma.user.findUnique({ where: { id: challenge.userId }, include: { roles: { include: { role: true } }, salonCustomers: { where: { salon: { isActive: true } }, select: { salonId: true } } } })
+    ? await prisma.user.findUnique({
+      where: { id: challenge.userId },
+      include: {
+        roles: { include: { role: true } },
+        salonCustomers: { where: { salon: { isActive: true } }, select: { salonId: true } },
+        customerInvitations: {
+          where: {
+            status: "PENDING",
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            salon: { isActive: true, OR: [{ parentId: null }, { parent: { isActive: true } }] },
+          },
+          select: { id: true },
+        },
+      },
+    })
     : null;
-  if (!user || !user.salonCustomers.length) {
+  if (!user || (!user.salonCustomers.length && !user.customerInvitations.length)) {
     throw { status: 403, code: "CUSTOMER_SALON_ACCESS_DENIED", message: "This customer is not associated with an active salon." };
   }
   const customerRole = await ensureCustomerRole();
@@ -161,6 +238,11 @@ export async function verifyOtp(channel: "EMAIL" | "WHATSAPP", identifier: strin
     const claimed = await tx.customerOtpChallenge.updateMany({ where: { id: challenge.id, consumedAt: null }, data: { consumedAt: new Date() } });
     if (claimed.count !== 1) throw { status: 400, code: "INVALID_OTP", message: "Invalid verification code" };
     await tx.user.update({ where: { id: user.id }, data: { isActive: true } });
+    const activeMappings = await tx.salonCustomer.count({ where: { userId: user.id, salon: { isActive: true } } });
+    const acceptedInvitations = await customerInvitationsService.acceptRegistrationInvitations(tx, user.id);
+    if (!activeMappings && !acceptedInvitations) {
+      throw { status: 403, code: "CUSTOMER_SALON_ACCESS_DENIED", message: "This customer is not associated with an active salon." };
+    }
   });
   const permissions = await getUserPermissions(user.id);
   const trackingSessionId = crypto.randomUUID();

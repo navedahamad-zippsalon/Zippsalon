@@ -3,6 +3,7 @@ import { staffBankDetailsSchema } from "./staff-bank-details";
 import { staffCommissionSchema, staffScheduleSchema, staffSalarySchema } from "./staff";
 
 export const staffInvitationCreateSchema = z.object({
+  salonId: z.string().uuid().optional(),
   staffName: z.string().trim().min(1).max(200).optional(),
   email: z.string().email().optional(),
   phone: z.string().trim().regex(/^[+]?[0-9\s()-]{7,20}$/).optional(),
@@ -20,6 +21,10 @@ export const staffInvitationListSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 }).passthrough();
+
+export const inviteCodeRequestSchema = z.object({
+  inviteCode: z.string().trim().toUpperCase().regex(/^ZIPP-[A-Z0-9]{6}$/),
+});
 
 export const staffInvitationDraftSchema = z.object({
   personal: z.object({

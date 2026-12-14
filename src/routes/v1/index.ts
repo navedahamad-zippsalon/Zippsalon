@@ -50,7 +50,8 @@ import { requireAnyPermissionOrRoles } from "../../common/middleware/permission.
 import { customerAvailabilityAliasQuerySchema } from "../../validators/customer-discovery";
 import { isPureCustomerUser } from "../../common/utils/role.util";
 import { directBookingOwnerRouter, directBookingPublicRouter } from "../../modules/direct-booking/direct-booking.routes";
-import { staffInvitationRouter, staffOnboardingPublicRouter } from "../../modules/staff/staff-onboarding.routes";
+import { inviteRouter, staffInvitationRouter, staffOnboardingPublicRouter } from "../../modules/staff/staff-onboarding.routes";
+import customerInvitationRoutes from "../../modules/customer-invitations/customer-invitations.routes";
 import partnerOwnerRoutes from "../../modules/partner-owner/partner-owner.routes";
 import partnerCustomersRoutes from "../../modules/partner-customers/partner-customers.routes";
 import notificationRoutes from "../../modules/notification/notification.routes";
@@ -79,8 +80,12 @@ router.use("/partner/customers", partnerCustomersRoutes);
 router.use("/notifications", notificationRoutes);
 router.use("/devices", deviceRoutes);
 router.use("/partner/booking", partnerBookingRoutes);
-router.use("/", paymentRoutes);
+router.use("/invites", inviteRouter);
+router.use("/staff/invitations", staffInvitationRouter);
+router.use("/staff/onboarding", staffOnboardingPublicRouter);
+router.use("/customer-invitations", customerInvitationRoutes);
 router.use("/customer/auth", customerAuthRoutes);
+router.use("/", paymentRoutes);
 /**
  * @swagger
  * /api/v1/customer/availability:
@@ -234,8 +239,6 @@ router.get("/me", authenticate, async (req, res) => {
 router.use("/salons", salonRoutes);
 router.use("/branches", branchDirectoryRouter);
 router.use("/admin", adminRoutes);
-router.use("/staff/invitations", staffInvitationRouter);
-router.use("/staff/onboarding", staffOnboardingPublicRouter);
 router.use("/staff", staffRoutes);
 router.use("/upload", uploadRoutes);
 router.use("/services", serviceRoutes);

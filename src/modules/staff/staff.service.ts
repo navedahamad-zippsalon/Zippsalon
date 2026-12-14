@@ -232,7 +232,12 @@ async function persistStaffProfileRelations(
     }
 }
 
-export const addStaffService = async (adminId: string, payload: any, adminRoles: string[] = []) => {
+export const addStaffService = async (
+    adminId: string,
+    payload: any,
+    adminRoles: string[] = [],
+    transaction?: Prisma.TransactionClient,
+) => {
     const requestedLocationId = payload.branchId || payload.salonId;
     const requestedLocation = await prisma.salon.findUnique({
         where: { id: requestedLocationId },
@@ -268,7 +273,7 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
     const branchEnabled = await isBranchModuleEnabledForSalon(rootSalonId);
     const assignedSalonId = branchEnabled ? requestedLocationId : rootSalonId;
 
-    const createdStaff = await prisma.$transaction(async (tx) => {
+    const createStaff = async (tx: Prisma.TransactionClient) => {
         const assignedLocation = await tx.salon.findUnique({
             where: { id: assignedSalonId },
             select: { id: true, isActive: true, parentId: true, ownerId: true },
@@ -365,7 +370,13 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
             branchId: isBranch ? created.salon.id : null,
             branch: isBranch ? { id: created.salon.id, name: created.salon.name } : null,
         };
-    });
+    };
+    const createdStaff = transaction ? await createStaff(transaction) : await prisma.$transaction(createStaff);
+    if (!transaction) publishStaffCreatedEvents(createdStaff);
+    return createdStaff;
+};
+
+export const publishStaffCreatedEvents = (createdStaff: any) => {
     const branchId = createdStaff.salon.parentId ? createdStaff.salon.id : null;
     publishStaffStatusChanged({
         salonId: createdStaff.salon.parentId ?? createdStaff.salon.id,
@@ -383,7 +394,6 @@ export const addStaffService = async (adminId: string, payload: any, adminRoles:
             status: "UPDATED",
         });
     }
-    return createdStaff;
 };
 
 export const updateStaffService = async (staffId: string, adminId: string, payload: any, adminRoles: string[] = []) => {

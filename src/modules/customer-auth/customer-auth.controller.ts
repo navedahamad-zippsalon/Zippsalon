@@ -7,7 +7,21 @@ import { SupportedLanguage } from "../i18n/i18n.translations";
 import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
 import { isPureCustomerUser } from "../../common/utils/role.util";
 
-const registrationSchema = z.object({ firstName: z.string().trim().min(2), lastName: z.string().trim().optional(), email: z.string().email(), phone: z.string().min(5), countryCode: z.string().min(1), vendorId: z.string().uuid(), branchId: z.string().uuid().optional() });
+const registrationSchema = z.object({
+  firstName: z.string().trim().min(2),
+  lastName: z.string().trim().optional(),
+  email: z.string().trim().email(),
+  phone: z.string().trim().min(5),
+  countryCode: z.string().trim().min(1),
+  vendorId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
+  inviteCode: z.string().trim().toUpperCase().regex(/^CUST-[A-Z0-9]{6}$/).optional(),
+  inviteToken: z.string().trim().min(32).max(256).optional(),
+}).superRefine((value, context) => {
+  if (!value.vendorId && !value.inviteCode) {
+    context.addIssue({ code: "custom", path: ["inviteCode"], message: "A salon or valid invitation code is required." });
+  }
+});
 const otpRequestSchema = z.object({ identifier: z.string().trim().min(3) });
 const otpVerifySchema = z.object({ identifier: z.string().trim().min(3), code: z.string().regex(/^\d{6}$/), challengeId: z.string().uuid().optional() });
 const strongPasswordSchema = z.string().min(8).max(128)
@@ -29,7 +43,11 @@ const requestLanguages = (req: Request) => ({
   requested: (req.language as SupportedLanguage | undefined) ?? "en",
   explicit: req.explicitLanguage as SupportedLanguage | undefined,
 });
-export const register = handle((req) => service.register(registrationSchema.parse(req.body), requestLanguages(req).explicit ?? requestLanguages(req).requested));
+export const register = handle((req) => service.register(
+  registrationSchema.parse(req.body),
+  requestLanguages(req).explicit ?? requestLanguages(req).requested,
+  req.ip,
+));
 export const requestEmailOtp = handle((req) => service.requestOtp("EMAIL", otpRequestSchema.parse(req.body).identifier, req.ip, requestLanguages(req).requested, requestLanguages(req).explicit));
 export const requestWhatsappOtp = handle((req) => service.requestOtp("WHATSAPP", otpRequestSchema.parse(req.body).identifier, req.ip, requestLanguages(req).requested, requestLanguages(req).explicit));
 const verified = (channel: "EMAIL" | "WHATSAPP") => async (req: Request, res: Response, next: NextFunction) => {
