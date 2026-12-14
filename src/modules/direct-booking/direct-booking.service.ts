@@ -907,6 +907,7 @@ export const directBookingService = {
       }
       if (currentBooking.status !== BookingStatus.CONFIRMED
         && currentBooking.status !== BookingStatus.CHECKED_IN
+        && currentBooking.status !== BookingStatus.IN_PROGRESS
         && currentBooking.staffId) {
         const timeZone = customerDiscoveryConfig.timeZone;
         const start = currentBooking.bookingDate;
@@ -940,7 +941,7 @@ export const directBookingService = {
             id: { not: currentBooking.id },
             staffId: currentBooking.staffId,
             bookingDate: { gte: new Date(dayStart.getTime() - 24 * 60 * 60_000), lt: dayEnd },
-            status: { in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.DONE] },
+            status: { in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS, BookingStatus.DONE] },
           },
           include: { services: { include: { service: true, combo: true } } },
         });

@@ -43,6 +43,14 @@ import {
 import couponManagementRouter from "./coupon-management.routes";
 
 const router = Router();
+const couponAccessWhenPreviewing = (req: Request, res: Response, next: NextFunction) => {
+  const code = typeof req.body?.couponCode === "string"
+    ? req.body.couponCode.trim()
+    : typeof req.body?.coupon?.code === "string" ? req.body.coupon.code.trim() : "";
+  if (!code) return next();
+  return checkModuleAccess("coupons")(req, res, () =>
+    requireAnyPermissionOrRoles(["billing.coupon.apply", "coupons.manage"], "ADMIN", "SUPER_ADMIN")(req, res, next));
+};
 const allow = (permission: string) => {
   const checkPermission = requirePermission(permission);
   return (req: Request, res: Response, next: NextFunction) => {
@@ -74,7 +82,7 @@ router.use("/coupons", couponManagementRouter);
  *             discountAmount: { type: number, minimum: 0, multipleOf: 0.01 }
  *             discountPercent: { type: number, minimum: 0, maximum: 100 }
  *             notes: { type: string, maxLength: 1000 }
- *             couponCode: { type: string, description: Independent invoices validate and apply this coupon; booking invoices must match the booking's existing coupon }
+ *             couponCode: { type: string, description: Validated and applied atomically against the invoice's current services and products }
  *             taxType: { type: string, enum: [CGST_SGST, IGST], description: Optional override is checked against configured registration and place-of-supply state codes }
  *             gstEnabled: { type: boolean, description: Backward-compatible GST checkbox field; normalized to applyGst }
  *             applyGst: { type: boolean, description: Applies configured salon rates, or default rates of 9% CGST + 9% SGST (18%) if unavailable; requires invoice creation permission to override the default }
@@ -248,7 +256,7 @@ router.use("/coupons", couponManagementRouter);
  *   get:
  *     tags: [Billing]
  *     summary: List completed bookings that are ready for billing
- *     description: Salon-scoped notification feed. Excludes future, cancelled, and already-invoiced bookings and includes customer, service, price, staff, and ready-for-billing notification details.
+ *     description: Salon-scoped notification feed. Includes completed bookings regardless of their scheduled appointment time, while excluding cancelled and already-invoiced bookings. Responses include customer, service, price, staff, and ready-for-billing details.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: search, schema: { type: string } }
@@ -283,8 +291,8 @@ router.use("/coupons", couponManagementRouter);
  *       - { in: query, name: startDate, schema: { type: string, format: date } }
  *       - { in: query, name: endDate, schema: { type: string, format: date } }
  *       - { in: query, name: staffId, schema: { type: string, format: uuid } }
- *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW], description: COMPLETED is an alias for the stored DONE status } }
- *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW], description: COMPLETED is an alias for the stored DONE status } }
+ *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, COMPLETED, CANCELLED, NO_SHOW], description: COMPLETED is an alias for the stored DONE status } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, COMPLETED, CANCELLED, NO_SHOW], description: COMPLETED is an alias for the stored DONE status } }
  *       - { in: query, name: billingStatus, schema: { type: string, enum: [NOT_BILLED, DRAFT, UNPAID, PARTIALLY_PAID, PAID, CANCELLED] } }
  *       - { in: query, name: period, schema: { type: string, enum: [TODAY, YESTERDAY, THIS_WEEK] }, description: Uses the configured timezone }
  *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED] }, description: Booking-payment status; independent of invoice payment status }
@@ -312,7 +320,7 @@ router.use("/coupons", couponManagementRouter);
  *                       bookingId: { type: string, format: uuid }
  *                       salonId: { type: string, format: uuid }
  *                       bookingNumber: { type: string, nullable: true }
- *                       bookingStatus: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] }
+ *                       bookingStatus: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, CANCELLED, NO_SHOW] }
  *                       bookingSource: { type: string, nullable: true }
  *                       appointmentDate: { type: string, format: date-time }
  *                       appointmentLocalDate: { type: string, format: date }
@@ -394,7 +402,7 @@ router.use("/coupons", couponManagementRouter);
  *       - { in: query, name: customerName, schema: { type: string } }
  *       - { in: query, name: bookingDate, schema: { type: string, format: date } }
  *       - { in: query, name: mobile, schema: { type: string } }
- *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, COMPLETED, CANCELLED, NO_SHOW] } }
  *       - { in: query, name: billingStatus, schema: { type: string, enum: [NOT_BILLED, DRAFT, UNPAID, PARTIALLY_PAID, PAID, CANCELLED] } }
  *       - { in: query, name: paymentStatus, schema: { type: string, enum: [UNPAID, PARTIALLY_PAID, PAID, REFUNDED, PARTIALLY_REFUNDED] } }
  *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
@@ -479,7 +487,26 @@ router.use("/coupons", couponManagementRouter);
  *     tags: [Billing]
  *     summary: Validate a coupon against a bill or catalogue items
  *     security: [{ bearerAuth: [] }]
- *     requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { code: { type: string }, couponCode: { type: string }, customerId: { type: string, format: uuid }, billId: { type: string, format: uuid }, services: { type: array, items: { type: object, properties: { serviceId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 } } } }, products: { type: array, items: { type: object, properties: { variantId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 } } } }, subtotal: { type: number, minimum: 0, description: Optional consistency check; the backend recomputes the authoritative subtotal } } } } } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               code: { type: string }
+ *               couponCode: { type: string }
+ *               customerId: { type: string, format: uuid }
+ *               billId: { type: string, format: uuid }
+ *               bookingId: { type: string, format: uuid }
+ *               branchId: { type: string, format: uuid }
+ *               subtotal: { type: number, minimum: 0, description: Optional consistency check; the backend recomputes the authoritative subtotal }
+ *               discountAmount: { type: number, minimum: 0 }
+ *               discountPercent: { type: number, minimum: 0, maximum: 100 }
+ *               applyGst: { type: boolean }
+ *               taxType: { type: string, enum: [CGST_SGST, IGST] }
+ *               services: { type: array, items: { type: object, properties: { serviceId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 }, discountAmount: { type: number }, discountPercent: { type: number, maximum: 100 } } } }
+ *               products: { type: array, items: { type: object, properties: { variantId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 }, discountAmount: { type: number }, discountPercent: { type: number, maximum: 100 } } } }
  *     responses: { 200: { description: Valid coupon with eligible subtotal, discount, taxable amount, GST, and final payable amount }, 400: { description: Invalid coupon, bill/customer mismatch, or submitted subtotal mismatch } }
  * /api/v1/billing/{id}/apply-coupon:
  *   post:
@@ -512,7 +539,7 @@ router.use("/coupons", couponManagementRouter);
  *       - { in: query, name: bookingId, schema: { type: string } }
  *       - { in: query, name: bookingNumber, schema: { type: string } }
  *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
- *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, COMPLETED, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: bookingStatus, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, COMPLETED, CANCELLED, NO_SHOW] } }
  *       - { in: query, name: billingStatus, schema: { type: string, enum: [NOT_BILLED, DRAFT, UNPAID, PARTIALLY_PAID, PAID, CANCELLED] } }
  *       - { in: query, name: invoiceStatus, schema: { type: string, enum: [DRAFT, ISSUED, CANCELLED] } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
@@ -606,7 +633,7 @@ router.use("/coupons", couponManagementRouter);
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: startDate, schema: { type: string, format: date } }
  *       - { in: query, name: endDate, schema: { type: string, format: date } }
- *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, CANCELLED, NO_SHOW] } }
  *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
  *     responses: { 200: { description: Paginated customer bookings with booking-time services, assigned staff, inventory usage, invoice state, and payment status } }
@@ -904,6 +931,68 @@ router.get("/search-booking", allow("billing.view"), validate({ query: bookingSe
 router.get("/bookings/search", allow("billing.view"), validate({ query: bookingBillingSearchQuerySchema }), billingController.searchBillingBookings);
 router.get("/bookings", allow("billing.view"), validate({ query: billingBookingsQuerySchema }), billingController.listBookings);
 router.get("/recent-bookings", allow("billing.view"), validate({ query: billingBookingsQuerySchema }), billingController.recentBookings);
+/**
+ * @swagger
+ * /api/v1/billing/coupons/available:
+ *   get:
+ *     tags: [Coupons]
+ *     summary: List coupons available for a saved or unsaved bill
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: customerId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: billId, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Eligible and ineligible coupons sorted for the billing screen }
+ *       400: { description: Invalid bill or cart input }
+ *       401: { description: Authentication required }
+ *       403: { description: Coupon apply permission or salon scope denied }
+ *   post:
+ *     tags: [Coupons]
+ *     summary: List coupons available for an unsaved cart
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Eligible and ineligible coupons sorted for the billing screen }
+ *       400: { description: Invalid cart input }
+ *       401: { description: Authentication required }
+ *       403: { description: Coupon apply permission or salon scope denied }
+ */
+/**
+ * @swagger
+ * /api/v1/billing/invoices/preview:
+ *   post:
+ *     tags: [Billing]
+ *     summary: Preview invoice totals without saving; coupons are validated and calculated server-side
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               customerId: { type: string, format: uuid }
+ *               billId: { type: string, format: uuid }
+ *               bookingId: { type: string, format: uuid, description: Includes the booking's stored service snapshots; items supplies only additions }
+ *               branchId: { type: string, format: uuid }
+ *               subtotal: { type: number, description: Optional consistency check; coupon validation recomputes catalog/invoice prices }
+ *               discountAmount: { type: number }
+ *               discountPercent: { type: number }
+ *               discountReason: { type: string }
+ *               applyGst: { type: boolean, description: Uses configured GST rates; changing the configured setting requires invoice creation permission }
+ *               taxType: { type: string, enum: [CGST_SGST, IGST], description: Must match configured registration and place of supply }
+ *               couponCode: { type: string, description: Coupon discount amounts are ignored; the code is validated and calculated server-side }
+ *               services: { type: array, items: { type: object, properties: { serviceId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 } } } }
+ *               items: { type: array, items: { type: object, properties: { serviceId: { type: string, format: uuid }, variantId: { type: string, format: uuid }, quantity: { type: integer, minimum: 1 }, discountAmount: { type: number }, discountPercent: { type: number, minimum: 0, maximum: 100 } } } }
+ *     responses:
+ *       200: { description: Complete calculated invoice totals }
+ *       400: { description: DISCOUNT_EXCEEDS_TOTAL or invalid discount reason }
+ *       401: { description: Authentication required }
+ *       403: { description: Discount or coupon permission denied }
+ */
+router.post("/invoices/preview", allow("billing.invoice.create"), couponAccessWhenPreviewing, billingController.previewInvoice);
+router.get("/coupons/available", allow("billing.coupon.apply"), checkModuleAccess("coupons"), billingController.availableCoupons);
+router.post("/coupons/available", allow("billing.coupon.apply"), checkModuleAccess("coupons"), billingController.availableCoupons);
 router.post("/coupons/validate", allow("billing.view"), checkModuleAccess("coupons"), validate({ body: couponValidationSchema }), billingController.validateCoupon);
 router.post("/:id/apply-coupon", allow("billing.invoice.edit"), requireAnyPermissionOrRoles(["billing.coupon.apply", "coupons.manage"], "ADMIN", "SUPER_ADMIN"), validate({ params: invoiceIdParamsSchema, body: invoiceApplyCouponSchema }), billingController.applyCoupon);
 router.delete("/:id/remove-coupon", allow("billing.invoice.edit"), requireAnyPermissionOrRoles(["billing.coupon.remove", "coupons.manage"], "ADMIN", "SUPER_ADMIN"), validate({ params: invoiceIdParamsSchema, body: invoiceRemoveCouponSchema }), billingController.removeCoupon);

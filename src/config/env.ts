@@ -33,7 +33,7 @@ const envSchema = z.object({
     BOOKING_ENGINE_V2: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
     PAYMENT_REQUESTS_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
     PAYMENT_RECONCILIATION_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
-    BILLING_BOOKING_COUPON_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+    BILLING_BOOKING_COUPON_ENABLED: z.enum(["true", "false"]).default("true").transform((value) => value === "true"),
     PAYMENT_ENCRYPTION_KEY: z.string().optional(),
     SMTP_CONFIG_ENCRYPTION_KEY: z.string().optional(),
 });

@@ -74,6 +74,76 @@ async function lockBooking(tx: Prisma.TransactionClient, bookingId: string) {
   if (!rows.length) throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
 }
 
+async function markStaffBusyForService(
+  tx: Prisma.TransactionClient,
+  staffId: string,
+  actorId: string | undefined,
+  now: Date,
+) {
+  const current = await tx.salonStaff.findUnique({
+    where: { id: staffId },
+    select: { availabilityStatus: true },
+  });
+  if (!current || current.availabilityStatus === StaffAvailabilityStatus.BUSY) return;
+  await tx.salonStaff.update({
+    where: { id: staffId },
+    data: {
+      availabilityStatus: StaffAvailabilityStatus.BUSY,
+      availabilityStatusBeforeBusy: current.availabilityStatus,
+      availabilityUpdatedAt: now,
+    },
+  });
+  await tx.staffAvailabilityHistory.create({
+    data: {
+      staffId,
+      previousStatus: current.availabilityStatus,
+      status: StaffAvailabilityStatus.BUSY,
+      changedById: actorId,
+    },
+  });
+}
+
+async function restoreStaffAvailabilityAfterService(
+  tx: Prisma.TransactionClient,
+  staffId: string,
+  bookingId: string,
+  actorId: string | undefined,
+  now: Date,
+) {
+  const [current, activeService] = await Promise.all([
+    tx.salonStaff.findUnique({
+      where: { id: staffId },
+      select: { availabilityStatus: true, availabilityStatusBeforeBusy: true },
+    }),
+    tx.booking.findFirst({
+      where: {
+        staffId,
+        status: BookingStatus.IN_PROGRESS,
+        id: { not: bookingId },
+      },
+      select: { id: true },
+    }),
+  ]);
+  if (current?.availabilityStatus !== StaffAvailabilityStatus.BUSY || activeService) return;
+  const restoredStatus = current.availabilityStatusBeforeBusy ?? StaffAvailabilityStatus.ACTIVE;
+  await tx.salonStaff.update({
+    where: { id: staffId },
+    data: {
+      availabilityStatus: restoredStatus,
+      availabilityStatusBeforeBusy: null,
+      availabilityUpdatedAt: now,
+    },
+  });
+  await tx.staffAvailabilityHistory.create({
+    data: {
+      staffId,
+      previousStatus: StaffAvailabilityStatus.BUSY,
+      status: restoredStatus,
+      changedById: actorId,
+    },
+  });
+}
+
 async function createOrReuseRazorpayOrder(
   tx: Prisma.TransactionClient,
   booking: { id: string; salonId: string; finalAmount: number; totalPaid: number },
@@ -181,8 +251,14 @@ async function refundWalletPayment(bookingId: string, paymentId: string, custome
       if (duplicate) return duplicate;
       const wallet = await tx.customerWallet.upsert({
         where: { customerId },
-        update: { balance: { increment: amount } },
-        create: { customerId, balance: amount },
+        update: {},
+        create: { customerId, balance: 0 },
+      });
+      const previousBalance = roundCurrency(Number(wallet.balance ?? 0));
+      const updatedBalance = roundCurrency(previousBalance + amount);
+      await tx.customerWallet.update({
+        where: { id: wallet.id },
+        data: { balance: updatedBalance },
       });
       const transaction = await tx.walletTransaction.create({
         data: {
@@ -190,6 +266,9 @@ async function refundWalletPayment(bookingId: string, paymentId: string, custome
           customerId,
           type: 'REFUND',
           amount,
+          previousBalance,
+          updatedBalance,
+          paymentMethod: 'WALLET',
           referenceType,
           referenceId: paymentId,
           description: 'Booking cancellation refund',
@@ -472,7 +551,8 @@ const isBookingAdmin = (roles: string[]) => roles.includes('ADMIN') || roles.inc
 const bookingStatusTransitions: Record<BookingStatus, readonly BookingStatus[]> = {
   [BookingStatus.PENDING]: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CANCELLED, BookingStatus.NO_SHOW],
   [BookingStatus.CONFIRMED]: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.DONE, BookingStatus.CANCELLED, BookingStatus.NO_SHOW],
-  [BookingStatus.CHECKED_IN]: [BookingStatus.CHECKED_IN, BookingStatus.DONE, BookingStatus.CANCELLED, BookingStatus.NO_SHOW],
+  [BookingStatus.CHECKED_IN]: [BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS, BookingStatus.DONE, BookingStatus.CANCELLED, BookingStatus.NO_SHOW],
+  [BookingStatus.IN_PROGRESS]: [BookingStatus.IN_PROGRESS, BookingStatus.DONE, BookingStatus.CANCELLED, BookingStatus.NO_SHOW],
   [BookingStatus.DONE]: [BookingStatus.DONE],
   [BookingStatus.CANCELLED]: [BookingStatus.CANCELLED],
   [BookingStatus.NO_SHOW]: [BookingStatus.NO_SHOW],
@@ -1965,6 +2045,8 @@ export const bookingService = {
     const targetStaffId = payload.staffId !== undefined ? payload.staffId : booking.staffId;
     const shouldValidateStaffAvailability = isStaffAvailabilityBlockingStatus(targetStatus)
       && (scheduleWasChanged || payload.status !== undefined && payload.status !== booking.status);
+    const shouldUpdateStaffServiceState = payload.status === BookingStatus.IN_PROGRESS && booking.status !== BookingStatus.IN_PROGRESS
+      || booking.status === BookingStatus.IN_PROGRESS && targetStatus !== BookingStatus.IN_PROGRESS;
     let scheduleValidation: { durationMinutes: number; serviceIds: string[] } | undefined;
     if (scheduleWasChanged || shouldValidateStaffAvailability) {
       const scheduleItems = items ?? await prisma.bookingService.findMany({
@@ -2020,6 +2102,10 @@ export const bookingService = {
     for (const field of ['status', 'bookingDate', 'staffId', 'notes'] as const) {
       if (payload[field] !== undefined) updateData[field] = payload[field];
     }
+    if (payload.status === BookingStatus.CHECKED_IN) {
+      updateData.checkedInAt = new Date();
+      updateData.checkedInById = actor?.userId ?? null;
+    }
     if (rescheduledDate) updateData.bookingDate = rescheduledDate;
     if (totalAmount !== undefined) updateData.totalAmount = totalAmount;
     if (discount !== undefined) updateData.discount = discount;
@@ -2030,8 +2116,11 @@ export const bookingService = {
 
     const updatedBooking = await prisma.$transaction(async (tx) => {
       const locationChanged = Boolean(location && (location.salonId !== booking.salonId || location.branchId !== booking.branchId));
-      if (shouldValidateStaffAvailability && targetStaffId) {
-        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${targetStaffId} FOR UPDATE`);
+      const staffIdsToLock = new Set<string>();
+      if (shouldValidateStaffAvailability && targetStaffId) staffIdsToLock.add(targetStaffId);
+      if (shouldUpdateStaffServiceState && booking.staffId) staffIdsToLock.add(booking.staffId);
+      for (const staffId of [...staffIdsToLock].sort()) {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SalonStaff" WHERE "id" = ${staffId} FOR UPDATE`);
       }
       if (payload.status !== undefined || shouldValidateStaffAvailability && targetStaffId) {
         await lockBooking(tx, id);
@@ -2044,11 +2133,19 @@ export const bookingService = {
           && !bookingStatusTransitions[latestBooking.status].includes(payload.status)) {
           throw { status: 409, code: "INVALID_BOOKING_STATUS_TRANSITION", message: `A booking cannot transition from ${latestBooking.status} to ${payload.status}.` };
         }
+        if (payload.status === BookingStatus.CHECKED_IN
+          && latestBooking.status === BookingStatus.CHECKED_IN) {
+          throw { status: 409, code: "BOOKING_ALREADY_CHECKED_IN", message: "This booking has already been checked in." };
+        }
         if (shouldValidateStaffAvailability
           && (latestBooking.status !== booking.status
             || latestBooking.staffId !== booking.staffId
             || latestBooking.bookingDate.getTime() !== booking.bookingDate.getTime())) {
           throw { status: 409, code: "BOOKING_AVAILABILITY_CHANGED", message: "Booking details changed while confirming. Refresh and try again." };
+        }
+        if (shouldUpdateStaffServiceState
+          && (latestBooking.status !== booking.status || latestBooking.staffId !== booking.staffId)) {
+          throw { status: 409, code: "BOOKING_AVAILABILITY_CHANGED", message: "Booking details changed while updating service status. Refresh and try again." };
         }
         if (targetStatus === BookingStatus.CONFIRMED
           && latestBooking.status === BookingStatus.PENDING
@@ -2073,68 +2170,70 @@ export const bookingService = {
             message: `Bookings can be confirmed up to ${customerDiscoveryConfig.maximumAdvanceBookingDays} days in advance.`,
           };
         }
-        if (!scheduleValidation) {
-          throw { status: 500, code: "BOOKING_SCHEDULE_VALIDATION_MISSING", message: "Unable to validate the booking schedule." };
-        }
-        const scheduleDate = rescheduledDate ?? booking.bookingDate;
-        const scheduleDateOnly = getLocalDateTimeParts(scheduleDate, customerDiscoveryConfig.timeZone).date;
-        const availabilityStaff = await tx.salonStaff.findUnique({
-          where: { id: targetStaffId },
-          select: {
-            id: true,
-            salonId: true,
-            isActive: true,
-            availabilityStatus: true,
-            availabilityStatusBeforeBusy: true,
-            slotBlocks: {
-              where: { date: new Date(`${scheduleDateOnly}T00:00:00.000Z`) },
-              select: { startTime: true, endTime: true },
-            },
-            attendances: {
-              where: { date: new Date(`${scheduleDateOnly}T00:00:00.000Z`) },
-              select: { status: true, checkOutTime: true },
-            },
-            staffProfile: {
-              select: {
-                employmentStatus: true,
-                serviceAssignments: { select: { serviceId: true } },
-                workingSchedule: {
-                  select: {
-                    workingDays: true,
-                    weeklyOffDays: true,
-                    shiftStartTime: true,
-                    shiftEndTime: true,
-                    breakStartTime: true,
-                    breakEndTime: true,
-                    appointmentAvailability: true,
-                    isActive: true,
-                    maximumDailyBookings: true,
+        if (shouldValidateStaffAvailability && targetStaffId) {
+          if (!scheduleValidation) {
+            throw { status: 500, code: "BOOKING_SCHEDULE_VALIDATION_MISSING", message: "Unable to validate the booking schedule." };
+          }
+          const scheduleDate = rescheduledDate ?? booking.bookingDate;
+          const scheduleDateOnly = getLocalDateTimeParts(scheduleDate, customerDiscoveryConfig.timeZone).date;
+          const availabilityStaff = await tx.salonStaff.findUnique({
+            where: { id: targetStaffId },
+            select: {
+              id: true,
+              salonId: true,
+              isActive: true,
+              availabilityStatus: true,
+              availabilityStatusBeforeBusy: true,
+              slotBlocks: {
+                where: { date: new Date(`${scheduleDateOnly}T00:00:00.000Z`) },
+                select: { startTime: true, endTime: true },
+              },
+              attendances: {
+                where: { date: new Date(`${scheduleDateOnly}T00:00:00.000Z`) },
+                select: { status: true, checkOutTime: true },
+              },
+              staffProfile: {
+                select: {
+                  employmentStatus: true,
+                  serviceAssignments: { select: { serviceId: true } },
+                  workingSchedule: {
+                    select: {
+                      workingDays: true,
+                      weeklyOffDays: true,
+                      shiftStartTime: true,
+                      shiftEndTime: true,
+                      breakStartTime: true,
+                      breakEndTime: true,
+                      appointmentAvailability: true,
+                      isActive: true,
+                      maximumDailyBookings: true,
+                    },
                   },
                 },
               },
             },
-          },
-        });
-        const rootSalonId = location?.salonId ?? booking.salonId;
-        const targetBranchId = location ? location.branchId : booking.branchId;
-        const branchSalonIds = branchModuleEnabled
-          ? targetBranchId ? [targetBranchId] : []
-          : (await tx.salon.findMany({ where: { parentId: rootSalonId }, select: { id: true } })).map(({ id: branchId }) => branchId);
-        if (!availabilityStaff?.isActive
-          || ![rootSalonId, ...branchSalonIds].includes(availabilityStaff.salonId)) {
-          throw { status: 400, code: "INVALID_BOOKING_STAFF_SCOPE", message: "The selected staff member is not active at this salon or branch." };
-        }
-        if ((availabilityStaff.staffProfile && availabilityStaff.staffProfile.employmentStatus !== "ACTIVE")
-          || !await staffHasAvailability(
-            tx,
-            availabilityStaff,
-            scheduleDate,
-            scheduleValidation.durationMinutes,
-            scheduleValidation.serviceIds,
-            undefined,
-            id,
-          )) {
-          throw { status: 409, code: "BOOKING_SLOT_UNAVAILABLE", message: "The selected staff member or appointment time is no longer available." };
+          });
+          const rootSalonId = location?.salonId ?? booking.salonId;
+          const targetBranchId = location ? location.branchId : booking.branchId;
+          const branchSalonIds = branchModuleEnabled
+            ? targetBranchId ? [targetBranchId] : []
+            : (await tx.salon.findMany({ where: { parentId: rootSalonId }, select: { id: true } })).map(({ id: branchId }) => branchId);
+          if (!availabilityStaff?.isActive
+            || ![rootSalonId, ...branchSalonIds].includes(availabilityStaff.salonId)) {
+            throw { status: 400, code: "INVALID_BOOKING_STAFF_SCOPE", message: "The selected staff member is not active at this salon or branch." };
+          }
+          if ((availabilityStaff.staffProfile && availabilityStaff.staffProfile.employmentStatus !== "ACTIVE")
+            || !await staffHasAvailability(
+              tx,
+              availabilityStaff,
+              scheduleDate,
+              scheduleValidation.durationMinutes,
+              scheduleValidation.serviceIds,
+              undefined,
+              id,
+            )) {
+            throw { status: 409, code: "BOOKING_SLOT_UNAVAILABLE", message: "The selected staff member or appointment time is no longer available." };
+          }
         }
       }
       if (locationChanged) {
@@ -2222,7 +2321,8 @@ export const bookingService = {
       });
       if (payload.status === BookingStatus.CANCELLED || payload.status === BookingStatus.NO_SHOW) await cancelBookingFinance(id, tx);
       if (payload.status === BookingStatus.DONE) await recordEligibleBookingFinance(tx, id);
-      if (payload.status !== undefined || items !== undefined) {
+      if (updated.status !== BookingStatus.CHECKED_IN && updated.status !== BookingStatus.IN_PROGRESS
+        && (payload.status !== undefined || items !== undefined)) {
         await syncBookingInventoryConsumption(
           tx,
           id,
@@ -2231,13 +2331,23 @@ export const bookingService = {
           { discardDraft: updated.status === BookingStatus.CANCELLED || updated.status === BookingStatus.NO_SHOW },
         );
       }
+      if (shouldUpdateStaffServiceState) {
+        if (updated.status === BookingStatus.IN_PROGRESS && updated.staffId) {
+          await markStaffBusyForService(tx, updated.staffId, actor?.userId, new Date());
+        } else if (booking.status === BookingStatus.IN_PROGRESS && booking.staffId) {
+          await restoreStaffAvailabilityAfterService(tx, booking.staffId, id, actor?.userId, new Date());
+        }
+      }
       return { ...updated, ...getBookingAppointmentTimeFields(updated) };
     });
-    if (scheduleWasChanged && booking.staffId) {
+    const availabilityStaffId = shouldUpdateStaffServiceState
+      ? updatedBooking.staffId ?? booking.staffId
+      : booking.staffId;
+    if ((scheduleWasChanged || shouldUpdateStaffServiceState) && availabilityStaffId) {
       publishSlotAvailabilityUpdated({
         salonId: booking.salonId,
         branchId: booking.branchId,
-        staffId: booking.staffId,
+        staffId: availabilityStaffId,
         date: getLocalDateTimeParts(booking.bookingDate, customerDiscoveryConfig.timeZone).date,
         status: "UPDATED",
       });
@@ -2270,8 +2380,8 @@ export const bookingService = {
         || (!booking.branchId && booking.salonId !== staff.salonId)) {
         throw { status: 403, code: "BOOKING_STAFF_ASSIGNMENT_REQUIRED", message: "You can only start a service assigned to your staff membership and branch." };
       }
-      if (booking.status !== BookingStatus.CONFIRMED) {
-        throw { status: 409, code: "BOOKING_NOT_STARTABLE", message: "Only confirmed bookings can be started." };
+      if (booking.status !== BookingStatus.CONFIRMED && booking.status !== BookingStatus.CHECKED_IN) {
+        throw { status: 409, code: "BOOKING_NOT_STARTABLE", message: "Only confirmed or checked-in bookings can be started." };
       }
       const [attendance, activeService] = await Promise.all([
         tx.attendance.findUnique({
@@ -2279,7 +2389,11 @@ export const bookingService = {
           select: { checkInTime: true, checkOutTime: true, status: true },
         }),
         tx.booking.findFirst({
-          where: { staffId: staff.id, status: BookingStatus.CHECKED_IN, id: { not: bookingId } },
+          where: {
+            staffId: staff.id,
+            status: { in: [BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS] },
+            id: { not: bookingId },
+          },
           select: { id: true },
         }),
       ]);
@@ -2291,35 +2405,19 @@ export const bookingService = {
       }
       const updated = await tx.booking.update({
         where: { id: bookingId },
-        data: { status: BookingStatus.CHECKED_IN },
+        data: {
+          status: BookingStatus.IN_PROGRESS,
+          ...(booking.status === BookingStatus.CONFIRMED
+            ? { checkedInAt: now, checkedInById: actor.userId }
+            : {}),
+        },
         include: { services: true, customer: { select: { firstName: true, lastName: true } } },
       });
       await tx.bookingService.updateMany({
         where: { bookingId, status: { not: "CANCELLED" } },
         data: { status: "PENDING", completedAt: null },
       });
-      const currentAvailability = await tx.salonStaff.findUnique({
-        where: { id: staff.id },
-        select: { availabilityStatus: true, availabilityStatusBeforeBusy: true },
-      });
-      if (currentAvailability && currentAvailability.availabilityStatus !== StaffAvailabilityStatus.BUSY) {
-        await tx.salonStaff.update({
-          where: { id: staff.id },
-          data: {
-            availabilityStatus: StaffAvailabilityStatus.BUSY,
-            availabilityStatusBeforeBusy: currentAvailability.availabilityStatus,
-            availabilityUpdatedAt: now,
-          },
-        });
-        await tx.staffAvailabilityHistory.create({
-          data: {
-            staffId: staff.id,
-            previousStatus: currentAvailability.availabilityStatus,
-            status: StaffAvailabilityStatus.BUSY,
-            changedById: actor.userId,
-          },
-        });
-      }
+      await markStaffBusyForService(tx, staff.id, actor.userId, now);
       return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     await publishBookingSlotChange(bookingId);
@@ -2355,7 +2453,7 @@ export const bookingService = {
         || (!booking.branchId && booking.salonId !== staff.salonId)) {
         throw { status: 403, code: "BOOKING_STAFF_ASSIGNMENT_REQUIRED", message: "You can only complete a service assigned to your staff membership and branch." };
       }
-      if (booking.status !== BookingStatus.CHECKED_IN) {
+      if (booking.status !== BookingStatus.IN_PROGRESS && booking.status !== BookingStatus.CHECKED_IN) {
         throw { status: 409, code: "SERVICE_NOT_IN_PROGRESS", message: "Only an in-service booking can be completed." };
       }
       const completionNote = notes?.trim() ? `Service completion notes: ${notes.trim()}` : undefined;
@@ -2373,29 +2471,7 @@ export const bookingService = {
       });
       await syncBookingInventoryConsumption(tx, bookingId, true, actor.userId, { discardDraft: true });
       await recordEligibleBookingFinance(tx, bookingId);
-      const currentAvailability = await tx.salonStaff.findUnique({
-        where: { id: staff.id },
-        select: { availabilityStatus: true, availabilityStatusBeforeBusy: true },
-      });
-      if (currentAvailability?.availabilityStatus === StaffAvailabilityStatus.BUSY) {
-        const restoredStatus = currentAvailability.availabilityStatusBeforeBusy ?? StaffAvailabilityStatus.ACTIVE;
-        await tx.salonStaff.update({
-          where: { id: staff.id },
-          data: {
-            availabilityStatus: restoredStatus,
-            availabilityStatusBeforeBusy: null,
-            availabilityUpdatedAt: now,
-          },
-        });
-        await tx.staffAvailabilityHistory.create({
-          data: {
-            staffId: staff.id,
-            previousStatus: StaffAvailabilityStatus.BUSY,
-            status: restoredStatus,
-            changedById: actor.userId,
-          },
-        });
-      }
+      await restoreStaffAvailabilityAfterService(tx, staff.id, bookingId, actor.userId, now);
       return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     await publishBookingSlotChange(bookingId);
@@ -2555,6 +2631,9 @@ export const bookingService = {
               customerId,
               type: 'DEBIT',
               amount: walletAmount,
+              previousBalance: roundCurrency(Number(wallet.balance ?? 0)),
+              updatedBalance: roundCurrency(Number(wallet.balance ?? 0) - walletAmount),
+              paymentMethod: 'WALLET',
               referenceType: 'BOOKING_PAYMENT',
               referenceId: booking.id,
               description: 'Booking payment',

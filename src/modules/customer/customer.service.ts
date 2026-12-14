@@ -70,7 +70,7 @@ export const customerVisitProfile = (bookings: any[], now = new Date()) => {
   const completed = bookings.filter((booking) => booking.status === "DONE");
   const cancelled = bookings.filter((booking) => ["CANCELLED", "NO_SHOW"].includes(booking.status));
   const upcoming = bookings.filter((booking) =>
-    ["CONFIRMED", "PENDING", "CHECKED_IN"].includes(booking.status) && booking.bookingDate >= now,
+    ["CONFIRMED", "PENDING", "CHECKED_IN", "IN_PROGRESS"].includes(booking.status) && booking.bookingDate >= now,
   );
   const serviceCounts = new Map<string, { id: string; name: string; count: number }>();
   const staffCounts = new Map<string, { id: string; name: string; count: number }>();

@@ -646,7 +646,7 @@ function financeSuccessExample(schemaName?: string) {
     SettlementSettingsResponse: { settlementMode: "MANUAL", intervalValue: 1, intervalUnit: "DAYS", minimumSettlementAmount: "0.00", autoSettlementEnabled: false, nextSettlementAt: null, sourceAccountNumber: null, sourceAccountConfigured: false },
     PaginatedSettlementResponse: { data: [], items: [], pagination },
     SettlementResponse: { settlementId: "7a9b29b4-8617-4f80-96a1-791eab7ad43a", vendor: { id: "vendor-id", firstName: "Rahul" }, salon: null, branch: null, amount: "700.00", status: "PROCESSING", razorpayReference: null, initiatedAt: "2026-10-06T10:00:00.000Z", completedAt: null, failureReason: null },
-    VendorWalletSummaryResponse: { wallet: { pendingBalance: "1000.00", availableBalance: "0.00", processingBalance: "0.00", paidBalance: "0.00", currency: "INR" }, totals: { totalBookingValue: "1000.00", totalCommission: "300.00", totalVendorPayable: "700.00" } },
+    VendorWalletSummaryResponse: { wallet: { pendingBalance: 1000, availableBalance: 0, processingBalance: 0, paidBalance: 0, currency: "INR" }, totals: { totalBookingValue: 1000, totalCommission: 300, totalVendorPayable: 700, totalCredited: 1000, totalDebited: 300, commissionDeducted: 300, totalSettled: 0 } },
   };
   return { success: true, data: examples[schemaName ?? ""] ?? { message: "Financial operation completed successfully" } };
 }

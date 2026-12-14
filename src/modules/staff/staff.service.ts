@@ -1298,7 +1298,7 @@ export const getMyDashboardService = async (userId: string) => {
         where: {
             staffId,
             bookingDate: { gte: now },
-            status: { in: ["CONFIRMED", "CHECKED_IN", "PENDING"] }
+            status: { in: ["CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "PENDING"] }
         },
         include: {
             customer: { select: { firstName: true, lastName: true, phone: true } },
@@ -1317,7 +1317,7 @@ export const getMyDashboardService = async (userId: string) => {
     const inProgressToday = await prisma.booking.findMany({
         where: {
             staffId,
-            status: "CHECKED_IN",
+            status: "IN_PROGRESS",
             bookingDate: { gte: todayStart, lte: todayEnd }
         },
         include: {
@@ -1435,7 +1435,7 @@ export const getMyAppointmentsService = async (userId: string, query: any = {}) 
         where.bookingDate = { gte: startOfDay(tomorrow), lte: endOfDay(tomorrow) };
     } else if (range === 'upcoming') {
         where.bookingDate = { gte: now };
-        where.status = { in: ['CONFIRMED', 'PENDING', 'CHECKED_IN'] };
+        where.status = { in: ['CONFIRMED', 'PENDING', 'CHECKED_IN', 'IN_PROGRESS'] };
     } else if (range === 'completed') {
         where.status = 'DONE';
     }
@@ -1544,8 +1544,8 @@ export const getMyAppointmentDetailsService = async (userId: string, bookingId: 
         source: booking.bookingSource ?? booking.medium,
         status: booking.status,
         actions: {
-            canStart: booking.status === BookingStatus.CONFIRMED,
-            canComplete: booking.status === BookingStatus.CHECKED_IN,
+            canStart: booking.status === BookingStatus.CHECKED_IN,
+            canComplete: booking.status === BookingStatus.IN_PROGRESS || booking.status === BookingStatus.CHECKED_IN,
         },
     };
 };

@@ -10,7 +10,7 @@ export const reportsQuerySchema = z.object({
     endDate: z.string().date().optional(),
     month: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(1).max(12).optional()),
     year: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(2000).max(2100).optional()),
-    status: z.preprocess((value) => value === "" ? undefined : value, z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"]).optional()),
+    status: z.preprocess((value) => value === "" ? undefined : value, z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "DONE", "CANCELLED", "NO_SHOW"]).optional()),
 }).superRefine((query, context) => {
     if (query.startDate && query.endDate && query.startDate > query.endDate) {
         context.addIssue({ code: "custom", path: ["startDate"], message: "startDate must be before endDate" });

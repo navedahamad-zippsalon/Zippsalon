@@ -266,7 +266,7 @@ export async function setStaffAvailabilityService(
     await lockStaff(tx, staff.id);
     const [activeService, attendance, currentStaff] = await Promise.all([
       tx.booking.findFirst({
-        where: { staffId: staff.id, status: BookingStatus.CHECKED_IN },
+        where: { staffId: staff.id, status: { in: [BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS] } },
         select: { id: true },
       }),
       tx.attendance.findUnique({
@@ -458,14 +458,14 @@ export async function checkOutStaffService(actor: StaffActor, branchId?: string)
     }
     const [activeService, upcomingBooking] = await Promise.all([
       tx.booking.findFirst({
-        where: { staffId: staff.id, status: BookingStatus.CHECKED_IN },
+        where: { staffId: staff.id, status: { in: [BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS] } },
         select: { id: true },
       }),
       tx.booking.findFirst({
         where: {
           staffId: staff.id,
           bookingDate: { gte: localDateRange(date).start, lt: dayEnd },
-          status: { in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN] },
+          status: { in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS] },
         },
         select: { id: true },
       }),
@@ -518,7 +518,7 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
       where: {
         staffId: staff.id,
         bookingDate: { gte: rangeStart, lt: rangeEnd },
-        status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.DONE] },
+        status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS, BookingStatus.DONE] },
       },
       include: {
         customer: { select: { firstName: true, lastName: true, phone: true, email: true } },
@@ -584,7 +584,9 @@ export async function getStaffScheduleViewService(actor: StaffActor, query: Sche
       const booking = interval.booking;
       const status = booking.status === BookingStatus.DONE
         ? "COMPLETED"
-        : booking.status === BookingStatus.CHECKED_IN ? "IN_SERVICE" : "BOOKED";
+        : booking.status === BookingStatus.IN_PROGRESS
+          ? "IN_SERVICE"
+          : booking.status === BookingStatus.CHECKED_IN ? "CHECKED_IN" : "BOOKED";
       return {
         slotId: `booking_${booking.id}`,
         startAt: interval.startAt,
@@ -774,7 +776,7 @@ export async function updateStaffSlotService(
       where: {
         staffId: staff.id,
         bookingDate: { gte: localDateRange(key.date).start, lt: localDateRange(nextDate(key.date)).start },
-        status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN] },
+        status: { in: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS] },
       },
       include: {
         services: { include: { service: { select: { baseDuration: true } }, combo: { select: { duration: true } } } },
@@ -844,7 +846,7 @@ export async function getStaffLiveDashboardService(actor: StaffActor, branchId?:
     where: {
       staffId: staff.id,
       bookingDate: { gte: localDateRange(date).start, lt: localDateRange(nextDate(date)).start },
-      status: { in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN] },
+      status: { in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.IN_PROGRESS] },
     },
     select: { id: true },
   });

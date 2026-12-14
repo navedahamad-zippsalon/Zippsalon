@@ -396,8 +396,11 @@ export async function decideFinancialTransaction(actorId: string, id: string, de
     if (decision === "APPROVE" && ((finance.booking.status === BookingStatus.CANCELLED || finance.booking.status === BookingStatus.NO_SHOW) || cents(finance.booking.totalPaid) < cents(finance.booking.finalAmount))) {
       throw { status: 409, code: "BOOKING_NOT_FINANCIALLY_ELIGIBLE", message: "Only fully paid, non-cancelled bookings can be approved" };
     }
-    const wallet = await tx.vendorWallet.findUnique({ where: { vendorId: finance.vendorId } });
-    if (!wallet) throw { status: 500, code: "VENDOR_WALLET_NOT_FOUND", message: "Vendor wallet was not initialized" };
+    const wallet = await tx.vendorWallet.upsert({
+      where: { vendorId: finance.vendorId },
+      update: {},
+      create: { vendorId: finance.vendorId, currency: "INR", pendingBalance: decimal(0), availableBalance: decimal(0), processingBalance: decimal(0), paidBalance: decimal(0) },
+    });
     const grossCents = cents(finance.vendorGrossAmount);
     if (decision === "APPROVE") {
       const commissionCents = cents(finance.commissionAmount);
@@ -456,7 +459,11 @@ export async function decideFinancialTransaction(actorId: string, id: string, de
 
 export async function getVendorWallet(vendorId: string) {
   const [wallet, aggregates, ledgerTotals] = await Promise.all([
-    prisma.vendorWallet.findUnique({ where: { vendorId } }),
+    prisma.vendorWallet.upsert({
+      where: { vendorId },
+      update: {},
+      create: { vendorId, currency: "INR", pendingBalance: decimal(0), availableBalance: decimal(0), processingBalance: decimal(0), paidBalance: decimal(0) },
+    }),
     prisma.bookingFinancialTransaction.aggregate({ where: { vendorId }, _sum: { bookingAmount: true, commissionAmount: true, vendorPayableAmount: true } }),
     prisma.vendorWalletLedger.groupBy({ by: ["type"], where: { wallet: { vendorId } }, _sum: { amount: true } }),
   ]);
@@ -465,15 +472,23 @@ export async function getVendorWallet(vendorId: string) {
   const commissionDeducted = ledgerTotals.find((row) => row.type === VendorWalletEntryType.COMMISSION_DEBIT)?._sum.amount?.abs() ?? new Prisma.Decimal(0);
   const recentTransactions = await listVendorWalletEntries(vendorId, { page: 1, limit: 5 });
   return {
-    wallet: wallet ?? { vendorId, pendingBalance: new Prisma.Decimal(0), availableBalance: new Prisma.Decimal(0), processingBalance: new Prisma.Decimal(0), paidBalance: new Prisma.Decimal(0), currency: "INR" },
+    wallet: {
+      id: wallet.id,
+      vendorId,
+      pendingBalance: Number(wallet.pendingBalance ?? 0),
+      availableBalance: Number(wallet.availableBalance ?? 0),
+      processingBalance: Number(wallet.processingBalance ?? 0),
+      paidBalance: Number(wallet.paidBalance ?? 0),
+      currency: wallet.currency ?? "INR",
+    },
     totals: {
-      totalBookingValue: aggregates._sum.bookingAmount ?? new Prisma.Decimal(0),
-      totalCommission: aggregates._sum.commissionAmount ?? new Prisma.Decimal(0),
-      totalVendorPayable: aggregates._sum.vendorPayableAmount ?? new Prisma.Decimal(0),
-      totalCredited: credited,
-      totalDebited: debited,
-      commissionDeducted,
-      totalSettled: wallet?.paidBalance ?? new Prisma.Decimal(0),
+      totalBookingValue: Number(aggregates._sum.bookingAmount ?? 0),
+      totalCommission: Number(aggregates._sum.commissionAmount ?? 0),
+      totalVendorPayable: Number(aggregates._sum.vendorPayableAmount ?? 0),
+      totalCredited: Number(credited),
+      totalDebited: Number(debited),
+      commissionDeducted: Number(commissionDeducted),
+      totalSettled: Number(wallet.paidBalance ?? 0),
     },
     recentTransactions: recentTransactions.data,
   };
@@ -571,9 +586,9 @@ export async function listVendorWalletEntries(vendorId: string, query: any = {})
     branchName: item.bookingFinance?.branch?.name ?? null,
     type: item.type,
     bucket: item.bucket,
-    amount: item.amount,
-    balanceBefore: item.balanceBefore,
-    balanceAfter: item.balanceAfter,
+    amount: Number(item.amount ?? 0),
+    balanceBefore: Number(item.balanceBefore ?? 0),
+    balanceAfter: Number(item.balanceAfter ?? 0),
     status: item.settlement?.status ?? item.bookingFinance?.settlementStatus ?? item.bucket,
     description: item.description,
     razorpayReference: item.razorpayReference ?? item.settlement?.razorpayPayoutId ?? null,
@@ -608,11 +623,11 @@ export async function getVendorWalletEntry(vendorId: string, id: string) {
     bookingNumber: entry.bookingFinance ? `BOOK-${entry.bookingFinance.booking.createdAt.getUTCFullYear()}-${entry.bookingFinance.booking.id.replace(/-/g, "").slice(0, 8).toUpperCase()}` : null,
     salonName: entry.bookingFinance?.salon.name ?? null,
     branchName: entry.bookingFinance?.branch?.name ?? null,
-    bookingAmount: entry.bookingFinance?.bookingAmount ?? null,
-    commissionAmount: entry.bookingFinance?.commissionAmount ?? null,
-    vendorPayableAmount: entry.bookingFinance?.vendorPayableAmount ?? null,
-    type: entry.type, bucket: entry.bucket, amount: entry.amount,
-    balanceBefore: entry.balanceBefore, balanceAfter: entry.balanceAfter,
+    bookingAmount: entry.bookingFinance ? Number(entry.bookingFinance.bookingAmount ?? 0) : 0,
+    commissionAmount: entry.bookingFinance ? Number(entry.bookingFinance.commissionAmount ?? 0) : 0,
+    vendorPayableAmount: entry.bookingFinance ? Number(entry.bookingFinance.vendorPayableAmount ?? 0) : 0,
+    type: entry.type, bucket: entry.bucket, amount: Number(entry.amount ?? 0),
+    balanceBefore: Number(entry.balanceBefore ?? 0), balanceAfter: Number(entry.balanceAfter ?? 0),
     status: entry.settlement?.status ?? entry.bookingFinance?.settlementStatus ?? entry.bucket,
     description: entry.description,
     razorpayReference: entry.razorpayReference ?? entry.settlement?.razorpayPayoutId ?? null,
@@ -1293,8 +1308,11 @@ async function initiateSettlement(actorId: string | undefined, vendorId: string)
   if (!recipient?.razorpayFundAccountId || !recipient.isVerified) throw { status: 409, code: "VENDOR_PAYOUT_ACCOUNT_NOT_READY", message: "Vendor must provide a verified payout bank account before settlement" };
   const minimumCents = Math.max(100, cents(settings.minimumSettlementAmount));
   const settlement = await prisma.$transaction(async (tx) => {
-    const wallet = await tx.vendorWallet.findUnique({ where: { vendorId } });
-    if (!wallet) throw { status: 404, code: "VENDOR_WALLET_NOT_FOUND", message: "Vendor wallet not found" };
+    const wallet = await tx.vendorWallet.upsert({
+      where: { vendorId },
+      update: {},
+      create: { vendorId, currency: "INR", pendingBalance: decimal(0), availableBalance: decimal(0), processingBalance: decimal(0), paidBalance: decimal(0) },
+    });
     const amountCents = cents(wallet.availableBalance);
     if (amountCents < minimumCents) throw { status: 409, code: "SETTLEMENT_BELOW_MINIMUM", message: "Available balance is below the configured settlement minimum" };
     const changed = await tx.vendorWallet.updateMany({ where: { id: wallet.id, availableBalance: wallet.availableBalance }, data: { availableBalance: { decrement: decimal(amountCents) }, processingBalance: { increment: decimal(amountCents) } } });
@@ -1375,8 +1393,11 @@ async function completeSettlement(settlementId: string, payoutId: string, utr?: 
   await prisma.$transaction(async (tx) => {
     const settlement = await tx.vendorSettlement.findUnique({ where: { id: settlementId } });
     if (!settlement || settlement.status === VendorSettlementStatus.PAID || settlement.status === VendorSettlementStatus.FAILED || settlement.status === VendorSettlementStatus.REVERSED || settlement.status === VendorSettlementStatus.MANUAL_REVIEW) return;
-    const wallet = await tx.vendorWallet.findUnique({ where: { vendorId: settlement.vendorId } });
-    if (!wallet) throw { status: 500, code: "VENDOR_WALLET_NOT_FOUND", message: "Vendor wallet not found" };
+    const wallet = await tx.vendorWallet.upsert({
+      where: { vendorId: settlement.vendorId },
+      update: {},
+      create: { vendorId: settlement.vendorId, currency: "INR", pendingBalance: decimal(0), availableBalance: decimal(0), processingBalance: decimal(0), paidBalance: decimal(0) },
+    });
     const amountCents = cents(settlement.amount);
     await moveWallet(tx, { walletId: wallet.id, bucket: VendorWalletBucket.PROCESSING, deltaCents: -amountCents, type: VendorWalletEntryType.SETTLEMENT_PAID, idempotencyKey: `settlement:${settlement.id}:processing-debit`, settlementId, razorpayReference: payoutId, description: "Payout processed by RazorpayX" });
     await moveWallet(tx, { walletId: wallet.id, bucket: VendorWalletBucket.PAID, deltaCents: amountCents, type: VendorWalletEntryType.SETTLEMENT_PAID, idempotencyKey: `settlement:${settlement.id}:paid-credit`, settlementId, razorpayReference: payoutId, description: "Vendor payout completed" });
@@ -1390,8 +1411,11 @@ async function failSettlement(settlementId: string, failureReason: string, statu
   await prisma.$transaction(async (tx) => {
     const settlement = await tx.vendorSettlement.findUnique({ where: { id: settlementId } });
     if (!settlement || settlement.status === VendorSettlementStatus.FAILED || settlement.status === VendorSettlementStatus.REVERSED || settlement.status === VendorSettlementStatus.MANUAL_REVIEW) return;
-    const wallet = await tx.vendorWallet.findUnique({ where: { vendorId: settlement.vendorId } });
-    if (!wallet) throw { status: 500, code: "VENDOR_WALLET_NOT_FOUND", message: "Vendor wallet not found" };
+    const wallet = await tx.vendorWallet.upsert({
+      where: { vendorId: settlement.vendorId },
+      update: {},
+      create: { vendorId: settlement.vendorId, currency: "INR", pendingBalance: decimal(0), availableBalance: decimal(0), processingBalance: decimal(0), paidBalance: decimal(0) },
+    });
     const amountCents = cents(settlement.amount);
     const wasPaid = settlement.status === VendorSettlementStatus.PAID;
     const debitBucket = wasPaid ? VendorWalletBucket.PAID : VendorWalletBucket.PROCESSING;
@@ -1572,8 +1596,11 @@ export async function cancelBookingFinance(bookingId: string, transaction?: Pris
       return updated;
     }
     if (finance.approvalStatus === BookingFinanceApprovalStatus.PENDING || finance.approvalStatus === BookingFinanceApprovalStatus.HELD || finance.approvalStatus === BookingFinanceApprovalStatus.APPROVED) {
-      const wallet = await tx.vendorWallet.findUnique({ where: { vendorId: finance.vendorId } });
-      if (!wallet) throw { status: 500, code: "VENDOR_WALLET_NOT_FOUND", message: "Vendor wallet not found" };
+      const wallet = await tx.vendorWallet.upsert({
+        where: { vendorId: finance.vendorId },
+        update: {},
+        create: { vendorId: finance.vendorId, currency: "INR", pendingBalance: decimal(0), availableBalance: decimal(0), processingBalance: decimal(0), paidBalance: decimal(0) },
+      });
       const bucket = finance.approvalStatus === BookingFinanceApprovalStatus.APPROVED ? VendorWalletBucket.AVAILABLE : VendorWalletBucket.PENDING;
       const reversalCents = finance.approvalStatus === BookingFinanceApprovalStatus.APPROVED ? cents(finance.vendorPayableAmount) : cents(finance.vendorGrossAmount);
       await moveWallet(tx, { walletId: wallet.id, bucket, deltaCents: -reversalCents, type: VendorWalletEntryType.CANCELLATION_REVERSAL, idempotencyKey: `booking-finance:${finance.id}:cancel-reversal`, bookingFinanceId: finance.id, reference: bookingId, description: "Reverse vendor booking funds after cancellation" });

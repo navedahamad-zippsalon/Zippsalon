@@ -36,7 +36,7 @@ export const adminListQuerySchema = z.object({
     vendorId: z.string().uuid().optional(),
     // This is deliberately the union of statuses exposed by the Admin modules.
     // Individual services only map values meaningful to their own entity.
-    status: z.enum(["ACTIVE", "INACTIVE", "PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"]).optional(),
+    status: z.enum(["ACTIVE", "INACTIVE", "PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "DONE", "CANCELLED", "NO_SHOW"]).optional(),
     dateFrom: z.coerce.date().optional(),
     dateTo: z.coerce.date().optional(),
     createdFrom: z.coerce.date().optional(),
@@ -52,7 +52,7 @@ export const adminBooleanStatusListQuerySchema = adminListQuerySchema.extend({
 });
 
 export const adminBookingListQuerySchema = adminListQuerySchema.extend({
-    status: z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"]).optional(),
+    status: z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "DONE", "CANCELLED", "NO_SHOW"]).optional(),
     source: z.enum(["APP", "WEB"]).optional(),
     paymentStatus: z.enum(["PENDING", "COMPLETED", "FAILED", "REFUNDED"]).optional(),
     customerId: z.string().uuid().optional(),

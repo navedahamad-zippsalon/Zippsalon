@@ -84,7 +84,7 @@ export const bookingController = {
           .filter((booking: any) => booking.status === "DONE")
           .reduce((sum: number, booking: any) => sum + Number(booking.finalAmount ?? 0), 0);
         const upcomingValue = result.bookings
-          .filter((booking: any) => ["CONFIRMED", "PENDING", "CHECKED_IN"].includes(booking.status))
+          .filter((booking: any) => ["CONFIRMED", "PENDING", "CHECKED_IN", "IN_PROGRESS"].includes(booking.status))
           .reduce((sum: number, booking: any) => sum + Number(booking.finalAmount ?? 0), 0);
         (result as any).summary = {
           bookings: filtered.length,
@@ -264,7 +264,12 @@ export const bookingController = {
     try {
       const id = req.params.id as string;
       const result = await bookingService.updateBooking(id, req.body, req.user);
-      res.json({ success: true, data: result });
+      res.json({
+        success: true,
+        ...(req.body.status === "CHECKED_IN" ? { message: "Customer checked in successfully" } : {}),
+        ...(req.body.status === "IN_PROGRESS" ? { message: "Service started successfully" } : {}),
+        data: result,
+      });
     } catch (error: any) {
       res.status(error.status || 500).json({ success: false, code: error.code, message: error.message });
     }

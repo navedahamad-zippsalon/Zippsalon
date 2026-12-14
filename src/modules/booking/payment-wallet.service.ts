@@ -143,7 +143,7 @@ function paymentDto(payment: Prisma.PaymentGetPayload<{ include: typeof paymentI
     vendorName: personName(booking.salon.owner.firstName, booking.salon.owner.lastName),
     salonName: booking.salon.name,
     branchName: booking.branch?.name ?? null,
-    amount: payment.amount,
+    amount: Number(payment.amount ?? 0),
     currency: "INR",
     transactionType: "PAYMENT",
     paymentMethod: payment.method,
@@ -205,7 +205,7 @@ export async function paymentOverview(query: ListQuery) {
         prisma.payment.count({ where: makePaymentWhere(query, status) }),
         prisma.payment.aggregate({ where: makePaymentWhere(query, status), _sum: { amount: true } }),
       ]);
-      return { status, count, amount: total._sum.amount ?? 0 };
+      return { status, count, amount: Number(total._sum.amount ?? 0) };
     })),
     prisma.payment.aggregate({
       where: { ...makePaymentWhere({ ...query, startDate: undefined, endDate: undefined, from: undefined, to: undefined }, PaymentStatus.COMPLETED), createdAt: { gte: todayStart, lt: tomorrow } },
@@ -219,7 +219,7 @@ export async function paymentOverview(query: ListQuery) {
     pendingPayments: byStatus.PENDING,
     failedPayments: byStatus.FAILED,
     refundedPayments: byStatus.REFUNDED,
-    todayRevenue: today._sum.amount ?? 0,
+    todayRevenue: Number(today._sum.amount ?? 0),
     filters: { startDate: query.startDate ?? query.from, endDate: query.endDate ?? query.to },
   };
 }
@@ -260,15 +260,16 @@ export async function listCustomerWallets(query: ListQuery) {
   ]);
   const ids = wallets.map(({ id }) => id);
   const sums = ids.length ? await prisma.walletTransaction.groupBy({
-    by: ["walletId", "type"],
+    by: ["walletId", "type", "status"],
     where: { walletId: { in: ids }, ...(dateBounds(query) ? { createdAt: dateBounds(query) } : {}) },
     _sum: { amount: true },
   }) : [];
   const totals = new Map<string, { credit: number; debit: number }>();
   for (const row of sums) {
+    if (row.status !== "COMPLETED") continue;
     const current = totals.get(row.walletId) ?? { credit: 0, debit: 0 };
-    if (row.type === "CREDIT" || row.type === "REFUND" || row.type === "REFERRAL_REWARD" || row.type === "PROMOTIONAL_REWARD") current.credit += row._sum.amount ?? 0;
-    else current.debit += row._sum.amount ?? 0;
+    if (row.type === "CREDIT" || row.type === "REFUND" || row.type === "REFERRAL_REWARD" || row.type === "PROMOTIONAL_REWARD") current.credit += Number(row._sum.amount ?? 0);
+    else current.debit += Number(row._sum.amount ?? 0);
     totals.set(row.walletId, current);
   }
   const data = wallets.map((wallet) => ({
@@ -276,11 +277,14 @@ export async function listCustomerWallets(query: ListQuery) {
     customerName: personName(wallet.customer.firstName, wallet.customer.lastName),
     mobile: wallet.customer.phone,
     email: wallet.customer.email,
-    balance: wallet.balance,
+    balance: Number(wallet.balance ?? 0),
     currency: wallet.currency,
     credit: totals.get(wallet.id)?.credit ?? 0,
     debit: totals.get(wallet.id)?.debit ?? 0,
-    lastTransaction: wallet.transactions[0] ?? null,
+    lastTransaction: wallet.transactions[0] ? {
+      ...wallet.transactions[0],
+      amount: Number(wallet.transactions[0].amount ?? 0),
+    } : null,
     status: wallet.customer.isActive ? "ACTIVE" : "INACTIVE",
   }));
   return { data, items: data, pagination: pagination(query.page, query.limit, total) };
@@ -342,7 +346,14 @@ export async function listCustomerWalletTransactions(query: ListQuery) {
     customerName: personName(row.customer.firstName, row.customer.lastName),
     mobile: row.customer.phone,
     type: row.type,
-    amount: row.amount,
+    walletId: row.walletId,
+    customerId: row.customerId,
+    amount: Number(row.amount ?? 0),
+    previousBalance: Number(row.previousBalance ?? 0),
+    updatedBalance: Number(row.updatedBalance ?? 0),
+    paymentMethod: row.paymentMethod ?? "WALLET",
+    referenceType: row.referenceType ?? null,
+    referenceId: row.referenceId ?? null,
     status: row.status,
     description: row.description,
     createdAt: row.createdAt,
@@ -417,14 +428,14 @@ export async function listAdminWalletOverview(query: ListQuery) {
     prisma.bookingFinancialTransaction.aggregate({ where: financeWhere, _sum: { bookingAmount: true, commissionAmount: true, vendorPayableAmount: true }, _count: { _all: true } }),
   ]);
   return {
-    pendingWallet: wallets._sum.pendingBalance ?? 0,
-    availableWallet: wallets._sum.availableBalance ?? 0,
-    processingWallet: wallets._sum.processingBalance ?? 0,
-    settledWallet: wallets._sum.paidBalance ?? 0,
+    pendingWallet: Number(wallets._sum.pendingBalance ?? 0),
+    availableWallet: Number(wallets._sum.availableBalance ?? 0),
+    processingWallet: Number(wallets._sum.processingBalance ?? 0),
+    settledWallet: Number(wallets._sum.paidBalance ?? 0),
     totalWallet: Number(wallets._sum.pendingBalance ?? 0) + Number(wallets._sum.availableBalance ?? 0) + Number(wallets._sum.processingBalance ?? 0) + Number(wallets._sum.paidBalance ?? 0),
-    totalEarned: finance._sum.bookingAmount ?? 0,
-    totalCommission: finance._sum.commissionAmount ?? 0,
-    totalVendorPayable: finance._sum.vendorPayableAmount ?? 0,
+    totalEarned: Number(finance._sum.bookingAmount ?? 0),
+    totalCommission: Number(finance._sum.commissionAmount ?? 0),
+    totalVendorPayable: Number(finance._sum.vendorPayableAmount ?? 0),
     transactionCount: finance._count._all,
   };
 }
@@ -476,19 +487,19 @@ export async function paymentFinancialReport(query: ListQuery) {
     prisma.vendorSettlement.aggregate({ where: settlementWhere, _sum: { amount: true } }),
   ]);
   return {
-    paymentRevenue: revenue._sum.amount ?? 0,
-    bookingRevenue: finance._sum.bookingAmount ?? 0,
-    commission: finance._sum.commissionAmount ?? 0,
-    vendorPayable: finance._sum.vendorPayableAmount ?? 0,
+    paymentRevenue: Number(revenue._sum.amount ?? 0),
+    bookingRevenue: Number(finance._sum.bookingAmount ?? 0),
+    commission: Number(finance._sum.commissionAmount ?? 0),
+    vendorPayable: Number(finance._sum.vendorPayableAmount ?? 0),
     wallet: {
-      pending: wallets._sum.pendingBalance ?? 0,
-      available: wallets._sum.availableBalance ?? 0,
-      processing: wallets._sum.processingBalance ?? 0,
-      settled: wallets._sum.paidBalance ?? 0,
+      pending: Number(wallets._sum.pendingBalance ?? 0),
+      available: Number(wallets._sum.availableBalance ?? 0),
+      processing: Number(wallets._sum.processingBalance ?? 0),
+      settled: Number(wallets._sum.paidBalance ?? 0),
     },
-    settlement: settlements._sum?.amount ?? 0,
-    refund: refunded._sum.amount ?? 0,
-    failedPayment: failed._sum.amount ?? 0,
+    settlement: Number(settlements._sum?.amount ?? 0),
+    refund: Number(refunded._sum.amount ?? 0),
+    failedPayment: Number(failed._sum.amount ?? 0),
   };
 }
 
@@ -534,10 +545,10 @@ export async function listCommissionTransactions(query: ListQuery) {
     vendorName: personName(row.vendor.firstName, row.vendor.lastName),
     salonName: row.salon.name,
     branchName: row.branch?.name ?? null,
-    bookingAmount: row.bookingAmount,
-    commissionRate: row.commissionValue,
-    commissionAmount: row.commissionAmount,
-    vendorPayable: row.vendorPayableAmount,
+    bookingAmount: Number(row.bookingAmount ?? 0),
+    commissionRate: Number(row.commissionValue ?? 0),
+    commissionAmount: Number(row.commissionAmount ?? 0),
+    vendorPayable: Number(row.vendorPayableAmount ?? 0),
     approvalStatus: row.approvalStatus,
     actions: financeTransactionActions(row.approvalStatus),
     settlementStatus: row.settlementStatus,
@@ -598,9 +609,9 @@ export async function listVendorWalletLedger(query: ListQuery) {
     salonName: row.bookingFinance?.salon.name ?? null,
     branchName: row.bookingFinance?.branch?.name ?? null,
     type: row.type,
-    amount: row.amount,
-    balanceBefore: row.balanceBefore,
-    balanceAfter: row.balanceAfter,
+    amount: Number(row.amount ?? 0),
+    balanceBefore: Number(row.balanceBefore ?? 0),
+    balanceAfter: Number(row.balanceAfter ?? 0),
     status: row.settlement?.status ?? "COMPLETED",
     bucket: row.bucket,
     createdAt: row.createdAt,
@@ -646,7 +657,7 @@ export async function listSettlementHistory(query: ListQuery) {
     vendorName: personName(row.vendor.firstName, row.vendor.lastName),
     salonNames: [...new Set(row.bookingTransactions.map(({ salon }) => salon.name))],
     branchNames: [...new Set(row.bookingTransactions.flatMap(({ branch }) => branch ? [branch.name] : []))],
-    amount: row.amount,
+    amount: Number(row.amount ?? 0),
     status: row.status,
     razorpayReference: row.razorpayPayoutId,
     initiatedAt: row.createdAt,

@@ -1136,7 +1136,47 @@ export const openapiSchemas = {
     type: "object",
     properties: {
       success: { type: "boolean", example: true },
-      data: { type: "object", properties: { wallet: { type: "object", properties: { pendingBalance: { type: "string" }, availableBalance: { type: "string" }, processingBalance: { type: "string" }, paidBalance: { type: "string" }, currency: { type: "string" } } }, totals: { type: "object", properties: { totalBookingValue: { type: "string" }, totalCommission: { type: "string" }, totalVendorPayable: { type: "string" } } } } },
+      data: { type: "object", properties: { wallet: { type: "object", properties: { pendingBalance: { type: "number", default: 0 }, availableBalance: { type: "number", default: 0 }, processingBalance: { type: "number", default: 0 }, paidBalance: { type: "number", default: 0 }, currency: { type: "string", default: "INR" } } }, totals: { type: "object", properties: { totalBookingValue: { type: "number", default: 0 }, totalCommission: { type: "number", default: 0 }, totalVendorPayable: { type: "number", default: 0 }, totalCredited: { type: "number", default: 0 }, totalDebited: { type: "number", default: 0 }, commissionDeducted: { type: "number", default: 0 }, totalSettled: { type: "number", default: 0 } } } } },
+    },
+  },
+  CustomerWalletResponse: {
+    type: "object",
+    properties: {
+      success: { type: "boolean", example: true },
+      data: {
+        type: "object",
+        properties: {
+          id: { type: "string", format: "uuid" },
+          customerId: { type: "string", format: "uuid" },
+          balance: { type: "number", default: 0 },
+          availableBalance: { type: "number", default: 0 },
+          totalCredit: { type: "number", default: 0 },
+          totalDebit: { type: "number", default: 0 },
+          pendingAmount: { type: "number", default: 0 },
+          cashback: { type: "number", default: 0 },
+          currency: { type: "string", default: "INR" },
+          transactions: { type: "array", default: [], items: { $ref: "#/components/schemas/WalletTransactionResponse" } },
+        },
+      },
+    },
+  },
+  WalletTransactionResponse: {
+    type: "object",
+    properties: {
+      id: { type: "string", format: "uuid" },
+      walletId: { type: "string", format: "uuid" },
+      customerId: { type: "string", format: "uuid" },
+      transactionId: { type: "string", format: "uuid" },
+      type: { type: "string", enum: ["CREDIT", "DEBIT", "REFUND", "REFERRAL_REWARD", "PROMOTIONAL_REWARD", "BOOKING_ADJUSTMENT"] },
+      amount: { type: "number", default: 0 },
+      previousBalance: { type: "number", default: 0 },
+      updatedBalance: { type: "number", default: 0 },
+      paymentMethod: { type: "string", default: "WALLET" },
+      referenceType: { type: "string", nullable: true },
+      referenceId: { type: "string", nullable: true },
+      status: { type: "string", enum: ["PENDING", "COMPLETED", "FAILED", "REVERSED"], default: "COMPLETED" },
+      description: { type: "string", nullable: true },
+      createdAt: { type: "string", format: "date-time" },
     },
   },
 };

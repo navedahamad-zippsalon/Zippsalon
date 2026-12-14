@@ -27,7 +27,7 @@ type BookingSlotChange = SlotAvailabilityChange & {
   staffId: string;
   startAt: Date;
   endAt: Date;
-  status: "PENDING" | "CONFIRMED" | "CHECKED_IN" | "DONE" | "CANCELLED" | "NO_SHOW";
+  status: "PENDING" | "CONFIRMED" | "CHECKED_IN" | "IN_PROGRESS" | "DONE" | "CANCELLED" | "NO_SHOW";
 };
 
 type Ack = (response: Record<string, unknown>) => void;
@@ -258,6 +258,8 @@ export function publishBookingSlotChanged(change: BookingSlotChange) {
     : change.status === "CONFIRMED"
     ? "slot:booking:confirmed"
     : change.status === "CHECKED_IN"
+      ? "slot:booking:checked_in"
+    : change.status === "IN_PROGRESS"
       ? "slot:booking:in_progress"
       : change.status === "DONE"
         ? "slot:booking:completed"
@@ -289,6 +291,8 @@ export function publishBookingSlotChanged(change: BookingSlotChange) {
     : change.status === "CONFIRMED"
       ? ["slot:confirmed"]
       : change.status === "CHECKED_IN"
+        ? ["slot:checked-in"]
+      : change.status === "IN_PROGRESS"
         ? ["slot:in-progress"]
         : change.status === "DONE"
           ? ["slot:completed", "slot:released"]

@@ -31,6 +31,7 @@ enum BookingStatus {
   PENDING
   CONFIRMED
   CHECKED_IN
+  IN_PROGRESS
   DONE
   CANCELLED
   NO_SHOW
@@ -689,6 +690,7 @@ model User {
   salonCustomers                   SalonCustomer[]
   favoriteSalons                   CustomerFavoriteSalon[]
   couponsOwned                     Coupon[]                      @relation("CouponOwner")
+  couponsDeleted                   Coupon[]                      @relation("CouponDeletedBy")
   couponRedemptions                CouponRedemption[]
   couponAssignments                CouponVendor[]
   reviews                          Review[]
@@ -721,6 +723,7 @@ model User {
   passwordResetTokens                  PasswordResetToken[]
   customerOtpChallenges                CustomerOtpChallenge[]
   customerBookings                     Booking[]                       @relation("CustomerBookings")
+  bookingsCheckedIn                    Booking[]                       @relation("BookingCheckedInBy")
   inventoryProducts                    VendorProduct[]
   productCategories                    ProductCategory[]               @relation("ProductCategoryVendor")
   productBrands                        ProductBrand[]                  @relation("ProductBrandVendor")
@@ -1100,6 +1103,7 @@ model Salon {
   lateGraceMinutes              Int      @default(10)
   showLeaderboardRevenueToStaff Boolean  @default(true)
   maxManualDiscountPercent      Int      @default(100)
+  maxBillDiscountPercent        Int?
 }
 
 model SalonBookingLink {
@@ -2839,6 +2843,8 @@ model Booking {
 
   notes    String?
   couponId String?
+  checkedInAt   DateTime?
+  checkedInById String?
 
   salon       Salon             @relation(fields: [salonId], references: [id], onDelete: Cascade)
   branch      Salon?            @relation("BookingBranch", fields: [branchId], references: [id], onDelete: SetNull)
@@ -2847,6 +2853,7 @@ model Booking {
   staff       SalonStaff?       @relation(fields: [staffId], references: [id])
   gstConfig   GSTConfiguration? @relation(fields: [gstConfigurationId], references: [id], onDelete: SetNull)
   coupon      Coupon?           @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  checkedInBy User?             @relation("BookingCheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
 
   services                    BookingService[]
   staffCommissionTransactions StaffCommissionTransaction[]
@@ -2883,7 +2890,7 @@ model Booking {
 
 model Coupon {
   id                 String             @id @default(uuid())
-  code               String             @unique
+  code                       String
   title              String
   description        String?
   ownerType          CouponOwnerType
@@ -2916,9 +2923,13 @@ model Coupon {
   productCategoryAssignments CouponProductCategory[]
   bookings           Booking[]
   billingInvoices    BillingInvoice[]
+  deletedAt                  DateTime?
+  deletedById                String?
+  deletedBy                  User?                     @relation("CouponDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
+  @@index([code])
   @@index([ownerId, isActive])
   @@index([salonId, branchId, serviceId])
   @@index([startAt, endAt])
@@ -3052,6 +3063,9 @@ model WalletTransaction {
   customerId    String
   type          WalletTransactionType
   amount        Float
+  previousBalance Float                  @default(0)
+  updatedBalance  Float                  @default(0)
+  paymentMethod   String                 @default("WALLET")
   referenceType String?
   referenceId   String?
   description   String?
@@ -3061,6 +3075,8 @@ model WalletTransaction {
   createdAt     DateTime                @default(now())
 
   @@index([customerId, createdAt])
+  @@index([customerId, status, createdAt])
+  @@index([walletId, status, createdAt])
   @@index([referenceType, referenceId])
 }
 
@@ -3529,6 +3545,9 @@ model BillingInvoice {
   subtotal               Decimal              @db.Decimal(12, 2)
   discount               Decimal              @db.Decimal(12, 2)
   couponDiscount         Decimal              @default(0) @db.Decimal(12, 2)
+  discountReason         String?
+  discountType           String?
+  discountValue          Decimal?             @db.Decimal(12, 2)
   taxableAmount          Decimal              @db.Decimal(12, 2)
   cgstRate               Decimal              @default(0) @db.Decimal(7, 4)
   sgstRate               Decimal              @default(0) @db.Decimal(7, 4)

@@ -50,7 +50,7 @@ export const dashboardStatsQuerySchema = z.object({
     bookingStatus: z.preprocess((value) => {
         const token = normalizeQueryToken(value);
         return token ? token.toUpperCase() : undefined;
-    }, z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"]).optional()),
+    }, z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "DONE", "CANCELLED", "NO_SHOW"]).optional()),
     paymentStatus: z.preprocess((value) => normalizeQueryToken(value), z.enum(["PENDING", "COMPLETED", "FAILED", "REFUNDED"]).optional()),
 }).passthrough().superRefine((query, context) => {
     if ((query.range === "custom" || query.period === "custom") && (!query.startDate || !query.endDate)) {

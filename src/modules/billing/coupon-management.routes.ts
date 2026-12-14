@@ -103,6 +103,32 @@ router.post(
   validate({ body: couponManagementSchema }),
   billingController.createCoupon,
 );
+/**
+ * @swagger
+ * /api/v1/coupons/{id}/usage:
+ *   get:
+ *     tags: [Coupons]
+ *     summary: Get coupon usage history
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: from, schema: { type: string, format: date-time } }
+ *       - { in: query, name: to, schema: { type: string, format: date-time } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses:
+ *       200: { description: Coupon usage summary and paginated history }
+ *       401: { description: Authentication required }
+ *       403: { description: Missing coupon view permission or salon scope }
+ *       404: { description: Coupon not found }
+ */
+router.get(
+  "/:id/usage",
+  checkModuleAccess("coupons"),
+  requireAnyPermissionOrRoles(["billing.coupon.view", "coupons.view", "coupons.manage"], "ADMIN", "SUPER_ADMIN"),
+  validate({ params: couponIdParamsSchema }),
+  billingController.couponUsage,
+);
 router.get(
   "/:id",
   checkModuleAccess("coupons"),

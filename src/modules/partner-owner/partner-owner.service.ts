@@ -580,7 +580,7 @@ export const partnerOwnerService = {
       where: {
         ...inScope(scope),
         bookingDate: upcomingBounds,
-        status: { in: ["PENDING", "CONFIRMED", "CHECKED_IN"] },
+        status: { in: ["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS"] },
       },
       select: { finalAmount: true },
     });

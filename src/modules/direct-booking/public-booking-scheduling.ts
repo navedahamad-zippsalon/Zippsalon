@@ -42,10 +42,10 @@ type PublicBookingConflict = {
 
 export type AvailableTimeSlot = { start: string; end: string };
 
-export const STAFF_BOOKING_BLOCKING_STATUSES = ["PENDING", "CONFIRMED", "CHECKED_IN"] as const;
+export const STAFF_BOOKING_BLOCKING_STATUSES = ["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS"] as const;
 
 export function isStaffAvailabilityBlockingStatus(status: string | null | undefined) {
-  return status === "PENDING" || status === "CONFIRMED" || status === "CHECKED_IN";
+  return status === "PENDING" || status === "CONFIRMED" || status === "CHECKED_IN" || status === "IN_PROGRESS";
 }
 
 export function isPendingReservationExpired(createdAt: Date | null | undefined, totalPaid = 0, now = Date.now()) {

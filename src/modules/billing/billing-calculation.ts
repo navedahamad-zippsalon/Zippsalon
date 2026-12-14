@@ -21,6 +21,89 @@ export function resolveInvoiceGstRates(
   };
 }
 
+export function calculateBillPreview(input: {
+  subtotalCents: number;
+  lineDiscountCents: number;
+  billDiscountCents: number;
+  billDiscountType?: "AMOUNT" | "PERCENT";
+  billDiscountValue?: number;
+  billDiscountReason?: string;
+  couponDiscountCents: number;
+  eligibleSubtotalCents: number;
+  couponCode?: string | null;
+  couponTitle?: string | null;
+  cgstRate: number;
+  sgstRate: number;
+  igstRate: number;
+  taxType: "CGST_SGST" | "IGST";
+  pricingMode?: "INCLUSIVE" | "EXCLUSIVE";
+}) {
+  const subtotalCents = input.subtotalCents;
+  const lineDiscountCents = input.lineDiscountCents;
+  let billDiscountCents = input.billDiscountCents;
+  if (input.billDiscountType === "PERCENT") {
+    billDiscountCents = Math.round((subtotalCents - lineDiscountCents) * (input.billDiscountValue ?? 0) / 100);
+  }
+  const couponDiscountCents = input.couponDiscountCents;
+  if (lineDiscountCents < 0 || billDiscountCents < 0 || couponDiscountCents < 0
+    || lineDiscountCents + billDiscountCents + couponDiscountCents > subtotalCents) {
+    throw { status: 400, code: "DISCOUNT_EXCEEDS_TOTAL", message: "The discounts cannot exceed the invoice subtotal." };
+  }
+  const discountedCents = subtotalCents - lineDiscountCents - billDiscountCents - couponDiscountCents;
+  const taxType = input.taxType;
+  const cgstRate = taxType === "CGST_SGST" ? input.cgstRate : 0;
+  const sgstRate = taxType === "CGST_SGST" ? input.sgstRate : 0;
+  const igstRate = taxType === "IGST" ? input.igstRate : 0;
+  let taxableCents = discountedCents;
+  let cgstCents = 0;
+  let sgstCents = 0;
+  let igstCents = 0;
+  if (input.pricingMode === "INCLUSIVE") {
+    const totalRate = cgstRate + sgstRate + igstRate;
+    taxableCents = totalRate > 0 ? Math.round(discountedCents * 100 / (100 + totalRate)) : discountedCents;
+  } else {
+    cgstCents = Math.round(taxableCents * cgstRate / 100);
+    sgstCents = Math.round(taxableCents * sgstRate / 100);
+    igstCents = Math.round(taxableCents * igstRate / 100);
+  }
+  if (input.pricingMode === "INCLUSIVE") {
+    cgstCents = taxType === "CGST_SGST" ? Math.round(taxableCents * cgstRate / 100) : 0;
+    sgstCents = taxType === "CGST_SGST" ? discountedCents - taxableCents - cgstCents : 0;
+    igstCents = taxType === "IGST" ? discountedCents - taxableCents : 0;
+  }
+  const gstCents = cgstCents + sgstCents + igstCents;
+  const grandTotalCents = input.pricingMode === "INCLUSIVE" ? discountedCents : taxableCents + gstCents;
+  const payableCents = grandTotalCents;
+  const roundOffCents = payableCents % 100;
+  const roundOff = roundOffCents === 0 ? 0 : Number(((100 - roundOffCents) / 100).toFixed(2));
+  return {
+    subtotal: subtotalCents / 100,
+    lineDiscount: lineDiscountCents / 100,
+    billDiscount: {
+      type: input.billDiscountType ?? "AMOUNT",
+      value: input.billDiscountValue ?? 0,
+      amount: billDiscountCents / 100,
+      reason: input.billDiscountReason ?? null,
+    },
+    coupon: input.couponCode
+      ? { code: input.couponCode, title: input.couponTitle ?? null, amount: couponDiscountCents / 100, eligibleSubtotal: input.eligibleSubtotalCents / 100 }
+      : null,
+    totalDiscount: (lineDiscountCents + billDiscountCents + couponDiscountCents) / 100,
+    taxableAmount: taxableCents / 100,
+    gst: {
+      cgst: cgstCents / 100,
+      sgst: sgstCents / 100,
+      igst: igstCents / 100,
+      total: gstCents / 100,
+    },
+    grandTotal: grandTotalCents / 100,
+    roundOff,
+    payable: Number(((grandTotalCents + (roundOffCents === 0 ? 0 : 100 - roundOffCents)) / 100).toFixed(2)),
+    youSaved: (lineDiscountCents + billDiscountCents + couponDiscountCents) / 100,
+    warnings: [] as string[],
+  };
+}
+
 export function calculateInvoiceTotals(input: {
   subtotalCents: number;
   discountCents: number;

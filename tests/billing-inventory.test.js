@@ -20,7 +20,7 @@ const {
   replaceDraftBookingInventoryConsumption,
   syncBookingInventoryConsumption,
 } = require("../dist/modules/inventory/service-consumption.service");
-const { hasFeature } = require("../dist/modules/subscription/subscription.service");
+const { hasFeature, subscriptionMenuIds } = require("../dist/modules/subscription/subscription.service");
 const {
   extraConsumptionCreateSchema,
   stockConsumptionSettingsSchema,
@@ -458,7 +458,7 @@ test("coupon management accepts salon eligibility and date aliases while enforci
     endAt: "2026-12-31T00:00:00.000Z",
     status: "ACTIVE",
   });
-  assert.equal(managementAliases.code, "fixed20");
+  assert.equal(managementAliases.code, "FIXED20");
   assert.equal(managementAliases.title, "Fixed discount");
   assert.equal(managementAliases.discountType, "FIXED");
   assert.equal(managementAliases.isActive, true);
@@ -1290,7 +1290,7 @@ test("booking invoice generation adds catalog services once and returns the exis
     data: {
       salonId: salon.id,
       customerId: customer.id,
-      bookingDate: new Date(Date.now() - 60 * 60 * 1000),
+      bookingDate: new Date(Date.now() + 60 * 60 * 1000),
       status: BookingStatus.DONE,
       totalAmount: 100,
       finalAmount: 100,
@@ -1301,6 +1301,10 @@ test("booking invoice generation adds catalog services once and returns the exis
   const actor = { userId: admin.id, roles: ["ADMIN"], salonId: salon.id };
   let invoiceId;
   try {
+    const bookingForBilling = await getCompletedBookingForBilling(booking.id, actor);
+    assert.equal(bookingForBilling.canGenerateInvoice, true);
+    const selectableBookings = await searchCompletedBookings({ search: booking.id }, actor);
+    assert.ok(selectableBookings.some(({ bookingId }) => bookingId === booking.id));
     const serviceRate = await prisma.salonGSTRate.findUnique({
       where: { salonId_category: { salonId: salon.id, category: "SERVICE" } },
       select: { gstRate: true, isActive: true },
@@ -1973,5 +1977,196 @@ test("independent invoice creation and payments do not require a booking", async
       await prisma.billingInvoice.delete({ where: { id: invoiceId } });
     }
     await prisma.$disconnect();
+  }
+});
+
+test("billing API validates coupon scope and limits, applies, replaces, and removes coupons", async (t) => {
+  const [admin, salon, couponMenu] = await Promise.all([
+    prisma.user.findFirst({
+      where: { roles: { some: { role: { name: "ADMIN" } } }, isActive: true },
+      select: { id: true },
+    }),
+    prisma.salon.findFirst({
+      where: { isActive: true, parentId: null },
+      select: { id: true, ownerId: true },
+    }),
+    prisma.menu.findFirst({ where: { path: "/coupons" }, select: { id: true } }),
+  ]);
+  if (!admin || !salon) {
+    t.skip("An active administrator and salon are required for coupon billing tests.");
+    return;
+  }
+  const enabledMenuIds = await subscriptionMenuIds(salon.ownerId, "VENDOR");
+  if (couponMenu && Array.isArray(enabledMenuIds) && !enabledMenuIds.includes(couponMenu.id)) {
+    t.skip("The selected salon does not have the coupons module enabled.");
+    return;
+  }
+  const otherSalon = await prisma.salon.findFirst({
+    where: { isActive: true, parentId: null, id: { not: salon.id } },
+    select: { id: true },
+  });
+
+  const app = require("../dist/app").default;
+  const server = http.createServer(app);
+  const suffix = randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
+  const couponIds = [];
+  const couponIdsByCode = new Map();
+  const invoiceIds = [];
+  await new Promise((resolve) => server.listen(0, resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const token = jwt.sign(
+    { userId: admin.id, roles: ["ADMIN"], salonId: salon.id },
+    process.env.JWT_SECRET,
+  );
+  const mobile = `9${String(Number.parseInt(suffix.slice(0, 8), 16) % 1_000_000_000).padStart(9, "0")}`;
+  const request = async (path, method, body, idempotencyKey) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const createBillingOnlyCoupon = async (
+    code,
+    discountType,
+    discountValue,
+    options = {},
+  ) => {
+    const coupon = await prisma.coupon.create({
+      data: {
+        code,
+        title: code,
+        ownerType: "ADMIN",
+        ownerId: admin.id,
+        salonId: options.salonId ?? salon.id,
+        discountType,
+        discountValue,
+        minimumOrderAmount: options.minimumOrderAmount ?? 0,
+        maximumDiscount: options.maximumDiscount ?? null,
+        usageLimit: options.usageLimit ?? null,
+        visibility: "BILLING_ONLY",
+        startAt: options.startAt ?? new Date(Date.now() - 60_000),
+        endAt: options.endAt ?? new Date(Date.now() + 86_400_000),
+        isActive: options.isActive ?? true,
+      },
+      select: { id: true },
+    });
+    couponIds.push(coupon.id);
+    couponIdsByCode.set(code, coupon.id);
+  };
+  const createInvoice = async (name, invoiceMobile) => {
+    const response = await request("/api/v1/billing/invoices", "POST", {
+      source: "INDEPENDENT",
+      customer: { name, mobile: invoiceMobile },
+      items: [{ name: "Coupon test service", quantity: 1, unitPrice: 2000 }],
+      applyGst: false,
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+    invoiceIds.push(response.body.data.id);
+    return response.body.data;
+  };
+
+  try {
+    await createBillingOnlyCoupon(`PCT-${suffix}`, "PERCENTAGE", 20);
+    await createBillingOnlyCoupon(`FIX-${suffix}`, "FIXED", 300);
+    await createBillingOnlyCoupon(`CAP-${suffix}`, "PERCENTAGE", 50, { maximumDiscount: 100 });
+    await createBillingOnlyCoupon(`MIN-${suffix}`, "FIXED", 300, { minimumOrderAmount: 3000 });
+    await createBillingOnlyCoupon(`EXPIRED-${suffix}`, "FIXED", 300, {
+      endAt: new Date(Date.now() - 60_000),
+    });
+    await createBillingOnlyCoupon(`INACTIVE-${suffix}`, "FIXED", 300, { isActive: false });
+    await createBillingOnlyCoupon(`LIMIT-${suffix}`, "PERCENTAGE", 10, { usageLimit: 1 });
+    if (otherSalon) {
+      await createBillingOnlyCoupon(`OTHER-${suffix}`, "FIXED", 300, { salonId: otherSalon.id });
+    }
+    const created = await createInvoice(`Coupon API ${suffix}`, mobile);
+    const invoiceId = created.id;
+
+    for (const [code, expectedCode] of [
+      [`EXPIRED-${suffix}`, "COUPON_NOT_APPLICABLE"],
+      [`INACTIVE-${suffix}`, "COUPON_NOT_APPLICABLE"],
+      [`MIN-${suffix}`, "COUPON_MINIMUM_NOT_MET"],
+      ...(otherSalon ? [[`OTHER-${suffix}`, "COUPON_NOT_APPLICABLE"]] : []),
+    ]) {
+      const rejected = await request(
+        `/api/v1/billing/${invoiceId}/apply-coupon`,
+        "POST",
+        { code, reason: `Reject ${code}` },
+        `reject-${code}`,
+      );
+      assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+      assert.equal(rejected.body.code, expectedCode);
+    }
+
+    const capped = await request(
+      `/api/v1/billing/${invoiceId}/apply-coupon`,
+      "POST",
+      { code: `CAP-${suffix}`, reason: "Apply capped discount" },
+      `apply-cap-${suffix}`,
+    );
+    assert.equal(capped.status, 200, JSON.stringify(capped.body));
+    assert.equal(Number(capped.body.data.couponDiscount), 100);
+    assert.equal(Number(capped.body.data.grandTotal), 1900);
+
+    const applied = await request(
+      `/api/v1/billing/${invoiceId}/apply-coupon`,
+      "POST",
+      { code: `PCT-${suffix}`, reason: "Apply percentage coupon" },
+      `apply-pct-${suffix}`,
+    );
+    assert.equal(applied.status, 200, JSON.stringify(applied.body));
+    assert.equal(Number(applied.body.data.couponDiscount), 400);
+    assert.equal(Number(applied.body.data.grandTotal), 1600);
+
+    const replaced = await request(
+      `/api/v1/billing/${invoiceId}/apply-coupon`,
+      "POST",
+      { code: `FIX-${suffix}`, reason: "Replace with fixed coupon" },
+      `replace-fix-${suffix}`,
+    );
+    assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+    assert.equal(Number(replaced.body.data.couponDiscount), 300);
+    assert.equal(Number(replaced.body.data.grandTotal), 1700);
+
+    const removed = await request(
+      `/api/v1/billing/${invoiceId}/remove-coupon`,
+      "DELETE",
+      { reason: "Remove coupon" },
+      `remove-coupon-${suffix}`,
+    );
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(Number(removed.body.data.couponDiscount), 0);
+    assert.equal(Number(removed.body.data.grandTotal), 2000);
+    assert.equal(removed.body.data.couponId, null);
+
+    const limited = await request(
+      `/api/v1/billing/${invoiceId}/apply-coupon`,
+      "POST",
+      { code: `LIMIT-${suffix}`, reason: "Reserve limited coupon" },
+      `apply-limit-${suffix}`,
+    );
+    assert.equal(limited.status, 200, JSON.stringify(limited.body));
+    const issued = await request(`/api/v1/billing/invoices/${invoiceId}`, "PUT", { status: "ISSUED" });
+    assert.equal(issued.status, 200, JSON.stringify(issued.body));
+    assert.equal(issued.body.data.couponId, couponIdsByCode.get(`LIMIT-${suffix}`));
+
+    const secondInvoice = await createInvoice(`Coupon API second ${suffix}`, `${mobile.slice(0, 9)}${mobile.endsWith("9") ? "0" : "9"}`);
+    const usageLimit = await request(
+      `/api/v1/billing/${secondInvoice.id}/apply-coupon`,
+      "POST",
+      { code: `LIMIT-${suffix}`, reason: "Enforce coupon usage limit" },
+      `apply-limit-second-${suffix}`,
+    );
+    assert.equal(usageLimit.status, 400, JSON.stringify(usageLimit.body));
+    assert.equal(usageLimit.body.code, "COUPON_USAGE_LIMIT");
+  } finally {
+    if (invoiceIds.length) await prisma.billingInvoice.deleteMany({ where: { id: { in: invoiceIds } } });
+    if (couponIds.length) await prisma.coupon.deleteMany({ where: { id: { in: couponIds } } });
+    await new Promise((resolve) => server.close(resolve));
   }
 });

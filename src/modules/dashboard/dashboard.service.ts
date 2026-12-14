@@ -8,7 +8,7 @@ import { isBranchModuleEnabledForActor, isBranchModuleEnabledForSalon } from '..
 type DashboardQuery = {
   country?: string; countryId?: string; stateId?: string; cityId?: string; city?: string; salonId?: string; branchId?: string; vendorId?: string;
   status?: 'ACTIVE' | 'INACTIVE'; range?: string; period?: string; startDate?: string; endDate?: string; search?: string;
-  serviceId?: string; staffId?: string; bookingStatus?: 'PENDING' | 'CONFIRMED' | 'CHECKED_IN' | 'DONE' | 'CANCELLED' | 'NO_SHOW';
+  serviceId?: string; staffId?: string; bookingStatus?: 'PENDING' | 'CONFIRMED' | 'CHECKED_IN' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED' | 'NO_SHOW';
   paymentStatus?: 'PENDING' | 'COMPLETED' | 'FAILED' | 'REFUNDED';
 };
 type DashboardUser = { userId: string; roles: string[] };
@@ -348,7 +348,7 @@ export const dashboardService = {
       prisma.review.count({ where: reviewWhere }),
       prisma.review.aggregate({ where: reviewWhere, _avg: { rating: true } }),
       prisma.review.groupBy({ by: ['rating'], where: reviewWhere, _count: { _all: true } }),
-      prisma.booking.findMany({ where: { ...bookingWhere(query, scope, businessDayBounds().start, businessDayBounds().end), status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] } }, select: { id: true, bookingDate: true, status: true, finalAmount: true, customer: { select: { firstName: true, lastName: true } }, services: { select: { name: true } } }, orderBy: { bookingDate: 'asc' }, take: 5 }),
+      prisma.booking.findMany({ where: { ...bookingWhere(query, scope, businessDayBounds().start, businessDayBounds().end), status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS'] } }, select: { id: true, bookingDate: true, status: true, finalAmount: true, customer: { select: { firstName: true, lastName: true } }, services: { select: { name: true } } }, orderBy: { bookingDate: 'asc' }, take: 5 }),
       prisma.booking.findMany({ where, select: { id: true, bookingDate: true, finalAmount: true, status: true, totalPaid: true, customer: { select: { firstName: true, lastName: true } }, salon: { select: { name: true, owner: { select: { firstName: true, lastName: true } } } }, branch: { select: { name: true } }, staff: { select: { user: { select: { firstName: true, lastName: true } } } }, services: { select: { name: true } }, payments: { select: { status: true }, orderBy: { createdAt: 'desc' }, take: 1 } }, orderBy: { bookingDate: 'desc' }, take: 10 }),
       prisma.review.findMany({ where: reviewWhere, select: { id: true, rating: true, comment: true, createdAt: true, customer: { select: { firstName: true, lastName: true } }, salon: { select: { name: true, owner: { select: { firstName: true, lastName: true } } } }, branch: { select: { name: true } }, staff: { select: { user: { select: { firstName: true, lastName: true } } } }, booking: { select: { services: { select: { name: true }, take: 1 } } } }, orderBy: { createdAt: 'desc' }, take: 10 }),
       prisma.attendance.groupBy({ by: ['status'], where: { staff: { salonId: { in: locationIds } }, date: new Date(new Date().toISOString().slice(0, 10)) }, _count: true }),
@@ -404,7 +404,7 @@ export const dashboardService = {
         select: { customerId: true, bookingDate: true, customer: { select: { firstName: true, lastName: true } }, services: { select: { name: true }, take: 1 } },
       }),
       prisma.booking.findMany({
-        where: { ...todayWhere, status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] } },
+        where: { ...todayWhere, status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN', 'IN_PROGRESS'] } },
         orderBy: { bookingDate: 'asc' }, take: 10,
         select: { id: true, bookingDate: true, finalAmount: true, status: true, customer: { select: { firstName: true, lastName: true } }, salon: { select: { name: true } }, branch: { select: { name: true } }, staff: { select: { user: { select: { firstName: true, lastName: true } } } }, services: { select: { name: true }, take: 1 } },
       }),

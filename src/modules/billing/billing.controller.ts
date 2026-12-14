@@ -161,6 +161,120 @@ function writeInvoicePdf(invoice: Awaited<ReturnType<typeof billingService.getSh
 }
 
 export const billingController = {
+  async couponUsage(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+      const result = await billingService.getBillingCouponUsage(
+        String(req.params.id),
+        typeof req.query.salonId === "string" ? req.query.salonId : typeof req.query.branchId === "string" ? req.query.branchId : undefined,
+        {
+          from: typeof req.query.from === "string" ? req.query.from : undefined,
+          to: typeof req.query.to === "string" ? req.query.to : undefined,
+          page,
+          limit,
+        },
+        actor(req),
+      );
+      res.json({ success: true, data: result });
+    } catch (error) { next(error); }
+  },
+  async availableCoupons(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const result = await billingService.getAvailableBillingCoupons({
+        customerId: typeof req.query.customerId === "string" ? req.query.customerId : typeof req.body?.customerId === "string" ? req.body.customerId : undefined,
+        branchId: typeof req.query.branchId === "string" ? req.query.branchId : typeof req.body?.branchId === "string" ? req.body.branchId : undefined,
+        billId: typeof req.query.billId === "string" ? req.query.billId : typeof req.body?.billId === "string" ? req.body.billId : undefined,
+        items: Array.isArray(req.body?.items) ? req.body.items : undefined,
+      }, actor(req));
+      res.json({ success: true, data: result });
+    } catch (error) { next(error); }
+  },
+  async previewInvoice(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const body = req.body ?? {};
+      const items = [
+        ...(Array.isArray(body.services) ? body.services : []),
+        ...(Array.isArray(body.items) ? body.items : []),
+      ];
+      const couponCode = typeof body.couponCode === "string"
+        ? body.couponCode.trim()
+        : typeof body.coupon?.code === "string" ? body.coupon.code.trim() : "";
+      if (body.couponDiscount !== undefined || body.coupon !== undefined) {
+        if (!couponCode) {
+          throw { status: 400, code: "COUPON_CODE_REQUIRED", message: "Provide a coupon code; discount amounts are calculated by the server." };
+        }
+      }
+      if (couponCode) {
+        const couponItems = items.map((item) => ({
+          ...(item.serviceId
+            ? { serviceId: item.serviceId }
+            : { variantId: item.variantId ?? item.productVariantId ?? (item.itemType === "PRODUCT" ? item.id : undefined) }),
+          quantity: item.quantity ?? 1,
+          ...(item.discountAmount !== undefined ? { discountAmount: item.discountAmount } : {}),
+          ...(item.discountPercent !== undefined ? { discountPercent: item.discountPercent } : {}),
+        }));
+        const input = couponValidationSchema.parse({
+          code: couponCode,
+          customerId: body.customerId,
+          billId: body.billId,
+          bookingId: body.bookingId,
+          branchId: body.branchId,
+          subtotal: body.subtotal,
+          discountAmount: body.discountAmount,
+          discountPercent: body.discountPercent,
+          discountReason: body.discountReason,
+          applyGst: body.applyGst,
+          taxType: body.taxType,
+          items: couponItems,
+        });
+        const data = await billingService.validateBillingCoupon(input, actor(req));
+        res.json({ success: true, data });
+        return;
+      }
+      if (body.bookingId) {
+        const couponItems = items.map((item) => ({
+          ...(item.serviceId
+            ? { serviceId: item.serviceId }
+            : { variantId: item.variantId ?? item.productVariantId ?? (item.itemType === "PRODUCT" ? item.id : undefined) }),
+          quantity: item.quantity ?? 1,
+          ...(item.discountAmount !== undefined ? { discountAmount: item.discountAmount } : {}),
+          ...(item.discountPercent !== undefined ? { discountPercent: item.discountPercent } : {}),
+        }));
+        const { code: _previewCode, ...input } = couponValidationSchema.parse({
+          code: "preview",
+          customerId: body.customerId,
+          bookingId: body.bookingId,
+          branchId: body.branchId,
+          subtotal: body.subtotal,
+          discountAmount: body.discountAmount,
+          discountPercent: body.discountPercent,
+          applyGst: body.applyGst,
+          taxType: body.taxType,
+          items: couponItems,
+        });
+        const data = await billingService.previewBookingInvoice(input, actor(req));
+        res.json({ success: true, data });
+        return;
+      }
+      const result = await billingService.previewBillingTotals({
+        branchId: typeof body.branchId === "string" ? body.branchId : undefined,
+        items: items.map((item) => ({
+          itemType: String(item.itemType ?? item.type).toUpperCase() === "PRODUCT" ? "PRODUCT" : "SERVICE",
+          amount: Number(item.amount ?? item.unitPrice ?? item.price ?? 0),
+          quantity: Number(item.quantity ?? 1),
+          ...(item.discountAmount !== undefined ? { discountAmount: item.discountAmount } : {}),
+          ...(item.discountPercent !== undefined ? { discountPercent: Number(item.discountPercent) } : {}),
+        })),
+        ...(body.discountAmount !== undefined ? { discountAmount: body.discountAmount } : {}),
+        ...(body.discountPercent !== undefined ? { discountPercent: Number(body.discountPercent) } : {}),
+        ...(typeof body.discountReason === "string" ? { discountReason: body.discountReason } : {}),
+        ...(typeof body.applyGst === "boolean" ? { applyGst: body.applyGst } : {}),
+        taxType: body.taxType === "IGST" ? "IGST" : "CGST_SGST",
+      }, actor(req));
+      res.json({ success: true, data: result });
+    } catch (error) { next(error); }
+  },
   async serviceCatalog(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const query = billingCatalogQuerySchema.parse(req.query);

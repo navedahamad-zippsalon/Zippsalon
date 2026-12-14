@@ -355,8 +355,8 @@ router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), v
  *     responses: { 200: { description: Booking updated }, 400: { description: Invalid or past rescheduled booking date/time }, 401: { description: Authentication required }, 404: { description: Booking not found }, 409: { description: Inventory stock is insufficient when completing the booking }, 500: { description: Unable to update booking } }
  * /api/v1/bookings/{id}/status:
  *   patch:
- *     summary: Change booking status and process inventory only when completed
- *     description: Unpaid pending bookings reserve staff time for the configured reservation-expiry window; confirmed and in-progress bookings remain reserved. Confirmation rechecks staff schedules, branch hours, and overlapping bookings transactionally without releasing the reservation.
+ *     summary: Change booking status; check-in records the acting user and does not consume inventory
+ *     description: Unpaid pending bookings reserve staff time for the configured reservation-expiry window; confirmed bookings remain reserved, and starting service marks the assigned staff BUSY until successful completion. Confirmation rechecks staff schedules, branch hours, and overlapping bookings transactionally without releasing the reservation.
  *     tags: [Bookings]
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
@@ -368,8 +368,8 @@ router.post('/salon/:salonId', couponAccessWhenUsed, allow('bookings.create'), v
  *             type: object
  *             required: [status]
  *             properties:
- *               status: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] }
- *     responses: { 200: { description: Booking status updated }, 409: { description: Invalid status transition, the target staff member or time is unavailable, or insufficient inventory prevents completion } }
+ *               status: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, CANCELLED, NO_SHOW] }
+ *     responses: { 200: { description: Booking status updated; CHECKED_IN responses include checkedInAt and checkedInById }, 409: { description: Invalid or duplicate status transition, the target staff member or time is unavailable, or insufficient inventory prevents completion } }
  * /api/v1/bookings/{id}/services/{bookingServiceId}/status:
  *   patch:
  *     summary: Mark one booking service completed, pending, or cancelled

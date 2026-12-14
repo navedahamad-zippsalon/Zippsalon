@@ -161,8 +161,8 @@ export const reportsDiscoveryService = {
       prisma.booking.count({
         where: {
           ...bookingWhere,
-          ...(query.status && ["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "CANCELLED", "NO_SHOW"].includes(query.status)
-            ? { status: query.status as "PENDING" | "CONFIRMED" | "CHECKED_IN" | "DONE" | "CANCELLED" | "NO_SHOW" }
+          ...(query.status && ["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "DONE", "CANCELLED", "NO_SHOW"].includes(query.status)
+            ? { status: query.status as "PENDING" | "CONFIRMED" | "CHECKED_IN" | "IN_PROGRESS" | "DONE" | "CANCELLED" | "NO_SHOW" }
             : {}),
         },
       }),

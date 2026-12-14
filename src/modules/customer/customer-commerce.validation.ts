@@ -31,7 +31,10 @@ export const couponManagementSchema = z.preprocess((value) => {
     productCategoryIds: input.productCategoryIds ?? input.applicableProductCategoryIds ?? categories.productCategoryIds,
   };
 }, z.object({
-  code: z.string().trim().min(1).max(100),
+  code: z.string().trim().transform((value) => value.toUpperCase()).refine(
+    (value) => /^[A-Z0-9_-]{3,30}$/.test(value),
+    "INVALID_COUPON_CODE",
+  ),
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(1000).nullable().optional(),
   discountType: z.nativeEnum(CouponDiscountType),
@@ -73,6 +76,8 @@ export const couponListQuerySchema = z.object({
   endDate: dateValue.optional(),
   expired: z.enum(["true", "false"]).optional(),
   visibility: z.nativeEnum(CouponVisibility).optional(),
+  sortBy: z.enum(["createdAt", "endAt", "usageCount"]).optional().default("createdAt"),
+  sortOrder: z.enum(["asc", "desc"]).optional().default("desc"),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });

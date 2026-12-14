@@ -5,6 +5,7 @@ const app = require("../dist/app").default;
 const { paymentWalletListQuerySchema } = require("../dist/modules/booking/payment-wallet.validation");
 const { paymentRefundCreateSchema, vendorWalletListQuerySchema } = require("../dist/modules/booking/payment-wallet.validation");
 const { errorHandler } = require("../dist/common/middleware/error.middleware");
+const { numberValue, roundCurrency } = require("../dist/modules/booking/payment-wallet.helpers");
 
 let server;
 let baseUrl;
@@ -49,6 +50,15 @@ test("Payment & Wallet list filters use readable names and default to ten rows",
     idempotencyKey: "refund-request-0001",
   }).paymentReference, "pay_test_123");
   assert.equal(vendorWalletListQuerySchema.parse({ salonName: "Urban Glow", branchName: "Connaught Place", limit: 10 }).limit, 10);
+});
+
+test("Wallet monetary null handling and rounding always produce valid numbers", () => {
+  assert.equal(numberValue(null), 0);
+  assert.equal(numberValue(undefined), 0);
+  assert.equal(numberValue(""), 0);
+  assert.equal(numberValue("125.50"), 125.5);
+  assert.equal(roundCurrency(NaN), 0);
+  assert.equal(roundCurrency(12.345), 12.35);
 });
 
 test("Payment & Wallet admin endpoints are registered and enforce authentication", async () => {
@@ -153,6 +163,7 @@ test("Payout provider errors preserve safe messages without exposing unexpected 
       success: false,
       code: "RAZORPAYX_NOT_CONFIGURED",
       message: "RazorpayX payout credentials are not configured. Configure RazorpayX in Admin Payment & Wallet settings before processing payouts.",
+      messageKey: "errors.server_error",
     },
   });
 
@@ -165,7 +176,8 @@ test("Payout provider errors preserve safe messages without exposing unexpected 
     body: {
       success: false,
       code: "DATABASE_FAILURE",
-      message: "Internal Server Error",
+      message: "Something went wrong. Please try again later.",
+      messageKey: "errors.server_error",
     },
   });
 });

@@ -37,13 +37,13 @@ function refundDto(refund: RefundRecord) {
     vendorName: [booking.salon.owner.firstName, booking.salon.owner.lastName].filter(Boolean).join(" "),
     salonName: booking.salon.name,
     branchName: booking.branch?.name ?? null,
-    paymentAmount: payment.amount,
-    refundAmount: refund.amount,
-    taxableAmount: refund.taxableAmount,
-    cgstAdjustment: refund.cgstAdjustment,
-    sgstAdjustment: refund.sgstAdjustment,
-    igstAdjustment: refund.igstAdjustment,
-    totalTaxAdjustment: refund.totalTaxAdjustment,
+    paymentAmount: Number(payment.amount ?? 0),
+    refundAmount: Number(refund.amount ?? 0),
+    taxableAmount: Number(refund.taxableAmount ?? 0),
+    cgstAdjustment: Number(refund.cgstAdjustment ?? 0),
+    sgstAdjustment: Number(refund.sgstAdjustment ?? 0),
+    igstAdjustment: Number(refund.igstAdjustment ?? 0),
+    totalTaxAdjustment: Number(refund.totalTaxAdjustment ?? 0),
     currency: refund.currency,
     reason: refund.reason,
     status: refund.status,
@@ -152,7 +152,7 @@ export async function refundSummary(query: Parameters<typeof listRefunds>[0]) {
   const grouped = await prisma.paymentRefund.groupBy({
     by: ["status"], where, _sum: { amount: true }, _count: { _all: true },
   });
-  return Object.fromEntries(grouped.map((row) => [row.status, { count: row._count._all, amount: row._sum.amount ?? 0 }]));
+  return Object.fromEntries(grouped.map((row) => [row.status, { count: row._count._all, amount: Number(row._sum.amount ?? 0) }]));
 }
 
 export async function listCustomerWallet(query: {
@@ -208,7 +208,7 @@ export async function listCustomerWallet(query: {
   const transactionWhere: Prisma.WalletTransactionWhereInput = {
     walletId: { in: walletIds },
     ...(query.walletTransactionType ? { type: query.walletTransactionType } : {}),
-    ...(query.walletTransactionStatus ? { status: query.walletTransactionStatus } : {}),
+    ...(query.walletTransactionStatus ? { status: query.walletTransactionStatus } : { status: "COMPLETED" }),
     ...((query.startDate ?? query.from) || (query.endDate ?? query.to) ? {
       createdAt: {
         ...((query.startDate ?? query.from) ? { gte: new Date(query.startDate ?? query.from!) } : {}),
@@ -242,13 +242,13 @@ export async function listCustomerWallet(query: {
       customerName: [wallet.customer.firstName, wallet.customer.lastName].filter(Boolean).join(" "),
       mobile: wallet.customer.phone,
       email: wallet.customer.email,
-      balance: wallet.balance,
+      balance: Number(wallet.balance ?? 0),
       currency: wallet.currency,
       totalCredit: totals.credit,
       totalDebit: totals.debit,
       lastTransaction: lastTransaction ? {
         transactionReference: lastTransaction.referenceId ?? `WAL-${lastTransaction.id.replace(/-/g, "").slice(0, 8).toUpperCase()}`,
-        amount: lastTransaction.amount,
+        amount: Number(lastTransaction.amount ?? 0),
         type: lastTransaction.type,
         status: lastTransaction.status,
         description: lastTransaction.description,
@@ -267,26 +267,37 @@ export async function listCustomerWallet(query: {
 }
 
 export async function getCustomerWallet(customerId: string) {
-  const wallet = await prisma.customerWallet.findUnique({
+  const customer = await prisma.user.findUnique({
+    where: { id: customerId },
+    select: { firstName: true, lastName: true, phone: true, email: true, isActive: true },
+  });
+  if (!customer) throw { status: 404, code: "CUSTOMER_NOT_FOUND", message: "Customer was not found" };
+  const wallet = await prisma.customerWallet.upsert({
     where: { customerId },
+    update: {},
+    create: { customerId, balance: 0, currency: "INR" },
     include: { customer: { select: { firstName: true, lastName: true, phone: true, email: true, isActive: true } } },
   });
-  if (!wallet) throw { status: 404, code: "CUSTOMER_WALLET_NOT_FOUND", message: "Customer wallet was not found" };
   const [sums, transactionCount] = await Promise.all([
-    prisma.walletTransaction.groupBy({ by: ["type"], where: { walletId: wallet.id }, _sum: { amount: true } }),
+    prisma.walletTransaction.groupBy({ by: ["type", "status"], where: { walletId: wallet.id }, _sum: { amount: true } }),
     prisma.walletTransaction.count({ where: { walletId: wallet.id } }),
   ]);
-  const totals = { credit: 0, debit: 0 };
+  const totals = { credit: 0, debit: 0, pending: 0, cashback: 0 };
   for (const row of sums) {
-    if (["CREDIT", "REFUND", "REFERRAL_REWARD", "PROMOTIONAL_REWARD"].includes(row.type)) totals.credit += row._sum.amount ?? 0;
-    else totals.debit += row._sum.amount ?? 0;
+    const amount = Number(row._sum.amount ?? 0);
+    if (row.status === "PENDING") totals.pending += amount;
+    if (row.status !== "COMPLETED") continue;
+    if (["CREDIT", "REFUND", "REFERRAL_REWARD", "PROMOTIONAL_REWARD"].includes(row.type)) totals.credit += Number(row._sum.amount ?? 0);
+    else totals.debit += Number(row._sum.amount ?? 0);
+    if (row.type === "PROMOTIONAL_REWARD") totals.cashback += amount;
   }
   return {
     id: wallet.id,
     customerId: wallet.customerId,
     customerName: [wallet.customer.firstName, wallet.customer.lastName].filter(Boolean).join(" "),
-    mobile: wallet.customer.phone, email: wallet.customer.email, balance: wallet.balance, currency: wallet.currency,
-    totalCredit: totals.credit, totalDebit: totals.debit, transactionCount,
+    mobile: wallet.customer.phone, email: wallet.customer.email, balance: Number(wallet.balance ?? 0), availableBalance: Math.max(0, Number(wallet.balance ?? 0)), currency: wallet.currency,
+    totalCredit: totals.credit, totalDebit: totals.debit, pendingAmount: totals.pending,
+    cashback: totals.cashback, transactionCount,
     status: wallet.customer.isActive ? "ACTIVE" : "INACTIVE",
   };
 }
@@ -302,7 +313,14 @@ export async function getCustomerWalletTransaction(customerId: string, transacti
     transactionReference: transaction.referenceId ?? `WAL-${transaction.id.replace(/-/g, "").slice(0, 8).toUpperCase()}`,
     customerName: [transaction.customer.firstName, transaction.customer.lastName].filter(Boolean).join(" "),
     mobile: transaction.customer.phone, email: transaction.customer.email,
-    type: transaction.type, amount: transaction.amount, status: transaction.status,
+    walletId: transaction.walletId, customerId: transaction.customerId,
+    type: transaction.type, amount: Number(transaction.amount ?? 0),
+    previousBalance: Number(transaction.previousBalance ?? 0),
+    updatedBalance: Number(transaction.updatedBalance ?? 0),
+    paymentMethod: transaction.paymentMethod ?? "WALLET",
+    referenceType: transaction.referenceType ?? null,
+    referenceId: transaction.referenceId ?? null,
+    status: transaction.status,
     description: transaction.description, createdAt: transaction.createdAt,
   };
 }

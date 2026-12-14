@@ -179,6 +179,7 @@ test("staff slot snapshots distinguish available, booked, manually blocked, and 
 
   assert.equal(slotStatus(staff, [booking("PENDING")]), "BUSY");
   assert.equal(slotStatus(staff, [booking("CONFIRMED")]), "BUSY");
+  assert.equal(slotStatus(staff, [booking("IN_PROGRESS")]), "BUSY");
   assert.equal(slotStatus(staff, [booking("CONFIRMED", "another-staff")]), "AVAILABLE");
   assert.equal(slotStatus({ ...staff, slotBlocks: [{ startTime: "10:00", endTime: "10:30" }] }), "BUSY");
   assert.equal(slotStatus({ ...staff, isActive: false }), "UNAVAILABLE");

@@ -195,7 +195,7 @@ router.get("/customers/export", authenticate, authorizeRoles(APP_CONSTANTS.ROLES
  *       - { in: query, name: city, schema: { type: string } }
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: vendorId, schema: { type: string, format: uuid } }
- *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, DONE, CANCELLED, NO_SHOW] } }
+ *       - { in: query, name: status, schema: { type: string, enum: [PENDING, CONFIRMED, CHECKED_IN, IN_PROGRESS, DONE, CANCELLED, NO_SHOW] } }
  *       - { in: query, name: dateFrom, schema: { type: string, format: date-time } }
  *       - { in: query, name: dateTo, schema: { type: string, format: date-time } }
  *       - { in: query, name: page, schema: { type: integer } }

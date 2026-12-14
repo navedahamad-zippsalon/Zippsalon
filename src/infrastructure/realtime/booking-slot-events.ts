@@ -10,6 +10,7 @@ const realtimeBookingStatuses = [
   BookingStatus.PENDING,
   BookingStatus.CONFIRMED,
   BookingStatus.CHECKED_IN,
+  BookingStatus.IN_PROGRESS,
   BookingStatus.DONE,
   BookingStatus.CANCELLED,
   BookingStatus.NO_SHOW,

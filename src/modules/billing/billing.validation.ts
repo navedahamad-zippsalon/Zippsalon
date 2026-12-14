@@ -2,7 +2,7 @@ import { BillingInvoiceStatus, BillingPaymentStatus, BookingStatus, PaymentMetho
 import { z } from "zod";
 
 const dateValue = z.string().datetime({ offset: true });
-const billingBookingStatus = z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "DONE", "COMPLETED", "CANCELLED", "NO_SHOW"])
+const billingBookingStatus = z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "DONE", "COMPLETED", "CANCELLED", "NO_SHOW"])
   .transform((status) => status === "COMPLETED" ? BookingStatus.DONE : status);
 const invoiceDateFilter = z.string().refine((value) => {
   const parsed = new Date(value);
@@ -139,8 +139,12 @@ const couponValidationItemSchema = z.object({
   serviceId: z.string().uuid().optional(),
   variantId: z.string().uuid().optional(),
   quantity: z.number().int().positive().max(10000).default(1),
+  discountAmount: monetaryAmount.optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
 }).refine((item) => Boolean(item.serviceId || item.variantId) && !(item.serviceId && item.variantId), {
   message: "Each coupon item must reference one service or product variant.",
+}).refine((item) => item.discountAmount === undefined || item.discountPercent === undefined, {
+  message: "Specify either a flat line discount or a percentage discount, not both.",
 });
 
 export const couponValidationSchema = z.preprocess((value) => {
@@ -159,6 +163,8 @@ export const couponValidationSchema = z.preprocess((value) => {
         ? { serviceId: row.serviceId ?? row.id }
         : { variantId: row.variantId ?? row.productVariantId ?? row.id }),
       quantity: row.quantity ?? 1,
+      ...(row.discountAmount !== undefined ? { discountAmount: row.discountAmount } : {}),
+      ...(row.discountPercent !== undefined ? { discountPercent: row.discountPercent } : {}),
     };
   };
   return {
@@ -173,15 +179,26 @@ export const couponValidationSchema = z.preprocess((value) => {
   code: z.string().trim().min(1).max(100),
   customerId: z.string().uuid().optional(),
   billId: z.string().uuid().optional(),
+  bookingId: z.string().uuid().optional(),
   items: z.array(couponValidationItemSchema).max(100).optional(),
   subtotal: monetaryAmount.optional(),
   branchId: z.string().uuid().optional(),
-}).refine((value) => Boolean(value.customerId || value.billId), {
+  discountAmount: monetaryAmount.optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
+  discountReason: z.string().trim().min(3).max(200).optional(),
+  applyGst: z.boolean().optional(),
+  taxType: z.enum(["CGST_SGST", "IGST"]).optional(),
+}).refine((value) => Boolean(value.customerId || value.billId || value.bookingId), {
   path: ["customerId"],
-  message: "Provide customerId or billId.",
-}).refine((value) => Boolean(value.billId || value.items?.length), {
+  message: "Provide customerId, billId, or bookingId.",
+}).refine((value) => !(value.billId && value.bookingId), {
+  path: ["bookingId"],
+  message: "Provide either billId or bookingId, not both.",
+}).refine((value) => Boolean(value.billId || value.bookingId || value.items?.length), {
   path: ["items"],
   message: "Provide billId or at least one service or product.",
+}).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+  message: "Specify either a flat invoice discount or a percentage discount, not both.",
 }));
 export const couponScopeQuerySchema = z.object({
   salonId: z.string().uuid().optional(),
@@ -430,11 +447,26 @@ export const invoiceRevisionSchema = z.preprocess((value) => {
 }, z.object({
   reason: z.string().trim().min(3).max(500),
   changes: z.array(invoiceRevisionChangeSchema).max(100).default([]),
+  discountAmount: monetaryAmount.nullable().optional(),
+  discountPercent: z.number().min(0).max(100).nullable().optional(),
+  discountReason: z.string().trim().min(3).max(200).optional(),
   applyGst: z.boolean().optional(),
   taxType: z.enum(["CGST_SGST", "IGST"]).optional(),
   couponCode: z.string().trim().min(1).max(100).nullable().optional(),
-}).refine((value) => value.changes.length > 0 || value.applyGst !== undefined || value.couponCode !== undefined, {
+}).refine((value) => value.changes.length > 0
+  || value.applyGst !== undefined
+  || value.couponCode !== undefined
+  || value.discountAmount !== undefined
+  || value.discountPercent !== undefined, {
   message: "Add at least one invoice item change or update the GST or coupon setting.",
+}).refine((value) => value.discountAmount === undefined || value.discountPercent === undefined, {
+  message: "Provide either discountAmount or discountPercent, not both.",
+}).refine((value) => {
+  const amountActive = value.discountAmount !== null && value.discountAmount !== undefined && Number(value.discountAmount) > 0;
+  const percentActive = value.discountPercent !== null && value.discountPercent !== undefined && Number(value.discountPercent) > 0;
+  return (!amountActive && !percentActive) || (value.discountReason !== undefined);
+}, {
+  message: "A discount reason is required when discountAmount or discountPercent is above zero.",
 }).refine((value) => {
   const itemIds = value.changes
     .filter((change) => change.action === "UPDATE" || change.action === "REMOVE")

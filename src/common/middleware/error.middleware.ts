@@ -28,6 +28,14 @@ export const errorHandler = (
         : {};
     const requestPath = (typeof req.originalUrl === "string" ? req.originalUrl : req.path).split("?")[0];
     const isBillingRequest = requestPath.startsWith("/api/v1/billing");
+    const isWalletRequest = requestPath.includes("wallet")
+        || requestPath.includes("payment-wallet")
+        || requestPath.includes("refund")
+        || requestPath.includes("/payments")
+        || requestPath.includes("/finance/")
+        || requestPath.includes("payout-account")
+        || requestPath.includes("commission")
+        || requestPath.includes("settlement");
     const isInvoicePaymentRequest = isBillingRequest
         && req.method === "POST"
         && /\/invoices\/[^/]+\/payments$/.test(requestPath);
@@ -156,6 +164,12 @@ export const errorHandler = (
     const safeBillingMessage = isBillingRequest && status < 500 && typeof err?.code === "string"
         ? stringField(err?.message)
         : undefined;
+    const safeWalletMessage = isWalletRequest
+        && typeof err?.code === "string"
+        && typeof err?.message === "string"
+        && (status < 500 || status === 503)
+        ? err.message
+        : undefined;
 
     res.status(status).json({
         success: false,
@@ -165,7 +179,7 @@ export const errorHandler = (
             : isInvoicePaymentRequest && status >= 500
                 ? { code: "PAYMENT_PROCESSING_FAILED" }
                 : {}),
-        message: safeBillingMessage ?? t(messageKey),
+        message: safeBillingMessage ?? safeWalletMessage ?? t(messageKey),
         messageKey,
     });
 };
