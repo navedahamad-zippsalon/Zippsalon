@@ -180,6 +180,13 @@ test("staff API authorization inherits vendor entitlements, not sidebar menus", 
     assert.ok(effectivePermissions.includes("feed.posts.delete_own"));
     assert.ok(effectivePermissions.includes("billing.view"));
 
+    const invalidAppointmentDate = await request("/api/v1/staff/me/appointments?date=not-a-date");
+    assert.equal(invalidAppointmentDate.status, 400);
+    assert.equal(invalidAppointmentDate.body.code, "INVALID_DATE");
+    const invalidAppointmentStatus = await request("/api/v1/staff/me/appointments?status=INVALID");
+    assert.equal(invalidAppointmentStatus.status, 400);
+    assert.equal(invalidAppointmentStatus.body.code, "INVALID_BOOKING_STATUS");
+
     const started = await request(`/api/v1/staff/bookings/${crypto.randomUUID()}/start-service`, "POST", {});
     assert.equal(started.status, 404, JSON.stringify(started.body));
     assert.equal(started.body.code, "BOOKING_NOT_FOUND");
@@ -201,8 +208,25 @@ test("staff API authorization inherits vendor entitlements, not sidebar menus", 
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
     assert.equal(updated.body.data.caption, "Updated by staff");
 
+    const postsViewPermission = await prisma.permission.findUnique({ where: { action: "feed.posts.view" }, select: { id: true } });
+    const storiesViewPermission = await prisma.permission.findUnique({ where: { action: "feed.stories.view" }, select: { id: true } });
+    for (const permission of [postsViewPermission, storiesViewPermission]) {
+      await prisma.userPermission.upsert({
+        where: { userId_permissionId: { userId: staffUser.id, permissionId: permission.id } },
+        update: { isAllowed: false },
+        create: { userId: staffUser.id, permissionId: permission.id, isAllowed: false },
+      });
+    }
+    await invalidatePermissionCaches();
     const listed = await request("/api/v1/staff/me/posts?page=1&limit=5");
     assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    const stories = await request("/api/v1/staff/me/stories?page=1&limit=5");
+    assert.equal(stories.status, 200, JSON.stringify(stories.body));
+    await prisma.userPermission.deleteMany({
+      where: { userId: staffUser.id, permissionId: { in: [postsViewPermission.id, storiesViewPermission.id] } },
+    });
+    await invalidatePermissionCaches();
+
     const media = await prisma.feedMedia.create({
       data: { type: "IMAGE", url: `/test/${suffix}.jpg`, fileName: `${suffix}.jpg`, mimeType: "image/jpeg", fileSize: 1 },
       select: { id: true },

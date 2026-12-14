@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from "express";
 import multer from "multer";
-import { authenticate, authorizeRoles, rejectCustomerAccount } from "../../common/middleware/auth.middleware";
+import { authenticate, rejectCustomerAccount, AuthRequest } from "../../common/middleware/auth.middleware";
 import { requireAnyPermissionOrRoles, requireBranchModule, requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import { requireFeature } from "../subscription/entitlement.middleware";
 import { checkModuleAccess } from "../subscription/module-access.middleware";
@@ -44,6 +44,17 @@ import {
 import { copyServiceInventoryMappingsSchema } from "../inventory/inventory.validation";
 
 const router = Router();
+const serviceReadAdminRoles = new Set<string>([
+    APP_CONSTANTS.ROLES.ADMIN,
+    "SUPER_ADMIN",
+]);
+
+const selfScopedReadAccess = (permission: string) => (req: AuthRequest, res: Response, next: NextFunction) => {
+    const roles = req.user?.roles ?? [];
+    const selfScopedRole = roles.includes(APP_CONSTANTS.ROLES.STAFF) || roles.includes(APP_CONSTANTS.ROLES.VENDOR);
+    if (selfScopedRole && !roles.some((role) => serviceReadAdminRoles.has(role))) return next();
+    return requirePermissionOrRoles(permission, APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR)(req, res, next);
+};
 
 const requireBranchLookupModule = (req: Request, res: Response, next: NextFunction) =>
     req.params.type === "branches" ? requireBranchModule(req, res, next) : next();
@@ -78,14 +89,14 @@ router.use(authenticate, rejectCustomerAccount, checkModuleAccess("service_manag
 // --- Categories (Admin Only for mutation) ---
 router.post("/categories", requirePermissionOrRoles("categories.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ body: createCategorySchema }), createCategory);
 router.patch("/categories/:id", requirePermissionOrRoles("categories.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: updateCategorySchema }), updateCategory);
-router.get("/categories", requirePermissionOrRoles("categories.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), getAllCategories);
+router.get("/categories", selfScopedReadAccess("categories.view"), getAllCategories);
 
 // --- Services ---
-router.get("/", requirePermissionOrRoles("services.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), getServices);
+router.get("/", selfScopedReadAccess("services.view"), getServices);
 router.get("/lookups/:type", requireBranchLookupModule, requireAnyPermissionOrRoles(["services.create", "services.edit"], APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: serviceLookupTypeSchema, query: serviceLookupQuerySchema }), getServiceLookups);
 router.post("/salon/:salonId", requireFeature("service_management"), requirePermissionOrRoles("services.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), validate({ params: uuidParam("salonId") }), serviceImageUpload.single("image"), validate({ body: createServiceSchema }), createService);
-router.get("/salon/:salonId", requirePermissionOrRoles("services.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), validate({ params: uuidOrAllParam("salonId") }), getSalonServices);
-router.get("/:id", requirePermissionOrRoles("services.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), validate({ params: uuidParam("id") }), getServiceDetails);
+router.get("/salon/:salonId", selfScopedReadAccess("services.view"), validate({ params: uuidOrAllParam("salonId") }), getSalonServices);
+router.get("/:id", selfScopedReadAccess("services.view"), validate({ params: uuidParam("id") }), getServiceDetails);
 /**
  * @swagger
  * /api/v1/services/{id}/inventory:
@@ -233,7 +244,7 @@ router.delete("/:id", requireFeature("service_management"), requirePermissionOrR
 
 // --- Combos ---
 router.post("/salon/:salonId/combos", requirePermissionOrRoles("services.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), validate({ params: uuidParam("salonId") }), serviceImageUpload.single("image"), validate({ body: createComboSchema }), createCombo);
-router.get("/salon/:salonId/combos", requirePermissionOrRoles("services.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), validate({ params: uuidOrAllParam("salonId") }), getCombos);
+router.get("/salon/:salonId/combos", selfScopedReadAccess("services.view"), validate({ params: uuidOrAllParam("salonId") }), getCombos);
 router.patch("/combos/:id", requirePermissionOrRoles("services.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.VENDOR), validate({ params: uuidParam("id") }), serviceImageUpload.single("image"), validate({ body: updateComboSchema }), updateCombo);
 
 export default router;

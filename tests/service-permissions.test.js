@@ -72,14 +72,35 @@ test("STAFF cannot create, update, or mutate combos", async (t) => {
   assert.equal((await request(`/api/v1/services/combos/${serviceId}`, { ...options, method: "PATCH", body: JSON.stringify({ name: "Staff combo" }) })).status, 403);
 });
 
-test("STAFF reads only an assigned salon's services when suitable existing data exists", async (t) => {
+test("STAFF can read only an assigned salon's services without a services.view grant", async (t) => {
   const membership = await prisma.salonStaff.findFirst({ where: { isActive: true }, select: { userId: true, salonId: true } });
   if (!membership) return t.skip("No active staff membership exists in the current database");
-  const permissions = await getEffectivePermissions(membership.userId, membership.salonId);
-  if (!permissions.includes("services.view")) return t.skip("The staff member lacks the service-view permission");
-  const staffToken = jwt.sign({ userId: membership.userId, roles: ["STAFF"] }, process.env.JWT_SECRET || "your-jwt-secret");
-  const response = await fetch(`${baseUrl}/api/v1/services/salon/${membership.salonId}`, { headers: { Authorization: `Bearer ${staffToken}` } });
-  assert.equal(response.status, 200);
+  const permission = await prisma.permission.findUnique({ where: { action: "services.view" }, select: { id: true } });
+  assert.ok(permission, "Service-view permission must be seeded");
+  const previous = await prisma.userPermission.findUnique({
+    where: { userId_permissionId: { userId: membership.userId, permissionId: permission.id } },
+    select: { isAllowed: true },
+  });
+  await setUserPermission(membership.userId, "services.view", false);
+  try {
+    const permissions = await getEffectivePermissions(membership.userId, membership.salonId);
+    assert.ok(!permissions.includes("services.view"), "The test user must not have the service-view permission");
+    const staffToken = jwt.sign({ userId: membership.userId, roles: ["STAFF"] }, process.env.JWT_SECRET || "your-jwt-secret");
+    const response = await fetch(`${baseUrl}/api/v1/services/salon/${membership.salonId}`, { headers: { Authorization: `Bearer ${staffToken}` } });
+    assert.equal(response.status, 200);
+  } finally {
+    if (previous) {
+      await prisma.userPermission.upsert({
+        where: { userId_permissionId: { userId: membership.userId, permissionId: permission.id } },
+        update: { isAllowed: previous.isAllowed },
+        create: { userId: membership.userId, permissionId: permission.id, isAllowed: previous.isAllowed },
+      });
+    } else {
+      await prisma.userPermission.deleteMany({ where: { userId: membership.userId, permissionId: permission.id } });
+    }
+    const { cacheInvalidate } = require("../dist/infrastructure/redis/cache");
+    await cacheInvalidate("rbac:perms:*");
+  }
 });
 
 test("STAFF cannot read a salon without an active membership", async (t) => {
@@ -215,6 +236,7 @@ test("Vendors can update and soft-delete only their own services", async () => {
     assert.equal(vendorCreate.status, 201, JSON.stringify(vendorCreate.body));
     services.push(vendorCreate.body.data.id);
     assert.equal(vendorCreate.body.data.salonId, vendorA.ownedSalons[0].id);
+    await setUserPermission(vendorA.id, "services.view", false);
     const refreshedServices = await requestAs("/api/v1/services/salon/all", vendorA.id, ["VENDOR"]);
     assert.equal(refreshedServices.status, 200, JSON.stringify(refreshedServices.body));
     assert.ok(refreshedServices.body.data.some(({ id }) => id === vendorCreate.body.data.id));

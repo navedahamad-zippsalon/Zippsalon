@@ -8,6 +8,12 @@ import { partnerOwnerAggregateQuerySchema, partnerOwnerTeamQuerySchema } from ".
 
 const router = Router();
 const partnerRoles = [authenticate, authorizeRoles("VENDOR", "ADMIN", "SUPER_ADMIN")];
+const ownerScopedReadAccess = (permission: string) => (req: AuthRequest, res: Response, next: NextFunction) => {
+  const roles = req.user?.roles ?? [];
+  const admin = roles.includes("ADMIN") || roles.includes("SUPER_ADMIN");
+  if (roles.includes("VENDOR") && !admin) return next();
+  return requirePermissionOrRoles(permission, "ADMIN", "SUPER_ADMIN")(req, res, next);
+};
 
 /**
  * @swagger
@@ -45,13 +51,13 @@ const partnerRoles = [authenticate, authorizeRoles("VENDOR", "ADMIN", "SUPER_ADM
  *                 todayAppointments: { type: array, maxItems: 6, items: { type: object } }
  *                 unreadNotifications: { type: integer }
  *       400: { description: Invalid period or date range }
- *       403: { description: Owner permission or salon/branch scope denied }
+ *       403: { description: Subscription entitlement or salon/branch scope denied }
  */
 router.get(
   "/home",
   ...partnerRoles,
   checkModuleAccess("dashboard"),
-  requirePermissionOrRoles("dashboard.view", "ADMIN", "SUPER_ADMIN"),
+  ownerScopedReadAccess("dashboard.view"),
   validate({ query: partnerOwnerAggregateQuerySchema }),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
@@ -105,13 +111,13 @@ router.get(
  *                       last30Revenue: { type: number }
  *                 meta: { type: object, properties: { page: { type: integer }, limit: { type: integer }, total: { type: integer }, pages: { type: integer }, hasNextPage: { type: boolean }, hasPreviousPage: { type: boolean } } }
  *       400: { description: Invalid team filters }
- *       403: { description: Owner permission or salon/branch scope denied }
+ *       403: { description: Subscription entitlement or salon/branch scope denied }
  */
 router.get(
   "/team",
   ...partnerRoles,
-  checkModuleAccess("staff_management", "staff.view"),
-  requirePermissionOrRoles("staff.view", "ADMIN", "SUPER_ADMIN"),
+  checkModuleAccess("staff_management"),
+  ownerScopedReadAccess("staff.view"),
   validate({ query: partnerOwnerTeamQuerySchema }),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {

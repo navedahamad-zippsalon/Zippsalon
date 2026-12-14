@@ -104,8 +104,8 @@ const staffModule = checkModuleAccess("staff_management");
 const bookingModule = checkModuleAccess("booking_management");
 const bookingOperation = checkModuleAccess("booking_management", "bookings.edit");
 const postsModule = requireFeature("posts");
+const staffSelfRole = authorizeRoles(APP_CONSTANTS.ROLES.STAFF);
 const staffPostPermissions = {
-    view: requirePermissionOrRoles("feed.posts.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
     create: requirePermissionOrRoles("feed.posts.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
     update: requirePermissionOrRoles("feed.posts.update_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
     delete: requirePermissionOrRoles("feed.posts.delete_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
@@ -119,13 +119,11 @@ const staffDocumentUpload = multer({
     limits: { fileSize: 10 * 1024 * 1024, files: 1 },
 });
 const staffStoryPermissions = {
-    view: requirePermissionOrRoles("feed.stories.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
     create: requirePermissionOrRoles("feed.stories.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
     update: requirePermissionOrRoles("feed.stories.update_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
     delete: requirePermissionOrRoles("feed.stories.delete_own", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN", APP_CONSTANTS.ROLES.STAFF),
 };
 const staffLiveRoles = authorizeRoles(APP_CONSTANTS.ROLES.STAFF, APP_CONSTANTS.ROLES.VENDOR, APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN");
-const staffSelfRole = authorizeRoles(APP_CONSTANTS.ROLES.STAFF);
 
 /**
  * @swagger
@@ -778,12 +776,12 @@ router.get("/me/earnings", getMyEarnings);
 router.get("/me/commissions", getMyCommissions);
 router.get("/me/schedule", getMySchedule);
 router.get("/me/reviews", getMyReviews);
-router.get("/me/posts", postsModule, staffPostPermissions.view, getMyPosts);
+router.get("/me/posts", postsModule, staffSelfRole, getMyPosts);
 router.post("/me/posts", postsModule, staffPostPermissions.create, createMyPost);
 router.put("/me/posts/:id", postsModule, staffPostPermissions.update, updateMyPost);
 router.delete("/me/posts/:id", postsModule, staffPostPermissions.delete, deleteMyPost);
 router.patch("/me/posts/:id/archive", postsModule, staffPostPermissions.update, archiveMyPost);
-router.get("/me/stories", staffStoryPermissions.view, getMyStories);
+router.get("/me/stories", postsModule, staffSelfRole, getMyStories);
 router.post("/me/stories", postsModule, staffStoryPermissions.create, storyUpload.single("media"), createMyStory);
 router.put("/me/stories/:id", postsModule, staffStoryPermissions.update, storyUpload.single("media"), updateMyStory);
 router.delete("/me/stories/:id", postsModule, staffStoryPermissions.delete, deleteMyStory);

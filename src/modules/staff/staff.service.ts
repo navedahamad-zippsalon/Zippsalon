@@ -1412,20 +1412,30 @@ export const getMyDashboardService = async (userId: string) => {
 };
 
 export const getMyAppointmentsService = async (userId: string, query: any = {}) => {
-    const staffRecord = await prisma.salonStaff.findFirst({ where: { userId } });
-    if (!staffRecord) throw { status: 404, message: "Staff record not found" };
+    const staffRecords = await prisma.salonStaff.findMany({
+        where: { userId, isActive: true },
+        select: { id: true },
+    });
+    const staffIds = staffRecords.map(({ id }) => id);
+    if (!staffIds.length) throw { status: 404, message: "Staff record not found" };
 
     const { status, range, date } = query;
     const now = new Date();
 
-    const where: any = { staffId: staffRecord.id };
+    const where: any = { staffId: { in: staffIds } };
 
     if (status) {
+        if (!Object.values(BookingStatus).includes(status)) {
+            throw { status: 400, code: "INVALID_BOOKING_STATUS", message: "A valid appointment status is required." };
+        }
         where.status = status;
     }
 
     if (date) {
         const d = new Date(date);
+        if (Number.isNaN(d.getTime())) {
+            throw { status: 400, code: "INVALID_DATE", message: "A valid appointment date is required." };
+        }
         where.bookingDate = { gte: startOfDay(d), lte: endOfDay(d) };
     } else if (range === 'today') {
         where.bookingDate = { gte: startOfDay(now), lte: endOfDay(now) };
