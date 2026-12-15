@@ -28,6 +28,7 @@ export const errorHandler = (
         : {};
     const requestPath = (typeof req.originalUrl === "string" ? req.originalUrl : req.path).split("?")[0];
     const isBillingRequest = requestPath.startsWith("/api/v1/billing");
+    const isReferralRequest = requestPath.includes("referral");
     const isWalletRequest = requestPath.includes("wallet")
         || requestPath.includes("payment-wallet")
         || requestPath.includes("refund")
@@ -36,6 +37,7 @@ export const errorHandler = (
         || requestPath.includes("payout-account")
         || requestPath.includes("commission")
         || requestPath.includes("settlement");
+    const includeNullData = isWalletRequest || isReferralRequest;
     const isInvoicePaymentRequest = isBillingRequest
         && req.method === "POST"
         && /\/invoices\/[^/]+\/payments$/.test(requestPath);
@@ -70,6 +72,7 @@ export const errorHandler = (
             statusCode: 400,
             message: t("errors.validation_failed"),
             messageKey: "errors.validation_failed",
+            ...(includeNullData ? { data: null } : {}),
             errors: err.issues.map((issue) => {
                 const details = issue as typeof issue & {
                     input?: unknown;
@@ -115,10 +118,10 @@ export const errorHandler = (
     }
 
     if (err instanceof TokenExpiredError) {
-        return res.status(401).json({ success: false, message: t("errors.session_expired"), messageKey: "errors.session_expired" });
+        return res.status(401).json({ success: false, message: t("errors.session_expired"), messageKey: "errors.session_expired", ...(includeNullData ? { data: null } : {}) });
     }
     if (err instanceof JsonWebTokenError) {
-        return res.status(401).json({ success: false, message: t("errors.invalid_token"), messageKey: "errors.invalid_token" });
+        return res.status(401).json({ success: false, message: t("errors.invalid_token"), messageKey: "errors.invalid_token", ...(includeNullData ? { data: null } : {}) });
     }
 
     if (err?.code === "LIMIT_FILE_SIZE") {
@@ -130,15 +133,16 @@ export const errorHandler = (
     }
 
     if (err instanceof Prisma.PrismaClientKnownRequestError) {
-        if (err.code === "P2002") return res.status(409).json({ success: false, message: t("errors.record_conflict"), messageKey: "errors.record_conflict" });
-        if (err.code === "P2025") return res.status(404).json({ success: false, message: t("errors.not_found"), messageKey: "errors.not_found" });
-        if (err.code === "P2003") return res.status(400).json({ success: false, message: t("errors.invalid_related_record"), messageKey: "errors.invalid_related_record" });
+        if (err.code === "P2002") return res.status(409).json({ success: false, message: t("errors.record_conflict"), messageKey: "errors.record_conflict", ...(includeNullData ? { data: null } : {}) });
+        if (err.code === "P2025") return res.status(404).json({ success: false, message: t("errors.not_found"), messageKey: "errors.not_found", ...(includeNullData ? { data: null } : {}) });
+        if (err.code === "P2003") return res.status(400).json({ success: false, message: t("errors.invalid_related_record"), messageKey: "errors.invalid_related_record", ...(includeNullData ? { data: null } : {}) });
         if (err.code === "P2021" || err.code === "P2022") {
             return res.status(503).json({
                 success: false,
                 code: "DATABASE_SCHEMA_OUT_OF_SYNC",
                 message: t("errors.database_error"),
                 messageKey: "errors.database_error",
+                ...(includeNullData ? { data: null } : {}),
             });
         }
         return res.status(500).json({
@@ -146,6 +150,7 @@ export const errorHandler = (
             ...(isInvoicePaymentRequest ? { code: "PAYMENT_PROCESSING_FAILED" } : {}),
             message: t("errors.database_error"),
             messageKey: "errors.database_error",
+            ...(includeNullData ? { data: null } : {}),
         });
     }
 
@@ -168,7 +173,12 @@ export const errorHandler = (
         && typeof err?.code === "string"
         && typeof err?.message === "string"
         && (status < 500 || status === 503)
-        ? err.message
+        ? t(messageKey, err.message)
+        : undefined;
+    const safeReferralMessage = typeof err?.code === "string"
+        && /^(REFERRAL_|CAMPAIGN_)/.test(err.code)
+        && status < 500
+        ? t(messageKey, stringField(err?.message))
         : undefined;
 
     res.status(status).json({
@@ -179,7 +189,8 @@ export const errorHandler = (
             : isInvoicePaymentRequest && status >= 500
                 ? { code: "PAYMENT_PROCESSING_FAILED" }
                 : {}),
-        message: safeBillingMessage ?? safeWalletMessage ?? t(messageKey),
+        message: safeBillingMessage ?? safeWalletMessage ?? safeReferralMessage ?? t(messageKey),
         messageKey,
+        ...(includeNullData ? { data: null } : {}),
     });
 };

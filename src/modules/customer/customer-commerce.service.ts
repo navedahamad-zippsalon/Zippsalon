@@ -2,6 +2,7 @@ import { AdvertisementActionType, AdvertisementDurationUnit, AdvertisementMediaT
 import { prisma } from "../../infrastructure/database/prisma";
 import { subscriptionMenuIds } from "../subscription/subscription.service";
 import { isBranchModuleEnabledForSalon } from "../salon/branch-access.service";
+import * as referralService from "./referral.service";
 
 const activeCouponWhere = (now = new Date()) => ({ isActive: true, deletedAt: null, startAt: { lte: now }, endAt: { gte: now } });
 const couponInclude = { vendorAssignments: { include: { vendor: { select: { id: true, firstName: true, lastName: true, email: true } } } }, salonAssignments: { include: { salon: { select: { id: true, name: true, ownerId: true } } } }, branchAssignments: { include: { branch: { select: { id: true, name: true, parentId: true, ownerId: true } } } }, serviceAssignments: { include: { service: { select: { id: true, name: true, salonId: true } } } }, productAssignments: { include: { product: { select: { id: true, name: true } } } }, serviceCategoryAssignments: { include: { category: { select: { id: true, name: true } } } }, productCategoryAssignments: { include: { category: { select: { id: true, name: true } } } }, redemptions: { select: { id: true, customerId: true, bookingId: true, amount: true, redeemedAt: true } } };
@@ -419,10 +420,50 @@ export async function walletTransactions(customerId: string) {
   }));
 }
 
+export async function walletRedemptions(customerId: string, page = 1, limit = 20) {
+  const where = {
+    customerId,
+    type: WalletTransactionType.DEBIT,
+    referenceType: "BOOKING_PAYMENT",
+  };
+  const [transactions, total] = await Promise.all([
+    prisma.walletTransaction.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * limit,
+      take: limit,
+      select: {
+        id: true,
+        walletId: true,
+        customerId: true,
+        amount: true,
+        previousBalance: true,
+        updatedBalance: true,
+        referenceId: true,
+        status: true,
+        description: true,
+        createdAt: true,
+      },
+    }),
+    prisma.walletTransaction.count({ where }),
+  ]);
+  return {
+    items: transactions.map((transaction) => ({
+      ...transaction,
+      transactionId: transaction.id,
+      amount: Number(transaction.amount ?? 0),
+      originalWalletBalance: Number(transaction.previousBalance ?? 0),
+      remainingWalletBalance: Number(transaction.updatedBalance ?? 0),
+      bookingId: transaction.referenceId,
+    })),
+    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+  };
+}
+
 export async function referral(customerId: string) { return prisma.customerReferral.findMany({ where: { OR: [{ referrerCustomerId: customerId }, { referredCustomerId: customerId }] }, orderBy: { createdAt: "desc" } }); }
-export async function createReferral(customerId: string) { const config = await prisma.referralConfig.findFirst({ orderBy: { createdAt: "desc" } }); if (!config?.campaignActive) throw { status: 400, code: "REFERRAL_CAMPAIGN_INACTIVE", message: "Referral campaign is inactive" }; return prisma.customerReferral.create({ data: { referrerCustomerId: customerId, referralCode: `${customerId.slice(0, 8).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`, rewardAmount: config.rewardAmount } }); }
-export async function validateReferral(code: string) { const referral = await prisma.customerReferral.findUnique({ where: { referralCode: code.trim().toUpperCase() } }); if (!referral) throw { status: 404, message: "Referral code not found" }; return referral; }
-export async function applyReferral(customerId: string, code: string) { const config = await prisma.referralConfig.findFirst({ orderBy: { createdAt: "desc" } }); const referral = await prisma.customerReferral.findUnique({ where: { referralCode: code.trim().toUpperCase() } }); if (!config?.campaignActive || !referral || referral.referrerCustomerId === customerId || referral.referredCustomerId || config.rewardAmount <= 0) throw { status: 400, message: "Referral code cannot be applied" }; return prisma.$transaction(async (tx) => { const updated = await tx.customerReferral.update({ where: { id: referral.id }, data: { referredCustomerId: customerId, status: "REWARDED", rewardAmount: config.rewardAmount, rewardStatus: "PAID" } }); for (const recipientId of [referral.referrerCustomerId, customerId]) { const duplicate = await tx.walletTransaction.findFirst({ where: { referenceType: "CustomerReferral", referenceId: referral.id, customerId: recipientId, type: "REFERRAL_REWARD", status: "COMPLETED" } }); if (duplicate) continue; const wallet = await tx.customerWallet.upsert({ where: { customerId: recipientId }, update: {}, create: { customerId: recipientId, balance: 0 } }); const previousBalance = Number(wallet.balance ?? 0); const updatedBalance = previousBalance + config.rewardAmount; await tx.customerWallet.update({ where: { id: wallet.id }, data: { balance: updatedBalance } }); await tx.walletTransaction.create({ data: { walletId: wallet.id, customerId: recipientId, amount: config.rewardAmount, previousBalance, updatedBalance, paymentMethod: "WALLET", type: "REFERRAL_REWARD", referenceType: "CustomerReferral", referenceId: referral.id, description: "Referral reward", status: "COMPLETED" } }); } return updated; }); }
+export async function createReferral(customerId: string) { return referralService.createCustomerReferralCode(customerId); }
+export async function validateReferral(code: string, customerId?: string) { return referralService.validateCustomerReferral(code, customerId); }
+export async function applyReferral(customerId: string, code: string) { return referralService.applyCustomerReferral(customerId, code); }
 
 const advertisementInclude = { salon: { select: { id: true, name: true } }, branch: { select: { id: true, name: true } }, service: { select: { id: true, name: true, basePrice: true } }, createdBy: { select: { id: true, firstName: true, lastName: true } } };
 const advertisementAdminInclude = { ...advertisementInclude, pincodes: { select: { pincode: true }, orderBy: { pincode: "asc" as const } } };

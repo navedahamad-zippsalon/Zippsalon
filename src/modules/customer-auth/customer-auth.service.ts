@@ -10,6 +10,7 @@ import { ConfigurationScope } from "../delivery/smtp.service";
 import { createTranslator, languageFromDatabase, SupportedLanguage } from "../i18n/i18n.translations";
 import { getCustomerProfileStatus } from "../customer/customer-profile.service";
 import { customerInvitationsService } from "../customer-invitations/customer-invitations.service";
+import { applyReferralForRegistration, processReferralRewardsForCustomer } from "../customer/referral.service";
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
 const OTP_TTL_MS = 5 * 60 * 1000;
@@ -101,6 +102,7 @@ export async function register(input: {
   branchId?: string;
   inviteCode?: string;
   inviteToken?: string;
+  referralCode?: string;
 }, language: SupportedLanguage = "en", ip?: string) {
   const email = normalizeEmail(input.email)!; const phone = normalizePhone(input.phone)!;
   const invitation = input.inviteCode
@@ -112,12 +114,12 @@ export async function register(input: {
       branchId: input.branchId,
     })
     : null;
-  if (!invitation && !input.vendorId) {
-    throw { status: 400, code: "INVALID_SALON_OR_BRANCH", message: "Select a salon or provide a valid invitation code." };
+  if (!invitation && !input.vendorId && !input.referralCode) {
+    throw { status: 400, code: "INVALID_SALON_OR_BRANCH", message: "Select a salon or provide a valid invitation or referral code." };
   }
   const salon = invitation
     ? { id: invitation.salonId, ownerId: invitation.ownerId }
-    : await validateSalon(input.vendorId!, input.branchId);
+    : input.vendorId ? await validateSalon(input.vendorId, input.branchId) : null;
   const existing = await prisma.user.findFirst({ where: { OR: [{ email }, { phone }] }, include: { roles: { include: { role: true } } } });
   if (existing) throw { status: 409, code: "CUSTOMER_ALREADY_EXISTS", message: "A customer account already exists for this email or phone." };
   const role = await ensureCustomerRole();
@@ -125,14 +127,19 @@ export async function register(input: {
   const user = await prisma.$transaction(async (tx) => {
     const created = await tx.user.create({ data: { firstName: input.firstName, lastName: input.lastName, email, phone, countryCode: input.countryCode, password, passwordConfigured: false, source: "CUSTOMER", isActive: false } });
     await tx.userRole.create({ data: { userId: created.id, roleId: role.id } });
+    if (input.referralCode) {
+      await applyReferralForRegistration(tx, created.id, input.referralCode);
+    }
     if (invitation) {
       await customerInvitationsService.linkRegistrationToInvitation(tx, invitation.id, created.id);
-    } else {
+    } else if (salon) {
       await tx.salonCustomer.create({ data: { userId: created.id, salonId: salon.id } });
     }
     return created;
   });
-  const configurationScope = invitation ? { vendorId: invitation.ownerId, salonId: invitation.salonId } : {};
+  const configurationScope = invitation
+    ? { vendorId: invitation.ownerId, salonId: invitation.salonId }
+    : salon ? { vendorId: salon.ownerId, salonId: salon.id } : {};
   return {
     userId: user.id,
     ...(invitation ? { invitationId: invitation.id } : {}),
@@ -222,10 +229,14 @@ export async function verifyOtp(channel: "EMAIL" | "WHATSAPP", identifier: strin
           },
           select: { id: true },
         },
+        referralRedemptionsReceived: {
+          where: { status: { not: "CANCELLED" } },
+          select: { id: true },
+        },
       },
     })
     : null;
-  if (!user || (!user.salonCustomers.length && !user.customerInvitations.length)) {
+  if (!user || (!user.salonCustomers.length && !user.customerInvitations.length && !user.referralRedemptionsReceived.length)) {
     throw { status: 403, code: "CUSTOMER_SALON_ACCESS_DENIED", message: "This customer is not associated with an active salon." };
   }
   const customerRole = await ensureCustomerRole();
@@ -240,7 +251,11 @@ export async function verifyOtp(channel: "EMAIL" | "WHATSAPP", identifier: strin
     await tx.user.update({ where: { id: user.id }, data: { isActive: true } });
     const activeMappings = await tx.salonCustomer.count({ where: { userId: user.id, salon: { isActive: true } } });
     const acceptedInvitations = await customerInvitationsService.acceptRegistrationInvitations(tx, user.id);
-    if (!activeMappings && !acceptedInvitations) {
+    await processReferralRewardsForCustomer(tx, user.id, "REGISTRATION_OTP");
+    const referralAccess = await tx.customerReferralRedemption.count({
+      where: { referredCustomerId: user.id, status: { not: "CANCELLED" } },
+    });
+    if (!activeMappings && !acceptedInvitations && !referralAccess) {
       throw { status: 403, code: "CUSTOMER_SALON_ACCESS_DENIED", message: "This customer is not associated with an active salon." };
     }
   });

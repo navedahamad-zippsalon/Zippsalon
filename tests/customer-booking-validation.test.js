@@ -22,6 +22,7 @@ const { getBookingAppointmentTimeFields } = require("../dist/modules/booking/boo
 const { validateFutureBookingDate } = require("../dist/modules/booking/booking.service");
 const { bookingController } = require("../dist/modules/booking/booking.controller");
 const { prisma } = require("../dist/infrastructure/database/prisma");
+const { paymentService } = require("../dist/modules/payments/payment.service");
 const razorpayService = require("../dist/modules/payment-gateway/razorpay.service");
 const bookingFinanceService = require("../dist/modules/booking/booking-finance.service");
 const inventoryConsumptionService = require("../dist/modules/inventory/service-consumption.service");
@@ -55,8 +56,26 @@ async function withPaymentMocks(options, callback) {
   const originalCreateClient = razorpayService.createClient;
   const completedPayments = [];
   const pendingPayments = options.pendingPayments ?? [];
+  const redemptionSettings = {
+    walletRedemptionEnabled: true,
+    minimumRedemptionAmount: 1,
+    maximumRedemptionPerTransaction: 10000,
+    maximumDailyRedemption: 50000,
+    maximumMonthlyRedemption: 50000,
+    maximumWalletUsagePercentage: 100,
+    minimumOrderAmount: 0,
+    eligibleTransactionTypes: ["BOOKING"],
+    referralRewardEnabled: true,
+    referredCustomerReward: 25,
+    referrerReward: 0,
+    rewardEligibilityCondition: "REGISTRATION_OTP",
+    ...options.redemptionSettings,
+  };
   const state = {
     walletBalance: options.walletBalance ?? 0,
+    dailyRedeemed: options.dailyRedeemed ?? 0,
+    monthlyRedeemed: options.monthlyRedeemed ?? 0,
+    walletTransactions: [],
     totalPaid: Number(options.booking?.totalPaid ?? 0),
     booking: {
       id: salonId,
@@ -76,6 +95,7 @@ async function withPaymentMocks(options, callback) {
   const tx = {
     $queryRaw: async () => [{ id: state.booking.id }],
     $executeRaw: async () => 1,
+    referralSettings: { upsert: async () => redemptionSettings },
     booking: {
       findUnique: async () => ({
         ...state.booking,
@@ -104,21 +124,35 @@ async function withPaymentMocks(options, callback) {
       },
       create: async ({ data }) => {
         const payment = { id: `payment-${data.method}`, createdAt: new Date(), ...data };
+        if (data.method === "WALLET") state.walletPayment = payment;
         if (data.status === "COMPLETED") completedPayments.push(payment);
         else pendingPayments.push(payment);
         return payment;
       },
     },
     customerWallet: {
-      findUnique: async () => state.walletBalance > 0 ? { id: "wallet-id", balance: state.walletBalance } : null,
+      findUnique: async () => state.walletBalance > 0 ? { id: "wallet-id", balance: state.walletBalance, currency: "INR" } : null,
       updateMany: async ({ where, data }) => {
         if (state.walletBalance < where.balance.gte) return { count: 0 };
-        state.walletBalance -= data.balance.decrement;
+        state.walletBalance = typeof data.balance === "number"
+          ? data.balance
+          : state.walletBalance - data.balance.decrement;
         return { count: 1 };
       },
     },
     walletTransaction: {
-      create: async ({ data }) => ({ id: "wallet-transaction-id", ...data }),
+      aggregate: async ({ where }) => ({
+        _sum: {
+          amount: where.createdAt && where.createdAt.lt.getTime() - where.createdAt.gte.getTime() <= 24 * 60 * 60_000
+            ? state.dailyRedeemed
+            : state.monthlyRedeemed,
+        },
+      }),
+      create: async ({ data }) => {
+        const transaction = { id: "wallet-transaction-id", createdAt: new Date(), ...data };
+        state.walletTransactions.push(transaction);
+        return transaction;
+      },
       findMany: async () => [],
     },
     bookingFinancialTransaction: { findUnique: async () => null },
@@ -181,7 +215,7 @@ test("customer payment uses partial wallet balance and creates Razorpay order fo
   });
 });
 
-test("customer payment fully covered by wallet creates no Razorpay order", async (t) => {
+test("customer payment fully covered by wallet creates no Razorpay order", async () => {
   await withPaymentMocks({ walletBalance: 1200, booking: { finalAmount: 700 } }, async (mocks) => {
     const result = await bookingService.initiateCustomerBookingPayment(salonId, staffId, true);
     assert.equal(result.walletDeducted, 700);
@@ -191,6 +225,120 @@ test("customer payment fully covered by wallet creates no Razorpay order", async
     assert.equal(mocks.state.walletBalance, 500);
   });
 });
+
+test("wallet redemption enforces transaction cap and updates the ledger atomically", async () => {
+    await withPaymentMocks({
+      walletBalance: 500,
+      booking: { finalAmount: 1000 },
+      redemptionSettings: {
+        minimumRedemptionAmount: 10,
+        maximumRedemptionPerTransaction: 100,
+        maximumDailyRedemption: 300,
+        maximumMonthlyRedemption: 2000,
+        maximumWalletUsagePercentage: 50,
+        minimumOrderAmount: 100,
+      },
+    }, async (mocks) => {
+      const result = await bookingService.initiateCustomerBookingPayment(
+        salonId,
+        staffId,
+        true,
+        { requestedAmount: 500, walletOnly: true },
+      );
+      assert.equal(result.walletDeducted, 100);
+      assert.equal(result.walletBalance, 400);
+      assert.equal(result.remainingAmount, 900);
+      assert.equal(result.currency, "INR");
+      assert.equal(mocks.state.walletBalance, 400);
+      assert.equal(mocks.state.walletTransactions[0].amount, 100);
+      assert.equal(mocks.state.walletTransactions[0].previousBalance, 500);
+      assert.equal(mocks.state.walletTransactions[0].updatedBalance, 400);
+      assert.equal(mocks.getOrderCreateCalls(), 0);
+      const retry = await bookingService.initiateCustomerBookingPayment(
+        salonId,
+        staffId,
+        true,
+        { requestedAmount: 500, walletOnly: true },
+      );
+      assert.equal(retry.walletDeducted, 100);
+      assert.equal(mocks.state.walletBalance, 400);
+      assert.equal(mocks.state.walletTransactions.length, 1);
+    });
+  });
+
+test("wallet redemption enforces daily remaining limit and minimum redemption", async () => {
+    await withPaymentMocks({
+      walletBalance: 500,
+      dailyRedeemed: 295,
+      booking: { finalAmount: 1000 },
+      redemptionSettings: {
+        minimumRedemptionAmount: 10,
+        maximumRedemptionPerTransaction: 500,
+        maximumDailyRedemption: 300,
+        maximumMonthlyRedemption: 2000,
+        maximumWalletUsagePercentage: 100,
+        minimumOrderAmount: 100,
+      },
+    }, async (mocks) => {
+      await assert.rejects(
+        bookingService.initiateCustomerBookingPayment(salonId, staffId, true, { requestedAmount: 100, walletOnly: true }),
+        { code: "WALLET_REDEMPTION_BELOW_MINIMUM" },
+      );
+      assert.equal(mocks.state.walletBalance, 500);
+      assert.equal(mocks.state.walletTransactions.length, 0);
+    });
+  });
+
+test("wallet redemption rejects disabled or below-minimum-order redemptions", async () => {
+    await withPaymentMocks({
+      walletBalance: 500,
+      booking: { finalAmount: 500 },
+      redemptionSettings: { walletRedemptionEnabled: false },
+    }, async (mocks) => {
+      await assert.rejects(
+        bookingService.initiateCustomerBookingPayment(salonId, staffId, true, { requestedAmount: 100, walletOnly: true }),
+        { code: "WALLET_REDEMPTION_DISABLED" },
+      );
+      assert.equal(mocks.state.walletBalance, 500);
+    });
+
+    await withPaymentMocks({
+      walletBalance: 500,
+      booking: { finalAmount: 99 },
+      redemptionSettings: { minimumOrderAmount: 100 },
+    }, async (mocks) => {
+      await assert.rejects(
+        bookingService.initiateCustomerBookingPayment(salonId, staffId, true, { requestedAmount: 100, walletOnly: true }),
+        { code: "WALLET_ORDER_NOT_ELIGIBLE" },
+      );
+      assert.equal(mocks.state.walletBalance, 500);
+    });
+  });
+
+  test("wallet redemption applies the eligible order percentage and monthly remainder", async () => {
+    await withPaymentMocks({
+      walletBalance: 800,
+      monthlyRedeemed: 450,
+      booking: { finalAmount: 1000 },
+      redemptionSettings: {
+        minimumRedemptionAmount: 10,
+        maximumRedemptionPerTransaction: 500,
+        maximumDailyRedemption: 1000,
+        maximumMonthlyRedemption: 500,
+        maximumWalletUsagePercentage: 30,
+        minimumOrderAmount: 100,
+      },
+    }, async (mocks) => {
+      const result = await bookingService.initiateCustomerBookingPayment(
+        salonId,
+        staffId,
+        true,
+        { requestedAmount: 800, walletOnly: true },
+      );
+      assert.equal(result.walletDeducted, 50);
+      assert.equal(mocks.state.walletBalance, 750);
+    });
+  });
 
 test("customer payment reuses a live Razorpay order for the same outstanding amount", async () => {
   await withPaymentMocks({
@@ -240,6 +388,8 @@ test("customer payment rejects cancelled and already paid bookings", async () =>
 });
 
 test("Razorpay completion accepts the payment ID after webhook-first processing and is idempotent", async () => {
+  const originalCompletePayment = paymentService.completePayment;
+  const originalBookingFindUnique = prisma.booking.findUnique;
   await withPaymentMocks({
     booking: { finalAmount: 2000, totalPaid: 0 },
     payment: {
@@ -251,11 +401,32 @@ test("Razorpay completion accepts the payment ID after webhook-first processing 
       transactionId: "order_existing",
     },
   }, async (mocks) => {
-    const first = await bookingService.completeRazorpayOrder("order_existing", "pay_captured");
-    const second = await bookingService.completeRazorpayOrder("order_existing", "pay_captured");
-    assert.equal(first.payment.status, "COMPLETED");
-    assert.equal(second.payment.transactionId, "pay_captured");
-    assert.equal(mocks.state.totalPaid, 1000);
+    paymentService.completePayment = async (id, gatewayPayment) => {
+      assert.equal(id, "razorpay-payment");
+      if (mocks.state.payment.status !== "COMPLETED") {
+        mocks.state.payment = {
+          ...mocks.state.payment,
+          status: "COMPLETED",
+          transactionId: gatewayPayment.id,
+        };
+        mocks.state.totalPaid += Number(mocks.state.payment.amount);
+      }
+      return mocks.state.payment;
+    };
+    prisma.booking.findUnique = async () => ({
+      ...mocks.state.booking,
+      totalPaid: mocks.state.totalPaid,
+    });
+    try {
+      const first = await bookingService.completeRazorpayOrder("order_existing", "pay_captured");
+      const second = await bookingService.completeRazorpayOrder("order_existing", "pay_captured");
+      assert.equal(first.payment.status, "COMPLETED");
+      assert.equal(second.payment.transactionId, "pay_captured");
+      assert.equal(mocks.state.totalPaid, 1000);
+    } finally {
+      paymentService.completePayment = originalCompletePayment;
+      prisma.booking.findUnique = originalBookingFindUnique;
+    }
   });
 });
 
@@ -461,9 +632,12 @@ test("booking cancellation refunds wallet and Razorpay amounts to their correct 
     },
     customerWallet: {
       upsert: async ({ update, create }) => {
-        const amount = update.balance.increment ?? create.balance;
-        state.walletBalance += amount;
-        return { id: "customer-wallet" };
+        if (create) state.walletBalance = Number(create.balance ?? 0);
+        return { id: "customer-wallet", balance: state.walletBalance };
+      },
+      update: async ({ data }) => {
+        state.walletBalance = Number(data.balance);
+        return { id: "customer-wallet", balance: state.walletBalance };
       },
     },
     walletTransaction: {

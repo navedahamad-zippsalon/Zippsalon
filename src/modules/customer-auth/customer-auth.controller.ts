@@ -17,9 +17,11 @@ const registrationSchema = z.object({
   branchId: z.string().uuid().optional(),
   inviteCode: z.string().trim().toUpperCase().regex(/^CUST-[A-Z0-9]{6}$/).optional(),
   inviteToken: z.string().trim().min(32).max(256).optional(),
+  referralCode: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8}$/).optional(),
+  ref: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8}$/).optional(),
 }).superRefine((value, context) => {
-  if (!value.vendorId && !value.inviteCode) {
-    context.addIssue({ code: "custom", path: ["inviteCode"], message: "A salon or valid invitation code is required." });
+  if (!value.vendorId && !value.inviteCode && !value.referralCode && !value.ref) {
+    context.addIssue({ code: "custom", path: ["inviteCode"], message: "A salon, invitation code, or referral code is required." });
   }
 });
 const otpRequestSchema = z.object({ identifier: z.string().trim().min(3) });
@@ -43,11 +45,14 @@ const requestLanguages = (req: Request) => ({
   requested: (req.language as SupportedLanguage | undefined) ?? "en",
   explicit: req.explicitLanguage as SupportedLanguage | undefined,
 });
-export const register = handle((req) => service.register(
-  registrationSchema.parse(req.body),
-  requestLanguages(req).explicit ?? requestLanguages(req).requested,
-  req.ip,
-));
+export const register = handle((req) => {
+  const input = registrationSchema.parse(req.body);
+  return service.register(
+    { ...input, referralCode: input.referralCode ?? input.ref },
+    requestLanguages(req).explicit ?? requestLanguages(req).requested,
+    req.ip,
+  );
+});
 export const requestEmailOtp = handle((req) => service.requestOtp("EMAIL", otpRequestSchema.parse(req.body).identifier, req.ip, requestLanguages(req).requested, requestLanguages(req).explicit));
 export const requestWhatsappOtp = handle((req) => service.requestOtp("WHATSAPP", otpRequestSchema.parse(req.body).identifier, req.ip, requestLanguages(req).requested, requestLanguages(req).explicit));
 const verified = (channel: "EMAIL" | "WHATSAPP") => async (req: Request, res: Response, next: NextFunction) => {

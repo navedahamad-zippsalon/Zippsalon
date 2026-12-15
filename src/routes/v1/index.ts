@@ -29,7 +29,7 @@ import whatsappRoutes, { whatsappAdminRoutes } from "../../modules/whatsapp/what
 import { subscriptionRoutes, subscriptionAdminRoutes, subscriptionPlanEntitlementRoutes } from "../../modules/subscription/subscription.routes";
 import paymentGatewayRoutes, { vendorRazorpayRouter } from "../../modules/payment-gateway/razorpay.routes";
 import customerAuthRoutes from "../../modules/customer-auth/customer-auth.routes";
-import customerApiRoutes from "../../modules/customer/customer-api.routes";
+import customerApiRoutes, { customerReferralPublicRouter } from "../../modules/customer/customer-api.routes";
 import {
     requireCompletedCustomerProfile,
     requireCompletedProfileExceptOnboarding,
@@ -85,6 +85,7 @@ router.use("/staff/invitations", staffInvitationRouter);
 router.use("/staff/onboarding", staffOnboardingPublicRouter);
 router.use("/customer-invitations", customerInvitationRoutes);
 router.use("/customer/auth", customerAuthRoutes);
+router.use("/customer/referrals", customerReferralPublicRouter);
 router.use("/", paymentRoutes);
 /**
  * @swagger

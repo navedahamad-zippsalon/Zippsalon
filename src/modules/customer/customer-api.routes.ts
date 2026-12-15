@@ -1,8 +1,9 @@
-import { Router } from "express";
+import { NextFunction, Request, Response, Router } from "express";
 import { authenticate, authorizeRoles } from "../../common/middleware/auth.middleware";
 import { requirePermission, requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import * as c from "./customer-api.controller";
 import { requireCompletedProfileExceptOnboarding } from "./customer-profile.middleware";
+import { walletRedemptionRateLimiter } from "../../common/middleware/rate-limiter.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import {
   customerAvailabilityQuerySchema,
@@ -18,8 +19,32 @@ import {
   customerBookingPaymentVerifySchema,
 } from "../../validators/bookings";
 import { isPureCustomerUser } from "../../common/utils/role.util";
+import {
+  customerWalletRedemptionHistoryQuerySchema,
+  customerWalletRedeemSchema,
+  referralCodeInputSchema,
+  referralHistoryQuerySchema,
+} from "./referral.validation";
 
 const router = Router();
+export const customerReferralPublicRouter = Router();
+const referralValidationRequests = new Map<string, number[]>();
+const referralValidationRateLimit = (req: Request, res: Response, next: NextFunction) => {
+  const now = Date.now();
+  const key = req.ip ?? req.socket.remoteAddress ?? "unknown";
+  const recent = (referralValidationRequests.get(key) ?? []).filter((timestamp) => timestamp > now - 60_000);
+  if (recent.length >= 30) {
+    return res.status(429).json({
+      success: false,
+      code: "REFERRAL_RATE_LIMITED",
+      message: "Too many referral validation requests. Please try again shortly.",
+      messageKey: "errors.request_failed",
+    });
+  }
+  recent.push(now);
+  referralValidationRequests.set(key, recent);
+  next();
+};
 const bookingDetailPermission = (req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) => {
   const roles = ((req as any).user?.roles ?? []) as string[];
   if (isPureCustomerUser(roles)) {
@@ -70,6 +95,34 @@ const bookingDetailPermission = (req: import("express").Request, res: import("ex
  *       500: { description: Unable to load booking details }
  */
 router.get("/bookings/:id", authenticate, bookingDetailPermission, validate({ params: uuidParam() }), c.bookingDetails);
+/**
+ * @swagger
+ * /api/v1/customer/referrals/validate:
+ *   post:
+ *     summary: Validate a platform customer referral code
+ *     description: Publicly validates the current active admin campaign, referrer eligibility, campaign dates, campaign budget, and configured referral limits. Validation never credits wallet rewards.
+ *     tags: [Customer]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [referralCode]
+ *             properties:
+ *               referralCode: { type: string, pattern: '^[A-Z0-9]{8}$' }
+ *     responses:
+ *       200: { description: Valid referral code and current campaign reward amounts }
+ *       400: { description: Self-referral or invalid input }
+ *       404: { description: Invalid or unavailable referral code }
+ *       409: { description: Inactive campaign, prior redemption, referral limit, or exhausted reward budget }
+ */
+customerReferralPublicRouter.post(
+  "/validate",
+  referralValidationRateLimit,
+  validate({ body: referralCodeInputSchema }),
+  c.validateCustomerReferral,
+);
 router.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExceptOnboarding);
 /**
  * @swagger
@@ -256,11 +309,106 @@ router.put("/reviews/:id", c.updateCustomerReview);
 router.delete("/reviews/:id", c.deleteCustomerReview);
 router.get("/wallet", c.customerWallet);
 router.get("/wallet/transactions", c.customerWalletTransactions);
+/**
+ * @swagger
+ * /api/v1/customer/wallet/redeem:
+ *   post:
+ *     summary: Redeem wallet funds against an eligible booking
+ *     description: The requested amount is only an upper bound. The server applies wallet balance, transaction, daily and monthly limits, minimums, and booking percentage rules.
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [amount, bookingId]
+ *             properties:
+ *               amount: { type: number, exclusiveMinimum: 0 }
+ *               bookingId: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Redeemed amount and remaining wallet balance }
+ *       400: { description: Invalid redemption input }
+ *       409: { description: Redemption disabled, ineligible booking, insufficient balance, or a configured limit is exceeded }
+ */
+router.post("/wallet/redeem", walletRedemptionRateLimiter, validate({ body: customerWalletRedeemSchema }), c.redeemCustomerWallet);
+/**
+ * @swagger
+ * /api/v1/customer/wallet/redemptions:
+ *   get:
+ *     summary: List the authenticated customer's wallet redemptions
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses: { 200: { description: Paginated wallet redemption ledger } }
+ */
+router.get("/wallet/redemptions", validate({ query: customerWalletRedemptionHistoryQuerySchema }), c.customerWalletRedemptions);
 router.get("/referral", c.customerReferral);
 router.get("/referral/history", c.customerReferral);
 router.post("/referral", c.createCustomerReferral);
-router.post("/referral/validate", c.validateCustomerReferral);
+router.post("/referral/validate", validate({ body: referralCodeInputSchema }), c.validateCustomerReferral);
 router.post("/referral/apply", c.applyCustomerReferral);
+/**
+ * @swagger
+ * /api/v1/customer/referrals/generate:
+ *   post:
+ *     summary: Generate or retrieve the authenticated customer's referral code
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       201: { description: Referral code, share URL, campaign rewards, and currency }
+ *       401: { description: Authentication required }
+ */
+router.post("/referrals/generate", c.createCustomerReferral);
+/**
+ * @swagger
+ * /api/v1/customer/referrals/summary:
+ *   get:
+ *     summary: Get the authenticated customer's referral dashboard
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Referral totals, pending wallet rewards, personal code, and active campaign configuration }
+ */
+router.get("/referrals/summary", c.customerReferralSummary);
+/**
+ * @swagger
+ * /api/v1/customer/referrals/history:
+ *   get:
+ *     summary: List the authenticated customer's referral history
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses:
+ *       200: { description: Paginated private referral history and wallet transaction references }
+ */
+router.get("/referrals/history", validate({ query: referralHistoryQuerySchema }), c.customerReferralHistory);
+/**
+ * @swagger
+ * /api/v1/customer/referrals/apply:
+ *   post:
+ *     summary: Apply a referral code to the authenticated customer
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [referralCode]
+ *             properties:
+ *               referralCode: { type: string, pattern: '^[A-Z0-9]{8}$' }
+ *     responses:
+ *       200: { description: Referral relationship created; wallet rewards follow the campaign's configured eligibility condition }
+ *       409: { description: Referral already used, limit reached, or reward budget exhausted }
+ */
+router.post("/referrals/apply", validate({ body: referralCodeInputSchema }), c.applyCustomerReferral);
 router.get("/advertisements", c.customerAdvertisements);
 router.get("/addresses", c.customerAddresses);
 router.post("/addresses", c.createCustomerAddress);

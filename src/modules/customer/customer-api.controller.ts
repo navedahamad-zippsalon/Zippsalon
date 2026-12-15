@@ -28,6 +28,8 @@ import {
   getPublicStaffSlotStatus,
 } from "../direct-booking/public-booking-scheduling";
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
+import * as referrals from "./referral.service";
+import { customerWalletRedeemSchema } from "./referral.validation";
 
 const userId = (req: Request) => (req as any).user.userId as string;
 const send = (res: Response, data: unknown) => res.json({ success: true, data });
@@ -727,10 +729,72 @@ export async function updateCustomerReview(req: Request, res: Response, next: Ne
 export async function deleteCustomerReview(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.deleteReview(userId(req), String(req.params.id))); } catch (e) { next(e); } }
 export async function customerWallet(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.wallet(userId(req))); } catch (e) { next(e); } }
 export async function customerWalletTransactions(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.walletTransactions(userId(req))); } catch (e) { next(e); } }
+export async function customerWalletRedemptions(req: Request, res: Response, next: NextFunction) {
+  try {
+    const page = Number(req.query.page ?? 1);
+    const limit = Number(req.query.limit ?? 20);
+    return send(res, await commerce.walletRedemptions(userId(req), page, limit));
+  } catch (error) { next(error); }
+}
+export async function redeemCustomerWallet(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = customerWalletRedeemSchema.parse(req.body ?? {});
+    const result = await bookingService.initiateCustomerBookingPayment(
+      input.bookingId,
+      userId(req),
+      true,
+      { requestedAmount: input.amount, walletOnly: true },
+    );
+    const messageKey = "wallet.redeemed";
+    return res.json({
+      success: true,
+      message: req.t?.(messageKey) ?? "Wallet amount redeemed successfully.",
+      messageKey,
+      data: {
+        redeemedAmount: result.walletDeducted,
+        remainingWalletBalance: result.walletBalance,
+        currency: result.currency,
+      },
+    });
+  } catch (error) { next(error); }
+}
 export async function customerReferral(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.referral(userId(req))); } catch (e) { next(e); } }
-export async function createCustomerReferral(req: Request, res: Response, next: NextFunction) { try { return res.status(201).json({ success: true, data: await commerce.createReferral(userId(req)) }); } catch (e) { next(e); } }
-export async function validateCustomerReferral(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.validateReferral(String(req.body.code))); } catch (e) { next(e); } }
-export async function applyCustomerReferral(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.applyReferral(userId(req), String(req.body.code))); } catch (e) { next(e); } }
+export async function createCustomerReferral(req: Request, res: Response, next: NextFunction) {
+  try {
+    const messageKey = "referral.code_generated";
+    return res.status(201).json({
+      success: true,
+      message: req.t?.(messageKey) ?? "Referral code generated successfully.",
+      messageKey,
+      data: await commerce.createReferral(userId(req)),
+    });
+  } catch (e) { next(e); }
+}
+export async function validateCustomerReferral(req: Request, res: Response, next: NextFunction) {
+  try {
+    const actor = (req as any).user as { userId?: string } | undefined;
+    const messageKey = "referral.code_valid";
+    return res.json({
+      success: true,
+      message: req.t?.(messageKey) ?? "Referral code is valid.",
+      messageKey,
+      data: await commerce.validateReferral(String(req.body.referralCode ?? req.body.code), actor?.userId),
+    });
+  } catch (e) { next(e); }
+}
+export async function applyCustomerReferral(req: Request, res: Response, next: NextFunction) {
+  try {
+    const messageKey = "referral.applied";
+    return res.json({
+      success: true,
+      message: req.t?.(messageKey) ?? "Referral code applied successfully.",
+      messageKey,
+      data: await commerce.applyReferral(userId(req), String(req.body.referralCode ?? req.body.code)),
+    });
+  } catch (e) { next(e); }
+}
+export async function customerReferralSummary(req: Request, res: Response, next: NextFunction) { try { return send(res, await referrals.referralSummary(userId(req))); } catch (e) { next(e); } }
+export async function customerReferralHistory(req: Request, res: Response, next: NextFunction) { try { return send(res, await referrals.referralHistory(userId(req), Number(req.query.page), Number(req.query.limit))); } catch (e) { next(e); } }
 export async function customerAdvertisements(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.advertisements("CUSTOMER", userId(req))); } catch (e) { next(e); } }
 export async function audienceAdvertisements(req: Request, res: Response, next: NextFunction) { try { const currentUser = (req as any).user; const audience = currentUser?.roles?.includes("VENDOR") ? "VENDOR" : "CUSTOMER"; return send(res, await commerce.advertisements(audience, currentUser?.userId)); } catch (e) { next(e); } }
 export async function customerAddresses(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.listAddresses(userId(req))); } catch (e) { next(e); } }

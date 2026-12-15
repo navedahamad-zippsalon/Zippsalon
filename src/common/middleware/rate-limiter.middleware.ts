@@ -30,3 +30,33 @@ export const generateImageRateLimiter = async (req: Request, res: Response, next
         next(err);
     }
 };
+
+export const walletRedemptionRateLimiter = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        if (!redisReady()) return next();
+        const userId = (req as any).user?.userId;
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: req.t?.("errors.unauthorized") ?? "Unauthorized",
+                messageKey: "errors.unauthorized",
+            });
+        }
+        const key = `rate_limit:wallet_redemption:${userId}`;
+        const limit = 10;
+        const windowDuration = 60;
+        const requests = await redis.incr(key);
+        if (requests === 1) await redis.expire(key, windowDuration);
+        if (requests > limit) {
+            return res.status(429).json({
+                success: false,
+                code: "WALLET_REDEMPTION_RATE_LIMITED",
+                message: req.t?.("wallet.redemption_rate_limited") ?? "Too many wallet redemption requests. Please try again shortly.",
+                messageKey: "wallet.redemption_rate_limited",
+            });
+        }
+        return next();
+    } catch (error) {
+        return next(error);
+    }
+};

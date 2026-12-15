@@ -4,6 +4,7 @@ import { Prisma, PaymentMethod, BillingPaymentMode, PaymentStatus } from "@prism
 import { prisma } from "../../infrastructure/database/prisma";
 import { getConfiguration, createClient, RazorpayScope, RazorpayMode } from "../payment-gateway/razorpay.service";
 import { publishPaymentUpdated } from "../../infrastructure/realtime/slot-socket";
+import { processReferralRewardsForCustomer } from "../customer/referral.service";
 
 export type PaymentAccount = {
   scope: RazorpayScope;
@@ -207,7 +208,7 @@ export const paymentService = {
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Payment" WHERE "id" = ${paymentId} FOR UPDATE`);
       const current = await tx.payment.findUnique({
         where: { id: paymentId },
-        include: { booking: { select: { id: true, finalAmount: true } }, invoice: { select: { id: true, grandTotal: true } } },
+        include: { booking: { select: { id: true, customerId: true, status: true, finalAmount: true } }, invoice: { select: { id: true, grandTotal: true } } },
       });
       if (!current) throw { status: 404, code: "PAYMENT_NOT_FOUND", message: "Payment not found." };
       if (current.status === PaymentStatus.COMPLETED) return current;
@@ -245,6 +246,15 @@ export const paymentService = {
           _sum: { amount: true },
         });
         const totalPaid = Number(completed._sum.amount ?? 0);
+        if (current.booking.status === "DONE" && totalPaid >= Number(current.booking.finalAmount)) {
+          await processReferralRewardsForCustomer(
+            tx,
+            current.booking.customerId,
+            "BOOKING_COMPLETED_PAID",
+            Number(current.booking.finalAmount),
+            totalPaid,
+          );
+        }
         await tx.booking.update({
           where: { id: current.booking.id },
           data: {

@@ -27,6 +27,12 @@ import {
   getWorkingHoursViolation,
 } from '../salon/branch-working-hours';
 import { paymentService } from '../payments/payment.service';
+import { processReferralRewardsForCustomer } from '../customer/referral.service';
+import {
+  calculateRedeemableAmount,
+  getIndiaRedemptionPeriods,
+  getWalletRedemptionSettings,
+} from '../customer/wallet-redemption-policy';
 
 type BookingActor = { userId: string; roles: string[] };
 type BookingPriceItem = { price: number | string; quantity?: number };
@@ -1914,6 +1920,7 @@ export const bookingService = {
             },
           });
         }
+        await processReferralRewardsForCustomer(tx, finalCustomerId, "BOOKING_CREATED", Number(booking.finalAmount), amountPaid);
         await recordEligibleBookingFinance(tx, booking.id);
         if (coupon) await tx.couponRedemption.create({
           data: {
@@ -2320,7 +2327,17 @@ export const bookingService = {
         },
       });
       if (payload.status === BookingStatus.CANCELLED || payload.status === BookingStatus.NO_SHOW) await cancelBookingFinance(id, tx);
-      if (payload.status === BookingStatus.DONE) await recordEligibleBookingFinance(tx, id);
+      if (payload.status === BookingStatus.DONE) {
+        await recordEligibleBookingFinance(tx, id);
+        const payments = await tx.payment.aggregate({
+          where: { bookingId: id, status: PaymentStatus.COMPLETED },
+          _sum: { amount: true },
+        });
+        const paidAmount = Number(payments._sum.amount ?? 0);
+        if (paidAmount >= Number(updated.finalAmount)) {
+          await processReferralRewardsForCustomer(tx, updated.customerId, "BOOKING_COMPLETED_PAID", Number(updated.finalAmount), paidAmount);
+        }
+      }
       if (updated.status !== BookingStatus.CHECKED_IN && updated.status !== BookingStatus.IN_PROGRESS
         && (payload.status !== undefined || items !== undefined)) {
         await syncBookingInventoryConsumption(
@@ -2471,6 +2488,14 @@ export const bookingService = {
       });
       await syncBookingInventoryConsumption(tx, bookingId, true, actor.userId, { discardDraft: true });
       await recordEligibleBookingFinance(tx, bookingId);
+      const payments = await tx.payment.aggregate({
+        where: { bookingId, status: PaymentStatus.COMPLETED },
+        _sum: { amount: true },
+      });
+      const paidAmount = Number(payments._sum.amount ?? 0);
+      if (paidAmount >= Number(updated.finalAmount)) {
+        await processReferralRewardsForCustomer(tx, updated.customerId, "BOOKING_COMPLETED_PAID", Number(updated.finalAmount), paidAmount);
+      }
       await restoreStaffAvailabilityAfterService(tx, staff.id, bookingId, actor.userId, now);
       return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
@@ -2542,7 +2567,7 @@ export const bookingService = {
       await lockBooking(tx, bookingId);
       const booking = await tx.booking.findUnique({
         where: { id: bookingId },
-        select: { status: true, finalAmount: true, totalPaid: true },
+        select: { id: true, customerId: true, status: true, finalAmount: true, totalPaid: true },
       });
       if (!booking) throw { status: 404, message: "Booking not found" };
       if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.NO_SHOW) {
@@ -2571,12 +2596,26 @@ export const bookingService = {
         }
       });
 
+      if (booking.status === BookingStatus.DONE && Number(booking.totalPaid) + amount >= Number(booking.finalAmount)) {
+        await processReferralRewardsForCustomer(
+          tx,
+          booking.customerId,
+          "BOOKING_COMPLETED_PAID",
+          Number(booking.finalAmount),
+          Number(booking.totalPaid) + amount,
+        );
+      }
       await recordEligibleBookingFinance(tx, bookingId);
       return payment;
     });
   },
 
-  async initiateCustomerBookingPayment(bookingId: string, customerId: string, useWallet: boolean) {
+  async initiateCustomerBookingPayment(
+    bookingId: string,
+    customerId: string,
+    useWallet: boolean,
+    redemption?: { requestedAmount?: number; walletOnly?: boolean },
+  ) {
     return prisma.$transaction(async (tx) => {
       await lockBooking(tx, bookingId);
       const booking = await tx.booking.findUnique({
@@ -2603,24 +2642,91 @@ export const bookingService = {
       const finalAmount = roundCurrency(Number(booking.finalAmount));
       let totalPaid = roundCurrency(Number(booking.totalPaid));
       let balance = roundCurrency(finalAmount - totalPaid);
-      if (balance <= 0) {
-        throw { status: 409, code: 'BOOKING_ALREADY_PAID', message: 'Booking is already fully paid.' };
-      }
-
       const walletIdempotencyKey = `booking-wallet:${booking.id}`;
       const priorWalletPayment = await tx.payment.findUnique({ where: { idempotencyKey: walletIdempotencyKey } });
-      let walletDeducted = 0;
+      if (balance <= 0 && !(useWallet && redemption?.walletOnly && priorWalletPayment)) {
+        throw { status: 409, code: 'BOOKING_ALREADY_PAID', message: 'Booking is already fully paid.' };
+      }
+      let walletDeducted = useWallet && priorWalletPayment ? Number(priorWalletPayment.amount ?? 0) : 0;
       let walletPayment = priorWalletPayment;
       if (useWallet && !priorWalletPayment) {
-        const wallet = await tx.customerWallet.findUnique({
-          where: { customerId },
-          select: { id: true, balance: true },
-        });
-        const walletAmount = roundCurrency(Math.min(balance, Number(wallet?.balance ?? 0)));
-        if (wallet && walletAmount > 0) {
+        const settings = await getWalletRedemptionSettings(tx);
+        if (!settings.walletRedemptionEnabled) {
+          throw { status: 409, code: 'WALLET_REDEMPTION_DISABLED', message: 'Wallet redemption is currently disabled.', messageKey: 'wallet.redemption_disabled' };
+        }
+        if (!settings.eligibleTransactionTypes.includes('BOOKING')) {
+          throw { status: 409, code: 'WALLET_ORDER_NOT_ELIGIBLE', message: 'This booking is not eligible for wallet redemption.', messageKey: 'wallet.order_not_eligible' };
+        }
+        let eligibleAmount = 0;
+        let candidateAmount = 0;
+        let wallet: { id: string; balance: number } | null = null;
+        if (finalAmount >= Number(settings.minimumOrderAmount)) {
+          const periods = getIndiaRedemptionPeriods();
+          const [dailyTotal, monthlyTotal] = await Promise.all([
+            tx.walletTransaction.aggregate({
+              where: {
+                customerId,
+                type: 'DEBIT',
+                status: 'COMPLETED',
+                referenceType: 'BOOKING_PAYMENT',
+                createdAt: periods.day,
+              },
+              _sum: { amount: true },
+            }),
+            tx.walletTransaction.aggregate({
+              where: {
+                customerId,
+                type: 'DEBIT',
+                status: 'COMPLETED',
+                referenceType: 'BOOKING_PAYMENT',
+                createdAt: periods.month,
+              },
+              _sum: { amount: true },
+            }),
+          ]);
+          await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "CustomerWallet" WHERE "customerId" = ${customerId} FOR UPDATE`);
+          wallet = await tx.customerWallet.findUnique({
+            where: { customerId },
+            select: { id: true, balance: true },
+          });
+          candidateAmount = calculateRedeemableAmount({
+            availableBalance: roundCurrency(Number(wallet?.balance ?? 0)),
+            bookingBalance: balance,
+            eligibleOrderAmount: finalAmount,
+            requestedAmount: redemption?.requestedAmount,
+            maximumPerTransaction: Number(settings.maximumRedemptionPerTransaction),
+            remainingDailyLimit: Math.max(0, Number(settings.maximumDailyRedemption) - Number(dailyTotal._sum.amount ?? 0)),
+            remainingMonthlyLimit: Math.max(0, Number(settings.maximumMonthlyRedemption) - Number(monthlyTotal._sum.amount ?? 0)),
+            maximumWalletUsagePercentage: Number(settings.maximumWalletUsagePercentage),
+          });
+          eligibleAmount = candidateAmount >= Number(settings.minimumRedemptionAmount) ? candidateAmount : 0;
+        }
+        if (redemption?.walletOnly && eligibleAmount <= 0) {
+          const balanceAvailable = Number(wallet?.balance ?? 0) > 0;
+          const messageKey = finalAmount < Number(settings.minimumOrderAmount)
+            ? 'wallet.order_not_eligible'
+            : !balanceAvailable
+              ? 'wallet.insufficient_balance'
+              : candidateAmount > 0
+                ? 'wallet.redemption_below_minimum'
+                : 'wallet.redemption_limit_exceeded';
+          const code = messageKey === 'wallet.insufficient_balance'
+            ? 'INSUFFICIENT_WALLET_BALANCE'
+            : messageKey === 'wallet.order_not_eligible'
+              ? 'WALLET_ORDER_NOT_ELIGIBLE'
+              : messageKey === 'wallet.redemption_below_minimum'
+                ? 'WALLET_REDEMPTION_BELOW_MINIMUM'
+                : 'WALLET_REDEMPTION_LIMIT_EXCEEDED';
+          throw { status: 409, code, message: 'The requested wallet redemption is not permitted.', messageKey };
+        }
+        if (wallet && eligibleAmount > 0) {
+          const previousCents = Math.round(Number(wallet.balance ?? 0) * 100);
+          const amountCents = Math.round(eligibleAmount * 100);
+          const previousBalance = previousCents / 100;
+          const updatedBalance = (previousCents - amountCents) / 100;
           const debit = await tx.customerWallet.updateMany({
-            where: { id: wallet.id, balance: { gte: walletAmount } },
-            data: { balance: { decrement: walletAmount } },
+            where: { id: wallet.id, balance: { gte: eligibleAmount } },
+            data: { balance: updatedBalance },
           });
           if (debit.count !== 1) {
             throw { status: 409, code: 'INSUFFICIENT_WALLET_BALANCE', message: 'Wallet balance changed while processing this payment. Please retry.' };
@@ -2630,9 +2736,9 @@ export const bookingService = {
               walletId: wallet.id,
               customerId,
               type: 'DEBIT',
-              amount: walletAmount,
-              previousBalance: roundCurrency(Number(wallet.balance ?? 0)),
-              updatedBalance: roundCurrency(Number(wallet.balance ?? 0) - walletAmount),
+              amount: eligibleAmount,
+              previousBalance,
+              updatedBalance,
               paymentMethod: 'WALLET',
               referenceType: 'BOOKING_PAYMENT',
               referenceId: booking.id,
@@ -2643,7 +2749,7 @@ export const bookingService = {
           walletPayment = await tx.payment.create({
             data: {
               bookingId: booking.id,
-              amount: walletAmount,
+              amount: eligibleAmount,
               method: PaymentMethod.WALLET,
               paymentMode: BillingPaymentMode.MANUAL,
               status: PaymentStatus.COMPLETED,
@@ -2652,15 +2758,21 @@ export const bookingService = {
               idempotencyKey: walletIdempotencyKey,
             },
           });
-          walletDeducted = walletAmount;
-          totalPaid = roundCurrency(totalPaid + walletAmount);
+          walletDeducted = eligibleAmount;
+          totalPaid = roundCurrency(totalPaid + eligibleAmount);
           await tx.booking.update({ where: { id: booking.id }, data: { totalPaid } });
+          if (booking.status === BookingStatus.DONE && totalPaid >= finalAmount) {
+            await processReferralRewardsForCustomer(tx, customerId, "BOOKING_COMPLETED_PAID", finalAmount, totalPaid);
+          }
           await recordEligibleBookingFinance(tx, booking.id);
+        }
+        if (redemption?.walletOnly && walletDeducted <= 0) {
+          throw { status: 409, code: 'INSUFFICIENT_WALLET_BALANCE', message: 'The available wallet balance is insufficient.', messageKey: 'wallet.insufficient_balance' };
         }
       }
 
       balance = Math.max(0, roundCurrency(finalAmount - totalPaid));
-      const razorpay = balance > 0
+      const razorpay = balance > 0 && !redemption?.walletOnly
         ? await createOrReuseRazorpayOrder(tx, booking, balance)
         : undefined;
       const completedPayments = await tx.payment.findMany({
@@ -2701,7 +2813,7 @@ export const bookingService = {
       const razorpayPaid = roundCurrency(completedPayments
         .filter((payment) => payment.method === PaymentMethod.RAZORPAY)
         .reduce((sum, payment) => sum + Math.max(0, Number(payment.amount) - payment.refunds.reduce((refunded, refund) => refunded + Number(refund.amount), 0)), 0));
-      const currentWallet = await tx.customerWallet.findUnique({ where: { customerId }, select: { balance: true } });
+      const currentWallet = await tx.customerWallet.findUnique({ where: { customerId }, select: { balance: true, currency: true } });
 
       return {
         bookingId: booking.id,
@@ -2714,6 +2826,7 @@ export const bookingService = {
         razorpayPaid,
         walletDeducted,
         walletBalance: Number(currentWallet?.balance ?? 0),
+        currency: currentWallet?.currency ?? 'INR',
         remainingAmount: balance,
         paymentStatus: paymentStatusFor(totalPaid, finalAmount),
         walletPayment,

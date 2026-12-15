@@ -382,6 +382,12 @@ enum RewardStatus {
   CANCELLED
 }
 
+enum ReferralRewardEligibility {
+  REGISTRATION_OTP
+  FIRST_BOOKING
+  FIRST_COMPLETED_PAID_BOOKING
+}
+
 enum AdvertisementStatus {
   DRAFT
   ACTIVE
@@ -717,8 +723,13 @@ model User {
   bookingFinanceAudits             BookingFinanceAuditLog[]
   vendorWalletLedgerEntries        VendorWalletLedger[]          @relation("VendorWalletLedgerActor")
   bookingSettlementSettingsUpdated BookingSettlementSettings[]
+  referralSettingsUpdated         ReferralSettings[]             @relation("ReferralSettingsUpdater")
+  walletAdjustmentsMade           WalletAdminAdjustment[]         @relation("WalletAdminAdjustmentActor")
+  walletAdjustmentsReceived       WalletAdminAdjustment[]         @relation("WalletAdminAdjustmentCustomer")
   referralsSent                    CustomerReferral[]            @relation("ReferralSender")
   referralsReceived                CustomerReferral[]            @relation("ReferralReceiver")
+  referralRedemptionsSent          CustomerReferralRedemption[]  @relation("ReferralRedemptionSender")
+  referralRedemptionsReceived      CustomerReferralRedemption[]  @relation("ReferralRedemptionReceiver")
   customerAddresses                CustomerAddress[]
   advertisementsCreated            Advertisement[]               @relation("AdvertisementCreator")
   advertisementsUpdated            Advertisement[]               @relation("AdvertisementUpdater")
@@ -3111,10 +3122,14 @@ model WalletTransaction {
   referenceId   String?
   description   String?
   status        WalletTransactionStatus @default(COMPLETED)
+  referralRedemptionId String?
   wallet        CustomerWallet          @relation(fields: [walletId], references: [id], onDelete: Cascade)
   customer      User                    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  referralRedemption   CustomerReferralRedemption? @relation(fields: [referralRedemptionId], references: [id], onDelete: SetNull)
+  adminAdjustment      WalletAdminAdjustment?
   createdAt     DateTime                @default(now())
 
+  @@unique([referralRedemptionId, customerId])
   @@index([customerId, createdAt])
   @@index([customerId, status, createdAt])
   @@index([walletId, status, createdAt])
@@ -3123,12 +3138,29 @@ model WalletTransaction {
 
 model ReferralConfig {
   id             String    @id @default(uuid())
-  rewardAmount   Float     @default(0)
+  name                        String                       @default("Customer Referral Program")
+  description                 String?
+  rewardAmount                Float                        @default(25)
+  referrerRewardAmount        Float                        @default(0)
+  currency                    String                       @default("INR")
   campaignActive Boolean   @default(false)
+  eligibilityCondition        ReferralRewardEligibility    @default(REGISTRATION_OTP)
+  minimumQualifyingAmount     Float                        @default(0)
+  maximumReferralsPerCustomer Int?
+  maximumRewardBudget         Float?
+  budgetUsed                  Float                        @default(0)
+  perCustomerRewardLimit      Float?
+  termsAndConditions          String?
+  startAt                     DateTime?
+  endAt                       DateTime?
+  deletedAt                   DateTime?
   qualification  Json?
   expiresAt      DateTime?
+  redemptions                 CustomerReferralRedemption[]
   updatedAt      DateTime  @updatedAt
   createdAt      DateTime  @default(now())
+
+  @@index([campaignActive, startAt, endAt, deletedAt])
 }
 
 model CustomerReferral {
@@ -3136,15 +3168,87 @@ model CustomerReferral {
   referrerCustomerId String
   referredCustomerId String?
   referralCode       String         @unique
+  isPrimary          Boolean                      @default(true)
   status             ReferralStatus @default(PENDING)
   rewardAmount       Float          @default(0)
   rewardStatus       RewardStatus   @default(PENDING)
+  redemptions        CustomerReferralRedemption[]
   createdAt          DateTime       @default(now())
   referrer           User           @relation("ReferralSender", fields: [referrerCustomerId], references: [id], onDelete: Cascade)
   referred           User?          @relation("ReferralReceiver", fields: [referredCustomerId], references: [id], onDelete: SetNull)
 
   @@index([referrerCustomerId])
   @@index([referredCustomerId])
+}
+
+model CustomerReferralRedemption {
+  id                   String                    @id @default(uuid())
+  referralId           String
+  campaignId           String
+  referrerCustomerId   String
+  referredCustomerId   String                    @unique
+  status               ReferralStatus            @default(PENDING)
+  referrerRewardAmount Float                     @default(0)
+  referredRewardAmount Float                     @default(25)
+  referrerRewardStatus RewardStatus              @default(PENDING)
+  referredRewardStatus RewardStatus              @default(PENDING)
+  eligibilityCondition ReferralRewardEligibility
+  acceptedAt          DateTime                  @default(now())
+  eligibleAt           DateTime?
+  rejectionReason      String?
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+  referral             CustomerReferral          @relation(fields: [referralId], references: [id], onDelete: Restrict)
+  campaign             ReferralConfig            @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  referrer             User                      @relation("ReferralRedemptionSender", fields: [referrerCustomerId], references: [id], onDelete: Cascade)
+  referred             User                      @relation("ReferralRedemptionReceiver", fields: [referredCustomerId], references: [id], onDelete: Cascade)
+  walletTransactions   WalletTransaction[]
+
+  @@unique([referralId, referredCustomerId])
+  @@index([referrerCustomerId, createdAt])
+  @@index([campaignId, status, createdAt])
+  @@index([status, createdAt])
+  @@index([referrerRewardStatus, referredRewardStatus])
+}
+
+model ReferralSettings {
+  id                             String                     @id @default("default")
+  walletRedemptionEnabled        Boolean                    @default(true)
+  minimumRedemptionAmount        Decimal                    @default(10) @db.Decimal(12, 2)
+  maximumRedemptionPerTransaction Decimal                   @default(100) @db.Decimal(12, 2)
+  maximumDailyRedemption          Decimal                   @default(300) @db.Decimal(12, 2)
+  maximumMonthlyRedemption        Decimal                   @default(2000) @db.Decimal(12, 2)
+  maximumWalletUsagePercentage    Decimal                   @default(50) @db.Decimal(5, 2)
+  minimumOrderAmount              Decimal                   @default(100) @db.Decimal(12, 2)
+  eligibleTransactionTypes        String[]                  @default(["BOOKING"])
+  referralRewardEnabled           Boolean                   @default(true)
+  referredCustomerReward          Decimal                   @default(25) @db.Decimal(12, 2)
+  referrerReward                  Decimal                   @default(0) @db.Decimal(12, 2)
+  rewardEligibilityCondition      ReferralRewardEligibility @default(REGISTRATION_OTP)
+  updatedById                     String?
+  updatedBy                       User?                     @relation("ReferralSettingsUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt                       DateTime                  @default(now())
+  updatedAt                       DateTime                  @updatedAt
+
+  @@index([updatedById])
+}
+
+model WalletAdminAdjustment {
+  id                  String           @id @default(uuid())
+  walletTransactionId String           @unique
+  customerId          String
+  actorId             String?
+  reason              String
+  remarks             String?
+  referenceId         String?
+  idempotencyKey      String?          @unique
+  createdAt           DateTime         @default(now())
+  walletTransaction   WalletTransaction @relation(fields: [walletTransactionId], references: [id], onDelete: Cascade)
+  customer            User             @relation("WalletAdminAdjustmentCustomer", fields: [customerId], references: [id], onDelete: Cascade)
+  actor               User?            @relation("WalletAdminAdjustmentActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([customerId, createdAt])
+  @@index([actorId, createdAt])
 }
 
 model Advertisement {
