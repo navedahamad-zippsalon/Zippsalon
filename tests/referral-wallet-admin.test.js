@@ -190,6 +190,18 @@ test("admin adjustment and customer booking redemption update the existing walle
     assert.equal(adminWallet.body.data.totalWalletCredits, 500);
     assert.equal(adminWallet.body.data.totalWalletDebits, 100);
     assert.equal(adminWallet.body.data.totalRedeemedAmount, 100);
+    const walletList = await request(
+      `/api/v1/admin/referral-wallets?search=${customer.id}&page=1&limit=10`,
+      admin.id,
+    );
+    assert.equal(walletList.status, 200, JSON.stringify(walletList.body));
+    assert.ok(walletList.body.data.items.some(({ customerId: listedCustomerId }) => listedCustomerId === customer.id));
+    const walletTransactions = await request(
+      `/api/v1/admin/referral-wallets/${customer.id}/transactions?page=1&limit=20`,
+      admin.id,
+    );
+    assert.equal(walletTransactions.status, 200, JSON.stringify(walletTransactions.body));
+    assert.equal(walletTransactions.body.data.items.length, 2);
     const filteredRedemptions = await request(
       `/api/v1/admin/wallet-redemptions?customerId=${customer.id}&minimumAmount=100&maximumAmount=100`,
       admin.id,

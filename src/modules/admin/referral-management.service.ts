@@ -158,6 +158,8 @@ export async function updateReferralSettings(actorId: string, input: ReferralSet
 
 export async function listReferralWallets(actorId: string, query: ReferralWalletQuery) {
   await assertAdminPermission(actorId, "referral.manage_wallet");
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
   const where: Prisma.UserWhereInput = {
     roles: { some: { role: { name: "CUSTOMER" } } },
     ...(query.status ? { isActive: query.status === "ACTIVE" } : {}),
@@ -190,8 +192,8 @@ export async function listReferralWallets(actorId: string, query: ReferralWallet
         },
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      skip: (query.page - 1) * query.limit,
-      take: query.limit,
+      skip: (page - 1) * limit,
+      take: limit,
     }),
     prisma.user.count({ where }),
   ]);
@@ -258,12 +260,12 @@ export async function listReferralWallets(actorId: string, query: ReferralWallet
       };
     }),
     pagination: {
-      page: query.page,
-      limit: query.limit,
+      page,
+      limit,
       total,
-      totalPages: Math.ceil(total / query.limit),
-      hasNextPage: query.page * query.limit < total,
-      hasPreviousPage: query.page > 1,
+      totalPages: Math.ceil(total / limit),
+      hasNextPage: page * limit < total,
+      hasPreviousPage: page > 1,
     },
   };
 }
@@ -340,6 +342,8 @@ export async function getReferralWallet(actorId: string, customerId: string) {
 
 export async function listReferralWalletTransactions(actorId: string, customerId: string, query: WalletTransactionHistoryQuery) {
   await assertAdminPermission(actorId, "referral.manage_wallet");
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
   const customer = await prisma.user.findFirst({
     where: { id: customerId, roles: { some: { role: { name: "CUSTOMER" } } } },
     select: { id: true },
@@ -356,8 +360,8 @@ export async function listReferralWalletTransactions(actorId: string, customerId
     prisma.walletTransaction.findMany({
       where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      skip: (query.page - 1) * query.limit,
-      take: query.limit,
+      skip: (page - 1) * limit,
+      take: limit,
       select: {
         id: true,
         walletId: true,
@@ -383,7 +387,7 @@ export async function listReferralWalletTransactions(actorId: string, customerId
       previousBalance: money(row.previousBalance),
       updatedBalance: money(row.updatedBalance),
     })),
-    pagination: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
+    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
   };
 }
 

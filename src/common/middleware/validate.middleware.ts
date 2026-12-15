@@ -15,11 +15,12 @@ export const validate = (schemas: ValidationSchemas) => {
             if (schemas.params) req.params = schemas.params.parse(req.params) as typeof req.params;
             if (schemas.query) {
                 const parsedQuery = schemas.query.parse(req.query);
-                try {
-                    req.query = parsedQuery as typeof req.query;
-                } catch {
-                    Object.assign(req.query, parsedQuery);
-                }
+                Object.defineProperty(req, "query", {
+                    configurable: true,
+                    enumerable: true,
+                    writable: true,
+                    value: parsedQuery,
+                });
             }
             if (schemas.headers) {
                 const parsedHeaders = schemas.headers.parse(req.headers);

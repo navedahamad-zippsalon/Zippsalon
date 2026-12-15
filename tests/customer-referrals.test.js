@@ -26,6 +26,8 @@ test("admin campaign controls, referral signup, eligibility, and idempotent wall
   let phoneCounter = 0;
   const phone = () => `+919${String(Date.now() + phoneCounter++).slice(-9)}`;
   const created = { users: [], campaignIds: [], referralIds: [], otpIds: [] };
+  let defaultCampaignId;
+  let defaultCampaignWasActive = false;
   let server;
   try {
     const createUser = async (name, roleId, profileComplete = false) => {
@@ -64,6 +66,7 @@ test("admin campaign controls, referral signup, eligibility, and idempotent wall
 
     const admin = await createUser("Referral Admin", adminRole.id);
     const referrer = await createUser("Referral Sender", customerRole.id, true);
+    const defaultReferrer = await createUser("Default Campaign Sender", customerRole.id, true);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, resolve));
@@ -84,9 +87,11 @@ test("admin campaign controls, referral signup, eligibility, and idempotent wall
     const campaignList = await request("/api/v1/admin/referral-campaigns", "GET", undefined, admin.id);
     assert.equal(campaignList.status, 200, JSON.stringify(campaignList.body));
     const setupCampaign = campaignList.body.data.items.find(({ name }) => name === "Customer Referral Program");
-    assert.ok(setupCampaign, "migration should provide an inactive default campaign setup");
+    assert.ok(setupCampaign, "migration should provide a default referral campaign");
+    defaultCampaignId = setupCampaign.id;
+    defaultCampaignWasActive = setupCampaign.status === "ACTIVE";
     assert.equal(setupCampaign.referredCustomerRewardAmount, 25);
-    assert.equal(setupCampaign.status, "INACTIVE");
+    assert.equal(setupCampaign.status, "ACTIVE");
 
     const campaignInput = {
       name: `Referral Integration ${suffix}`,
@@ -112,8 +117,57 @@ test("admin campaign controls, referral signup, eligibility, and idempotent wall
     const referralCode = generated.body.data.referralCode;
     assert.match(referralCode, /^[A-Z0-9]{8}$/);
     assert.match(generated.body.data.referralUrl, new RegExp(`[?&]ref=${referralCode}$`));
-    assert.equal(generated.body.data.isActive, false);
+    assert.equal(generated.body.data.isActive, true);
+    assert.equal(generated.body.data.campaignId, setupCampaign.id);
 
+    const defaultValidation = await request("/api/v1/customer/referrals/validate", "POST", { referralCode });
+    assert.equal(defaultValidation.status, 200, JSON.stringify(defaultValidation.body));
+    assert.equal(defaultValidation.body.data.campaign.id, setupCampaign.id);
+    assert.equal(defaultValidation.body.data.campaign.referredCustomerReward, 25);
+
+    const defaultReferrerCode = await request(
+      "/api/v1/customer/referrals/generate",
+      "POST",
+      {},
+      defaultReferrer.id,
+    );
+    assert.equal(defaultReferrerCode.status, 201, JSON.stringify(defaultReferrerCode.body));
+    const defaultReferredEmail = `default-referred-${suffix}@example.test`;
+    const defaultRegistration = await request("/api/v1/customer/auth/register", "POST", {
+      firstName: "Default",
+      lastName: "Referred",
+      email: defaultReferredEmail,
+      phone: phone(),
+      countryCode: "+91",
+      referralCode: defaultReferrerCode.body.data.referralCode,
+    });
+    assert.equal(defaultRegistration.status, 200, JSON.stringify(defaultRegistration.body));
+    const defaultReferredCustomerId = defaultRegistration.body.data.userId;
+    created.users.push(defaultReferredCustomerId);
+    const defaultOtp = await request("/api/v1/customer/auth/otp/email/verify", "POST", {
+      identifier: defaultReferredEmail,
+      code: defaultRegistration.body.data.testOtp,
+      challengeId: defaultRegistration.body.data.challengeId,
+    });
+    assert.equal(defaultOtp.status, 200, JSON.stringify(defaultOtp.body));
+    const defaultRedemption = await prisma.customerReferralRedemption.findUnique({
+      where: { referredCustomerId: defaultReferredCustomerId },
+      select: { id: true, status: true },
+    });
+    created.referralIds.push(defaultRedemption.id);
+    assert.equal(defaultRedemption.status, "REWARDED");
+    const defaultWallet = await prisma.customerWallet.findUnique({
+      where: { customerId: defaultReferredCustomerId },
+    });
+    assert.equal(Number(defaultWallet.balance), 25);
+
+    const defaultDeactivated = await request(
+      `/api/v1/admin/referral-campaigns/${setupCampaign.id}/status`,
+      "PATCH",
+      { status: "INACTIVE" },
+      admin.id,
+    );
+    assert.equal(defaultDeactivated.status, 200, JSON.stringify(defaultDeactivated.body));
     const inactiveValidation = await request("/api/v1/customer/referrals/validate", "POST", { referralCode });
     assert.equal(inactiveValidation.status, 409);
     assert.equal(inactiveValidation.body.code, "REFERRAL_CAMPAIGN_INACTIVE");
@@ -230,13 +284,16 @@ test("admin campaign controls, referral signup, eligibility, and idempotent wall
     assert.equal(summary.body.data.totalRewardsEarned, 25);
     assert.equal(summary.body.data.pendingRewardAmount, 0);
 
-    const adminReferrals = await request("/api/v1/admin/referrals", "GET", undefined, admin.id);
+    const startAt = encodeURIComponent(new Date(Date.now() - 24 * 60 * 60_000).toISOString());
+    const endAt = encodeURIComponent(new Date(Date.now() + 24 * 60 * 60_000).toISOString());
+    const referralFilters = `startAt=${startAt}&endAt=${endAt}&minimumRewardAmount=0&maximumRewardAmount=1000`;
+    const adminReferrals = await request(`/api/v1/admin/referrals?${referralFilters}`, "GET", undefined, admin.id);
     assert.equal(adminReferrals.status, 200, JSON.stringify(adminReferrals.body));
     assert.ok(adminReferrals.body.data.items.some(({ id }) => id === pendingBeforeOtp.id));
-    const report = await request("/api/v1/admin/referral-reports", "GET", undefined, admin.id);
+    const report = await request(`/api/v1/admin/referral-reports?startAt=${startAt}&endAt=${endAt}`, "GET", undefined, admin.id);
     assert.equal(report.status, 200, JSON.stringify(report.body));
     assert.ok(report.body.data.totalWalletRewardsCredited >= 35);
-    const managementSummary = await request("/api/v1/admin/referrals/summary", "GET", undefined, admin.id);
+    const managementSummary = await request(`/api/v1/admin/referrals/summary?startAt=${startAt}&endAt=${endAt}`, "GET", undefined, admin.id);
     assert.equal(managementSummary.status, 200, JSON.stringify(managementSummary.body));
     assert.equal(managementSummary.body.data.monthlyReferrals.length, 12);
     const referralDetail = await request(`/api/v1/admin/referrals/${pendingBeforeOtp.id}`, "GET", undefined, admin.id);
@@ -246,7 +303,7 @@ test("admin campaign controls, referral signup, eligibility, and idempotent wall
     assert.equal(customerSearch.status, 200, JSON.stringify(customerSearch.body));
     assert.ok(customerSearch.body.data.items.some((item) => item.id === referrer.id));
     const adminWalletTransactions = await request(
-      `/api/v1/admin/referral-wallet-transactions?customerId=${referredCustomerId}`,
+      `/api/v1/admin/referral-wallet-transactions?customerId=${referredCustomerId}&page=1&limit=20&startAt=${startAt}&endAt=${endAt}`,
       "GET",
       undefined,
       admin.id,
@@ -345,6 +402,12 @@ test("admin campaign controls, referral signup, eligibility, and idempotent wall
     }
     if (created.campaignIds.length) {
       await prisma.referralConfig.deleteMany({ where: { id: { in: created.campaignIds } } });
+    }
+    if (defaultCampaignWasActive && defaultCampaignId) {
+      await prisma.referralConfig.update({
+        where: { id: defaultCampaignId },
+        data: { campaignActive: true },
+      });
     }
     await prisma.$disconnect();
   }
