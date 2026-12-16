@@ -463,6 +463,10 @@ async function cancelBookingInTransaction(
       data: { status: BookingStatus.CANCELLED, ...(reasonNote ? { notes } : {}) },
     });
   if (!booking) throw { status: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
+  await tx.couponRedemption.updateMany({
+    where: { bookingId, status: "APPLIED" },
+    data: { status: "CANCELLED" },
+  });
   await tx.payment.updateMany({
     where: { bookingId, method: PaymentMethod.RAZORPAY, status: PaymentStatus.PENDING },
     data: { status: PaymentStatus.FAILED, failureReason: 'Booking was cancelled before online payment completed' },
@@ -1694,10 +1698,11 @@ export const bookingService = {
 
     const totalAmount = calculateBookingSubtotal(items);
     const couponDiscount = coupon ? Number(coupon.discountAmount) : 0;
-    const discountPercent = coupon ? (totalAmount > 0 ? couponDiscount / totalAmount * 100 : 0) : Number(discount);
+    const discountPercent = Number(discount);
     const amountPaid = (payment && payment.amount > 0) ? Number(payment.amount) : 0;
 
-    const discountAmount = roundCurrency(totalAmount * discountPercent / 100);
+    const manualDiscountAmount = roundCurrency(totalAmount * discountPercent / 100);
+    const discountAmount = roundCurrency(Math.min(totalAmount, manualDiscountAmount + couponDiscount));
     const finalAmount = roundCurrency(totalAmount - discountAmount);
     if (amountPaid > finalAmount) throw { status: 400, message: "Payment amount cannot exceed the final booking amount" };
 
@@ -1837,12 +1842,41 @@ export const bookingService = {
         }
         if (coupon) {
           await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Coupon" WHERE "id" = ${coupon.coupon.id} FOR UPDATE`);
-          const currentCoupon = await tx.coupon.findUnique({ where: { id: coupon.coupon.id }, select: { isActive: true, startAt: true, endAt: true, usageLimit: true, usagePerCustomer: true } });
+          const currentCoupon = await tx.coupon.findUnique({
+            where: { id: coupon.coupon.id },
+            select: {
+              isActive: true,
+              startAt: true,
+              endAt: true,
+              usageLimit: true,
+              usagePerCustomer: true,
+              usagePerSalon: true,
+              firstBookingOnly: true,
+              customerEligibility: true,
+              bookingTypes: true,
+              paymentMethods: true,
+              stackable: true,
+            },
+          });
           if (!currentCoupon || !currentCoupon.isActive || currentCoupon.startAt > new Date() || currentCoupon.endAt < new Date()) throw { status: 400, code: "COUPON_NOT_APPLICABLE", message: "Coupon is no longer applicable" };
+          if (currentCoupon.bookingTypes.length && !currentCoupon.bookingTypes.includes(medium)) {
+            throw { status: 400, code: "COUPON_BOOKING_TYPE_INELIGIBLE", message: "This coupon is not valid for this booking type." };
+          }
+          if (payment?.method && currentCoupon.paymentMethods.length && !currentCoupon.paymentMethods.includes(payment.method as PaymentMethod)) {
+            throw { status: 400, code: "COUPON_PAYMENT_METHOD_INELIGIBLE", message: "This coupon is not valid for this payment method." };
+          }
+          if (manualDiscountAmount > 0 && !currentCoupon.stackable) {
+            throw { status: 400, code: "COUPON_NOT_STACKABLE", message: "This coupon cannot be combined with another discount." };
+          }
+          if (currentCoupon.customerEligibility === "SELECTED_CUSTOMERS"
+            && !await tx.couponCustomer.findUnique({ where: { couponId_customerId: { couponId: coupon.coupon.id, customerId: finalCustomerId } }, select: { couponId: true } })) {
+            throw { status: 400, code: "COUPON_CUSTOMER_INELIGIBLE", message: "This coupon is not assigned to this customer." };
+          }
           const [redemptions, customerRedemptions, invoices, customerInvoices] = await Promise.all([
             tx.couponRedemption.count({
               where: {
                 couponId: coupon.coupon.id,
+                status: { in: ["APPLIED", "REDEEMED"] },
                 OR: [
                   { bookingId: null },
                   { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
@@ -1853,6 +1887,7 @@ export const bookingService = {
               where: {
                 couponId: coupon.coupon.id,
                 customerId: finalCustomerId,
+                status: { in: ["APPLIED", "REDEEMED"] },
                 OR: [
                   { bookingId: null },
                   { booking: { is: { status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } } },
@@ -1866,6 +1901,56 @@ export const bookingService = {
           const customerUsage = customerRedemptions + customerInvoices;
           if (currentCoupon.usageLimit !== null && usage >= currentCoupon.usageLimit) throw { status: 400, code: "COUPON_USAGE_LIMIT", message: "Coupon usage limit reached" };
           if (currentCoupon.usagePerCustomer !== null && customerUsage >= currentCoupon.usagePerCustomer) throw { status: 400, code: "COUPON_CUSTOMER_LIMIT", message: "Coupon usage limit reached for this customer" };
+          if (currentCoupon.usagePerSalon !== null) {
+            const [salonRedemptions, salonInvoices] = await Promise.all([
+              tx.couponRedemption.count({
+                where: {
+                  couponId: coupon.coupon.id,
+                  status: { in: ["APPLIED", "REDEEMED"] },
+                  booking: { is: { salonId: effectiveSalonId, status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] } } },
+                },
+              }),
+              tx.billingInvoice.count({
+                where: { couponId: coupon.coupon.id, salonId: effectiveSalonId, source: "INDEPENDENT", status: BillingInvoiceStatus.ISSUED },
+              }),
+            ]);
+            if (salonRedemptions + salonInvoices >= currentCoupon.usagePerSalon) {
+              throw { status: 400, code: "COUPON_SALON_LIMIT", message: "This salon has reached the coupon usage limit." };
+            }
+          }
+          if (currentCoupon.firstBookingOnly) {
+            const priorBookings = await tx.booking.count({
+              where: {
+                customerId: finalCustomerId,
+                status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
+              },
+            });
+            const priorInvoices = await tx.billingInvoice.count({
+              where: { customerId: finalCustomerId, status: BillingInvoiceStatus.ISSUED },
+            });
+            if (priorBookings + priorInvoices > 0) {
+              throw { status: 400, code: "COUPON_CUSTOMER_INELIGIBLE", message: "This coupon is available for the customer's first booking only." };
+            }
+          }
+          if (currentCoupon.customerEligibility === "NEW_CUSTOMERS" || currentCoupon.customerEligibility === "EXISTING_CUSTOMERS") {
+            const [priorSalonBookings, priorSalonInvoices] = await Promise.all([
+              tx.booking.count({
+                where: {
+                  customerId: finalCustomerId,
+                  salonId: effectiveSalonId,
+                  status: { notIn: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW] },
+                },
+              }),
+              tx.billingInvoice.count({
+                where: { customerId: finalCustomerId, salonId: effectiveSalonId, status: BillingInvoiceStatus.ISSUED },
+              }),
+            ]);
+            const isExistingCustomer = priorSalonBookings + priorSalonInvoices > 0;
+            if ((currentCoupon.customerEligibility === "NEW_CUSTOMERS" && isExistingCustomer)
+              || (currentCoupon.customerEligibility === "EXISTING_CUSTOMERS" && !isExistingCustomer)) {
+              throw { status: 400, code: "COUPON_CUSTOMER_INELIGIBLE", message: "The customer does not meet this coupon's eligibility requirements." };
+            }
+          }
         }
         const booking = await tx.booking.create({
           data: {
@@ -1931,6 +2016,8 @@ export const bookingService = {
             discountType: coupon.coupon.discountType,
             discountValue: coupon.coupon.discountValue,
             eligibleSubtotal: coupon.eligibleSubtotal ?? coupon.subtotal ?? totalAmount,
+            status: amountPaid >= finalAmount ? "REDEEMED" : "APPLIED",
+            ...(amountPaid >= finalAmount ? { redeemedAt: new Date() } : { redeemedAt: null }),
           },
         });
 
@@ -2309,6 +2396,10 @@ export const bookingService = {
           where: { bookingId: id, status: { not: "CANCELLED" }, completedAt: null },
           data: { status: "COMPLETED", completedAt: new Date() },
         });
+        await tx.couponRedemption.updateMany({
+          where: { bookingId: id, status: "APPLIED" },
+          data: { status: "REDEEMED", redeemedAt: new Date() },
+        });
       }
       const updated = await tx.booking.update({
         where: { id },
@@ -2486,6 +2577,10 @@ export const bookingService = {
         data: { status: BookingStatus.DONE, ...(completionNote ? { notes: savedNotes } : {}) },
         include: { services: true, customer: { select: { firstName: true, lastName: true } } },
       });
+      await tx.couponRedemption.updateMany({
+        where: { bookingId, status: "APPLIED" },
+        data: { status: "REDEEMED", redeemedAt: now },
+      });
       await syncBookingInventoryConsumption(tx, bookingId, true, actor.userId, { discardDraft: true });
       await recordEligibleBookingFinance(tx, bookingId);
       const payments = await tx.payment.aggregate({
@@ -2630,6 +2725,7 @@ export const bookingService = {
           totalTaxAmount: true,
           finalAmount: true,
           totalPaid: true,
+          coupon: { select: { paymentMethods: true } },
         },
       });
       if (!booking || booking.customerId !== customerId) {
@@ -2772,6 +2868,12 @@ export const bookingService = {
       }
 
       balance = Math.max(0, roundCurrency(finalAmount - totalPaid));
+      const allowedCouponPaymentMethods = booking.coupon?.paymentMethods ?? [];
+      if (allowedCouponPaymentMethods.length
+        && ((walletDeducted > 0 && !allowedCouponPaymentMethods.includes(PaymentMethod.WALLET))
+          || (balance > 0 && !allowedCouponPaymentMethods.includes(PaymentMethod.RAZORPAY)))) {
+        throw { status: 409, code: "COUPON_PAYMENT_METHOD_INELIGIBLE", message: "The selected payment method is not eligible for this coupon." };
+      }
       const razorpay = balance > 0 && !redemption?.walletOnly
         ? await createOrReuseRazorpayOrder(tx, booking, balance)
         : undefined;

@@ -3939,7 +3939,10 @@ async function generateBookingInvoice(
       }
       const issueInvoice = Boolean(input.finalize || initialPayment);
       if (selectedCoupon) {
-        await tx.couponRedemption.deleteMany({ where: { bookingId: booking.id } });
+        await tx.couponRedemption.updateMany({
+          where: { bookingId: booking.id, status: { in: ["APPLIED", "REDEEMED"] } },
+          data: { status: "CANCELLED" },
+        });
         await tx.couponRedemption.create({
           data: {
             couponId: selectedCoupon.id,
@@ -3949,6 +3952,8 @@ async function generateBookingInvoice(
             discountType: selectedCoupon.discountType,
             discountValue: money(selectedCoupon.discountValue),
             eligibleSubtotal: fromCents(selectedCoupon.eligibleSubtotalCents),
+            status: issueInvoice ? "REDEEMED" : "APPLIED",
+            ...(issueInvoice ? { redeemedAt: new Date() } : { redeemedAt: null }),
           },
         });
         await tx.booking.update({
@@ -4029,6 +4034,12 @@ async function generateBookingInvoice(
         },
         include: { items: true },
       });
+      if (issueInvoice) {
+        await tx.couponRedemption.updateMany({
+          where: { bookingId: booking.id, status: "APPLIED" },
+          data: { status: "REDEEMED", redeemedAt: new Date() },
+        });
+      }
       await tx.payment.updateMany({ where: { bookingId, invoiceId: null }, data: { invoiceId: invoice.id } });
       await tx.inventoryTransaction.updateMany({ where: { bookingId, invoiceId: null }, data: { invoiceId: invoice.id } });
       if (initialPayment) {
@@ -5576,7 +5587,7 @@ export async function reviseInvoice(
       where: { id: invoiceId },
       include: {
         items: { where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } },
-        booking: { select: { id: true, couponId: true, coupon: { select: { id: true, code: true } } } },
+        booking: { select: { id: true, couponId: true, discountAmount: true, totalAmount: true, coupon: { select: { id: true, code: true } } } },
       },
     });
     if (!current || (current.status !== BillingInvoiceStatus.DRAFT && current.status !== BillingInvoiceStatus.ISSUED)) {
@@ -5856,8 +5867,25 @@ export async function reviseInvoice(
         couponDiscountByItemCents = activeItems.map(() => 0);
         couponEligibleByItem = activeItems.map(() => false);
         if (current.bookingId) {
-          await tx.couponRedemption.deleteMany({ where: { bookingId: current.bookingId } });
-          await tx.booking.update({ where: { id: current.bookingId }, data: { couponId: null, discountAmount: 0 } });
+          const previousRedemption = await tx.couponRedemption.findFirst({
+            where: { bookingId: current.bookingId, status: { in: ["APPLIED", "REDEEMED"] } },
+            orderBy: { appliedAt: "desc" },
+          });
+          const manualDiscount = Math.max(0, Number(current.booking?.discountAmount ?? 0) - Number(previousRedemption?.amount ?? 0));
+          await tx.couponRedemption.updateMany({
+            where: { bookingId: current.bookingId, status: { in: ["APPLIED", "REDEEMED"] } },
+            data: { status: "CANCELLED" },
+          });
+          await tx.booking.update({
+            where: { id: current.bookingId },
+            data: {
+              couponId: null,
+              discountAmount: manualDiscount,
+              discount: Number(current.booking?.totalAmount ?? 0) > 0
+                ? manualDiscount / Number(current.booking?.totalAmount) * 100
+                : 0,
+            },
+          });
         }
       } else {
         if (!current.customerId) {
@@ -5884,7 +5912,15 @@ export async function reviseInvoice(
         couponDiscountByItemCents = coupon.discountByItemCents;
         couponEligibleByItem = coupon.eligibleByItem;
         if (current.bookingId) {
-          await tx.couponRedemption.deleteMany({ where: { bookingId: current.bookingId } });
+          const previousRedemption = await tx.couponRedemption.findFirst({
+            where: { bookingId: current.bookingId, status: { in: ["APPLIED", "REDEEMED"] } },
+            orderBy: { appliedAt: "desc" },
+          });
+          const manualDiscount = Math.max(0, Number(current.booking?.discountAmount ?? 0) - Number(previousRedemption?.amount ?? 0));
+          await tx.couponRedemption.updateMany({
+            where: { bookingId: current.bookingId, status: { in: ["APPLIED", "REDEEMED"] } },
+            data: { status: "CANCELLED" },
+          });
           await tx.couponRedemption.create({
             data: {
               couponId: coupon.id,
@@ -5894,11 +5930,18 @@ export async function reviseInvoice(
               discountType: coupon.discountType,
               discountValue: money(coupon.discountValue),
               eligibleSubtotal: fromCents(coupon.eligibleSubtotalCents),
+              status: current.status === BillingInvoiceStatus.ISSUED ? "REDEEMED" : "APPLIED",
+              ...(current.status === BillingInvoiceStatus.ISSUED ? { redeemedAt: new Date() } : { redeemedAt: null }),
             },
           });
           await tx.booking.update({
             where: { id: current.bookingId },
-            data: { couponId: coupon.id, discountAmount: coupon.discountCents / 100 },
+            data: {
+              couponId: coupon.id,
+              discountAmount: (manualDiscount * 100 + coupon.discountCents) / 100,
+              discount: Number(current.booking?.totalAmount ?? 0) > 0
+                ? (manualDiscount * 100 + coupon.discountCents) / Number(current.booking?.totalAmount) : 0,
+            },
           });
         }
       }

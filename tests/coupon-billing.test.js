@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { couponManagementSchema } = require("../dist/modules/customer/customer-commerce.validation");
+const { couponManagementSchema, customerCouponsQuerySchema, customerCouponValidationSchema } = require("../dist/modules/customer/customer-commerce.validation");
 const { calculateCouponDiscount } = require("../dist/modules/customer/customer-commerce.service");
 const { couponValidationSchema, invoiceRevisionSchema } = require("../dist/modules/billing/billing.validation");
 const { calculateBillPreview, calculateItemizedInvoiceTotals } = require("../dist/modules/billing/billing-calculation");
@@ -21,6 +21,50 @@ test("coupon code format is normalized and rejects invalid codes", () => {
   assert.equal(couponManagementSchema.parse(base).code, "WELCOME-10");
   const invalid = couponManagementSchema.safeParse({ ...base, code: "bad code" });
   assert.equal(invalid.success, false);
+});
+
+test("selected-customer coupons require customer assignments", () => {
+  const base = {
+    code: "VIP30",
+    title: "VIP offer",
+    discountType: "PERCENTAGE",
+    discountValue: 30,
+    startAt: new Date("2026-12-01T00:00:00.000Z"),
+    endAt: new Date("2026-12-31T23:59:59.000Z"),
+    customerEligibility: "SELECTED_CUSTOMERS",
+  };
+  assert.equal(couponManagementSchema.safeParse(base).success, false);
+  assert.equal(couponManagementSchema.safeParse({
+    ...base,
+    customerIds: ["11111111-1111-4111-8111-111111111111"],
+  }).success, true);
+});
+
+test("customer coupon listing validates pagination and salon filters", () => {
+  const parsed = customerCouponsQuerySchema.parse({
+    salonId: "11111111-1111-4111-8111-111111111111",
+    page: "2",
+    limit: "25",
+    serviceIds: "22222222-2222-4222-8222-222222222222",
+  });
+  assert.equal(parsed.page, 2);
+  assert.equal(parsed.limit, 25);
+  assert.deepEqual(parsed.serviceIds, ["22222222-2222-4222-8222-222222222222"]);
+  assert.equal(customerCouponsQuerySchema.safeParse({ page: "0" }).success, false);
+});
+
+test("customer coupon validation accepts a booking type for direct-link checkout", () => {
+  const parsed = customerCouponValidationSchema.parse({
+    couponCode: "SAVE10",
+    salonId: "11111111-1111-4111-8111-111111111111",
+    serviceIds: ["22222222-2222-4222-8222-222222222222"],
+    bookingAmount: 1000,
+    bookingType: "ONLINE",
+    paymentMethod: "CASH",
+  });
+  assert.equal(parsed.code, "SAVE10");
+  assert.equal(parsed.amount, 1000);
+  assert.equal(parsed.bookingType, "ONLINE");
 });
 
 test("billing coupon validation accepts booked service items without a client subtotal", () => {

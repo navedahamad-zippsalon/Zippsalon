@@ -25,6 +25,12 @@ import {
   referralCodeInputSchema,
   referralHistoryQuerySchema,
 } from "./referral.validation";
+import {
+  customerCouponApplySchema,
+  customerCouponRemoveSchema,
+  customerCouponValidationSchema,
+  customerCouponsQuerySchema,
+} from "./customer-commerce.validation";
 
 const router = Router();
 export const customerReferralPublicRouter = Router();
@@ -298,10 +304,14 @@ router.post("/favorites/:salonId", c.addFavorite);
 router.delete("/favorites/:salonId", c.removeFavorite);
 /** @swagger /api/v1/customer/profile/dashboard: { get: { summary: Get customer profile dashboard, tags: [Customer], security: [{ bearerAuth: [] }], responses: { 200: { description: Customer profile and booking summary } } } } */
 router.get("/profile/dashboard", c.profileDashboard);
-/** @swagger /api/v1/customer/coupons: { get: { summary: List coupons applicable to the selected booking context, tags: [Customer], security: [{ bearerAuth: [] }], parameters: [{ in: query, name: salonId, schema: { type: string } }, { in: query, name: branchId, schema: { type: string } }, { in: query, name: serviceId, schema: { type: string } }, { in: query, name: vendorId, schema: { type: string } }, { in: query, name: bookingAmount, schema: { type: number } }], responses: { 200: { description: Applicable coupons } } } } */
-router.get("/coupons", c.customerCoupons);
-/** @swagger /api/v1/customer/coupons/validate: { post: { summary: Validate and calculate a coupon for a booking, tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code, salonId, amount], properties: { code: { type: string }, couponCode: { type: string }, vendorId: { type: string }, salonId: { type: string }, branchId: { type: string }, serviceIds: { type: array, items: { type: string } }, amount: { type: number }, bookingAmount: { type: number } } } } } }, responses: { 200: { description: Calculated coupon discount }, 403: { description: Coupons module is disabled for this salon (MODULE_DISABLED) } } } } */
-router.post("/coupons/validate", c.validateCoupon);
+/** @swagger /api/v1/customer/coupons: { get: { summary: List coupons applicable to the selected booking context, tags: [Customer], security: [{ bearerAuth: [] }], parameters: [{ in: query, name: salonId, schema: { type: string, format: uuid } }, { in: query, name: branchId, schema: { type: string, format: uuid } }, { in: query, name: serviceIds, schema: { type: string, example: "uuid1,uuid2" } }, { in: query, name: vendorId, schema: { type: string, format: uuid } }, { in: query, name: bookingAmount, schema: { type: number, minimum: 0 } }, { in: query, name: search, schema: { type: string } }, { in: query, name: page, schema: { type: integer, minimum: 1 } }, { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100 } }], responses: { 200: { description: Active coupons applicable to this customer and salon, with eligibility and pagination details } } } } */
+router.get("/coupons", validate({ query: customerCouponsQuerySchema }), c.customerCoupons);
+/** @swagger /api/v1/customer/coupons/validate: { post: { summary: Validate and calculate a coupon for a booking, tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [couponCode, salonId, bookingAmount], properties: { code: { type: string }, couponCode: { type: string }, salonId: { type: string, format: uuid }, branchId: { type: string, format: uuid }, serviceIds: { type: array, items: { type: string, format: uuid } }, bookingAmount: { type: number, minimum: 0 }, bookingType: { type: string, description: "Defaults to APP for existing customer-app callers." }, paymentMethod: { type: string } } } } } }, responses: { 200: { description: Calculated coupon discount }, 400: { description: Invalid or ineligible coupon }, 403: { description: Coupons module is disabled for this salon (MODULE_DISABLED) } } } } */
+router.post("/coupons/validate", validate({ body: customerCouponValidationSchema }), c.validateCoupon);
+/** @swagger /api/v1/customer/coupons/apply: { post: { summary: Apply a coupon to an unpaid booking owned by the authenticated customer, tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [bookingId, couponCode], properties: { bookingId: { type: string, format: uuid }, code: { type: string }, couponCode: { type: string } } } } } }, responses: { 200: { description: Coupon and payable total recalculated from booking data }, 404: { description: Booking not found }, 409: { description: Booking has payment or invoice and cannot be changed } } } } */
+router.post("/coupons/apply", validate({ body: customerCouponApplySchema }), c.applyCustomerCoupon);
+/** @swagger /api/v1/customer/coupons/remove: { delete: { summary: Remove a coupon from an unpaid customer-owned booking, tags: [Customer], security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [bookingId], properties: { bookingId: { type: string, format: uuid } } } } } }, responses: { 200: { description: Coupon removed and original amount restored }, 404: { description: Booking not found }, 409: { description: Booking has payment or invoice and cannot be changed } } } } */
+router.delete("/coupons/remove", validate({ body: customerCouponRemoveSchema }), c.removeCustomerCoupon);
 router.get("/salons/:salonId/reviews", c.customerReviews);
 router.get("/staff/:staffId/reviews", c.customerReviews);
 router.get("/wallet", c.customerWallet);

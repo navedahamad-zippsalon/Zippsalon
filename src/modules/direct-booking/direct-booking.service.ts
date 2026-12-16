@@ -9,6 +9,7 @@ import { publicConfiguration } from "../payment-gateway/razorpay.service";
 import { decrypt } from "../whatsapp/utils/encryption";
 import { MetaWhatsAppProvider } from "../whatsapp/providers/meta-whatsapp.provider";
 import { findSalonCustomerByMobile, resolveSalonCustomer } from "../customer/customer.service";
+import { validateCoupon } from "../customer/customer-commerce.service";
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 import { customerDiscoveryConfig, isWithinMaximumAdvanceBookingWindow } from "../../config/customer-discovery";
 import { publishBookingSlotChange } from "../../infrastructure/realtime/booking-slot-events";
@@ -752,6 +753,24 @@ export const directBookingService = {
           dob: dobFromAge(payload.customer.age),
         });
 
+        const validatedCoupon = payload.couponCode
+          ? await validateCoupon(customer.id, {
+            code: String(payload.couponCode),
+            salonId: link.salonId,
+            branchId: branchId ?? undefined,
+            serviceIds,
+            amount: totalAmount,
+            vendorId: link.salon.ownerId,
+            bookingType: BookingMedium.ONLINE,
+            paymentMethod: payload.paymentMethod === "pay_online" ? PaymentMethod.RAZORPAY : PaymentMethod.CASH,
+          }, tx)
+          : null;
+        const discountAmount = validatedCoupon?.discountAmount ?? 0;
+        const finalAmount = Math.max(0, Math.round((totalAmount - discountAmount) * 100) / 100);
+        if (payload.paymentMethod === "pay_online" && finalAmount <= 0) {
+          fail(400, "COUPON_ZERO_PAYABLE_USE_PAY_LATER", "The coupon covers the full amount. Select pay at salon to complete this booking.");
+        }
+
         const bookingNumber = `ZP-${new Date().getUTCFullYear()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
         const source = payload.source === "WHATSAPP" ? "WHATSAPP" : "DIRECT_LINK";
 
@@ -768,9 +787,11 @@ export const directBookingService = {
             medium: BookingMedium.ONLINE,
             bookingSource: source as any,
             totalAmount,
-            finalAmount: totalAmount,
-            discountAmount: 0,
-            taxableAmount: totalAmount,
+            couponId: validatedCoupon?.coupon.id ?? null,
+            finalAmount,
+            discountAmount,
+            discount: totalAmount > 0 ? discountAmount / totalAmount * 100 : 0,
+            taxableAmount: finalAmount,
             cgstAmount: 0,
             sgstAmount: 0,
             igstAmount: 0,
@@ -799,6 +820,21 @@ export const directBookingService = {
             },
           },
         });
+        if (validatedCoupon) {
+          await tx.couponRedemption.create({
+            data: {
+              couponId: validatedCoupon.coupon.id,
+              customerId: customer.id,
+              bookingId: booking.id,
+              amount: validatedCoupon.discountAmount,
+              discountType: validatedCoupon.coupon.discountType,
+              discountValue: validatedCoupon.coupon.discountValue,
+              eligibleSubtotal: totalAmount,
+              status: "APPLIED",
+              redeemedAt: null,
+            },
+          });
+        }
         const bookingResponse = {
           ...booking,
           ...getBookingAppointmentTimeFields({
@@ -812,20 +848,20 @@ export const directBookingService = {
 
         if (payload.paymentMethod === "pay_later") {
           await tx.payment.create({
-            data: { bookingId: booking.id, amount: totalAmount, method: PaymentMethod.CASH, paymentMode: BillingPaymentMode.MANUAL, status: PaymentStatus.PENDING },
+            data: { bookingId: booking.id, amount: finalAmount, method: PaymentMethod.CASH, paymentMode: BillingPaymentMode.MANUAL, status: PaymentStatus.PENDING },
           });
           return { booking: bookingResponse, payment: { method: "pay_later", status: "PENDING" }, checkout: null };
         }
 
         const { client, config } = await createRazorpayClient("VENDOR", link.salon.ownerId);
         const order = await client.orders.create({
-          amount: Math.round(totalAmount * 100),
+          amount: Math.round(finalAmount * 100),
           currency: "INR",
           receipt: bookingNumber,
           notes: { bookingId: booking.id, salonId: link.salonId, bookingSource: source },
         });
         await tx.payment.create({
-          data: { bookingId: booking.id, amount: totalAmount, method: PaymentMethod.RAZORPAY, paymentMode: BillingPaymentMode.ONLINE, status: PaymentStatus.PENDING, transactionId: order.id },
+          data: { bookingId: booking.id, amount: finalAmount, method: PaymentMethod.RAZORPAY, paymentMode: BillingPaymentMode.ONLINE, status: PaymentStatus.PENDING, transactionId: order.id },
         });
         return {
           booking: bookingResponse,

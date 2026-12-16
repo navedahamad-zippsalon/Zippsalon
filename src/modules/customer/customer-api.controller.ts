@@ -186,7 +186,7 @@ export async function home(req: Request, res: Response, next: NextFunction) {
     const homeSalonReviews = await publishedReviewSummaries(salons.map(({ id }) => id));
     const customerWallet = await commerce.wallet(customerId); const referrals = await commerce.referral(customerId);
     const topRatedSalons = topRated.salons.map((salon) => salonView(salon, { rating: salon.rating, reviewCount: salon.reviewCount }));
-    return res.json({ success: true, data: { customer, location: { city: city ?? null, latitude: req.query.lat ? Number(req.query.lat) : null, longitude: req.query.lng ? Number(req.query.lng) : null, radius: req.query.radius ? Number(req.query.radius) : null }, nextBooking: nextBooking ? bookingView(nextBooking) : null, categories, advertisements, offers, vendorStories: stories.filter((story: any) => !story.staffId), staffStories: stories.filter((story: any) => Boolean(story.staffId)), nearbySalons: salons.map((salon) => salonView(salon, homeSalonReviews.get(salon.id))), topRatedSalons, vendorPosts: posts.filter((post: any) => !post.staffId), staffPosts: posts.filter((post: any) => Boolean(post.staffId)), trendingStyles: [], counts: { upcomingBookings, pastBookings, cancelledBookings, favorites, walletBalance: Number(customerWallet?.balance ?? 0), referrals: referrals.length } } });
+    return res.json({ success: true, data: { customer, location: { city: city ?? null, latitude: req.query.lat ? Number(req.query.lat) : null, longitude: req.query.lng ? Number(req.query.lng) : null, radius: req.query.radius ? Number(req.query.radius) : null }, nextBooking: nextBooking ? bookingView(nextBooking) : null, categories, advertisements, offers: offers.items, vendorStories: stories.filter((story: any) => !story.staffId), staffStories: stories.filter((story: any) => Boolean(story.staffId)), nearbySalons: salons.map((salon) => salonView(salon, homeSalonReviews.get(salon.id))), topRatedSalons, vendorPosts: posts.filter((post: any) => !post.staffId), staffPosts: posts.filter((post: any) => Boolean(post.staffId)), trendingStyles: [], counts: { upcomingBookings, pastBookings, cancelledBookings, favorites, walletBalance: Number(customerWallet?.balance ?? 0), referrals: referrals.length } } });
   } catch (error) { next(error); }
 }
 
@@ -214,7 +214,7 @@ export async function salonDetails(req: Request, res: Response, next: NextFuncti
       createdAt: review.createdAt,
       staff: review.staff ? { name: fullName(review.staff.user) } : null,
     }));
-    return res.json({ success: true, data: { salon: { ...salonView(salon, salonReviewSummary), rating, reviewCount }, branches: branchModuleEnabled ? salon.branches.map((branch) => salonView(branch, reviewSummaries.get(branch.id) ?? { rating: null, reviewCount: 0 })) : [], services: [...salon.services, ...branchCatalog.services], packages: [...salon.combos, ...branchCatalog.combos], staff: salon.staff.map((staff: any) => ({ ...staff, name: fullName(staff.user), avatar: null, designation: staff.role, specialization: null, rating: null, reviewCount: 0, services: [] })), gallery: salon.images, offers: await commerce.listCoupons(customerId, salonId), posts: salon.feedPosts, stories: salon.feedStories, reviews: publicReviews, customerState: { isFavorite: salon.favoriteCustomers.length > 0, hasVisited: salon.bookings.some((booking: any) => booking.status === "DONE"), canReview: salon.bookings.some((booking: any) => booking.status === "DONE") } } });
+    return res.json({ success: true, data: { salon: { ...salonView(salon, salonReviewSummary), rating, reviewCount }, branches: branchModuleEnabled ? salon.branches.map((branch) => salonView(branch, reviewSummaries.get(branch.id) ?? { rating: null, reviewCount: 0 })) : [], services: [...salon.services, ...branchCatalog.services], packages: [...salon.combos, ...branchCatalog.combos], staff: salon.staff.map((staff: any) => ({ ...staff, name: fullName(staff.user), avatar: null, designation: staff.role, specialization: null, rating: null, reviewCount: 0, services: [] })), gallery: salon.images, offers: (await commerce.listCoupons(customerId, { salonId })).items, posts: salon.feedPosts, stories: salon.feedStories, reviews: publicReviews, customerState: { isFavorite: salon.favoriteCustomers.length > 0, hasVisited: salon.bookings.some((booking: any) => booking.status === "DONE"), canReview: salon.bookings.some((booking: any) => booking.status === "DONE") } } });
   } catch (error) { next(error); }
 }
 
@@ -704,7 +704,7 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
     if (!requestedItems.length || requestedItems.some((item: any) => (item.serviceId && !serviceById.has(item.serviceId)) || (item.comboId && !comboById.has(item.comboId)) || (!item.serviceId && !item.comboId))) return res.status(400).json({ success: false, message: "Select active services or packages from this salon" });
     const items = requestedItems.map((item: any) => { const catalogItem: any = item.serviceId ? serviceById.get(item.serviceId) : comboById.get(item.comboId); return { serviceId: item.serviceId, comboId: item.comboId, name: catalogItem.name, price: item.serviceId ? catalogItem.basePrice : catalogItem.price, quantity: item.quantity ?? 1 }; });
     const bookingAmount = items.reduce((sum: number, item: any) => sum + Number(item.price) * item.quantity, 0);
-    const coupon = req.body.couponCode ? await commerce.validateCoupon(customerId, { code: String(req.body.couponCode), vendorId: salon.ownerId, salonId: salon.id, branchId, serviceIds, amount: bookingAmount }) : undefined;
+    const coupon = req.body.couponCode ? await commerce.validateCoupon(customerId, { code: String(req.body.couponCode), vendorId: salon.ownerId, salonId: salon.id, branchId, serviceIds, amount: bookingAmount, bookingType: BookingMedium.APP }) : undefined;
     const requestId = req.header("X-Request-ID") ?? String(res.getHeader("X-Request-ID") ?? "");
     const bookingPayload = { ...req.body };
     delete bookingPayload.payment;
@@ -732,8 +732,23 @@ export async function verifyBookingPayment(req: Request, res: Response, next: Ne
   } catch (error) { next(error); }
 }
 export async function cancelBooking(req: Request, res: Response, next: NextFunction) { try { const { reason } = customerBookingCancellationSchema.parse(req.body ?? {}); const booking = await prisma.booking.findFirst({ where: { id: String(req.params.id), customerId: userId(req) }, select: { id: true } }); if (!booking) return res.status(404).json({ success: false, message: "Booking not found" }); const result = await bookingService.cancelBooking(booking.id, reason); return send(res, result); } catch (e) { next(e); } }
-export async function customerCoupons(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.listCoupons(userId(req), req.query.salonId as string | undefined, req.query.serviceId as string | undefined, req.query.branchId as string | undefined, req.query.bookingAmount ? Number(req.query.bookingAmount) : undefined, req.query.vendorId as string | undefined)); } catch (e) { next(e); } }
-export async function validateCoupon(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.validateCoupon(userId(req), req.body)); } catch (e) { next(e); } }
+export async function customerCoupons(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await commerce.listCoupons(userId(req), req.query as any);
+    return res.json({ success: true, data: result.items, pagination: result.pagination });
+  } catch (e) { next(e); }
+}
+export async function validateCoupon(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.validateCoupon(userId(req), { ...req.body, bookingType: req.body.bookingType ?? BookingMedium.APP })); } catch (e) { next(e); } }
+export async function applyCustomerCoupon(req: Request, res: Response, next: NextFunction) {
+  try {
+    return send(res, await commerce.applyCouponToCustomerBooking(userId(req), String(req.body.bookingId), String(req.body.code)));
+  } catch (error) { next(error); }
+}
+export async function removeCustomerCoupon(req: Request, res: Response, next: NextFunction) {
+  try {
+    return send(res, await commerce.removeCouponFromCustomerBooking(userId(req), String(req.body.bookingId)));
+  } catch (error) { next(error); }
+}
 export async function customerReviews(req: Request, res: Response, next: NextFunction) { try { const staffId = req.params.staffId ?? req.query.staffId; const result = staffId ? await commerce.reviewsForStaff(String(staffId)) : await commerce.reviewsForSalon(String(req.params.salonId)); return send(res, result); } catch (e) { next(e); } }
 export async function customerWallet(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.wallet(userId(req))); } catch (e) { next(e); } }
 export async function customerWalletTransactions(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.walletTransactions(userId(req))); } catch (e) { next(e); } }

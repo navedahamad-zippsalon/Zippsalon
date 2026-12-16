@@ -39,6 +39,7 @@ export const directBookingCreateSchema = z.object({
   bookingDate: z.string().date(),
   startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   paymentMethod: z.enum(["pay_later", "pay_online"]),
+  couponCode: z.string().trim().min(1).max(100).optional(),
   idempotencyKey: z.string().trim().min(8).max(100).optional(),
   source: z.enum(["DIRECT_LINK", "WHATSAPP"]).optional(),
 }).passthrough();

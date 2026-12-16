@@ -38,6 +38,8 @@ const definitions: PathDefinition[] = [
   ["/api/v1/admin/advertisements/reorder", "put", "Reorder advertisements atomically", "Admin", true],
   ["/api/v1/customer/coupons", "get", "List applicable customer coupons", "Customer"],
   ["/api/v1/customer/coupons/validate", "post", "Validate a coupon for a booking", "Customer", true],
+  ["/api/v1/customer/coupons/apply", "post", "Apply a coupon to an unpaid customer booking", "Customer", true],
+  ["/api/v1/customer/coupons/remove", "delete", "Remove a coupon from an unpaid customer booking", "Customer", true],
   ["/api/v1/customer/salons/{salonId}/reviews", "get", "List salon reviews", "Customer"],
   ["/api/v1/customer/staff/{staffId}/reviews", "get", "List staff reviews", "Customer"],
   ["/api/v1/customer/reviews", "get", "List the authenticated customer's reviews", "Customer"],

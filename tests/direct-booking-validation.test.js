@@ -38,9 +38,11 @@ test("direct booking create accepts mobile-only guest and pay-later", () => {
     bookingDate: "2026-11-27",
     startTime: "15:00",
     paymentMethod: "pay_later",
+    couponCode: "SAVE10",
   });
   assert.equal(parsed.customer.mobile, "9876543210");
   assert.equal(parsed.paymentMethod, "pay_later");
+  assert.equal(parsed.couponCode, "SAVE10");
 });
 
 test("direct booking public payment verification requires Razorpay fields", () => {
