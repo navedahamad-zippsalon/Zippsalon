@@ -31,6 +31,7 @@ import {
   findApplicableCouponByCode,
 } from "../customer/customer-commerce.service";
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
+import { bookingCustomerView } from "../booking/booking-customer";
 import { customerDiscoveryConfig } from "../../config/customer-discovery";
 import { getLocalDateBounds, getLocalDateTimeParts } from "../salon/branch-working-hours";
 export { calculateInvoiceTotals, resolveInvoiceGstRates } from "./billing-calculation";
@@ -1482,12 +1483,15 @@ async function findCompletedBookings(query: BookingSearchQuery, actor: BillingAc
       },
     },
   });
-  return { where, items: bookings.map((booking) => ({
+  return { where, items: bookings.map((booking) => {
+    const customer = bookingCustomerView(booking.customer, booking.guestBooking);
+    return {
     bookingId: booking.id,
     salonId: booking.salonId,
     bookingNumber: booking.bookingNumber,
     customer: {
       id: booking.customer.id,
+      name: customer?.name ?? null,
       firstName: booking.customer.firstName,
       lastName: booking.customer.lastName,
       mobile: `${booking.customer.countryCode}${booking.customer.phone}`,
@@ -1530,7 +1534,8 @@ async function findCompletedBookings(query: BookingSearchQuery, actor: BillingAc
     finalAmount: booking.finalAmount,
     ...bookingPaymentSummary(booking),
     billingStatus: "NOT_BILLED",
-  })) };
+  };
+  }) };
 }
 
 export async function getCustomerBookings(customerId: string, actor: BillingActor, query: CustomerBookingsQuery) {
@@ -2759,6 +2764,7 @@ export async function getCompletedBookingForBilling(bookingId: string, actor: Bi
     bookingSource: booking.bookingSource,
     customer: {
       id: booking.customer.id,
+      name: bookingCustomerView(booking.customer, booking.guestBooking)?.name ?? null,
       firstName: booking.customer.firstName,
       lastName: booking.customer.lastName,
       mobile: `${booking.customer.countryCode}${booking.customer.phone}`,

@@ -19,6 +19,7 @@ const { customerService } = require("../dist/modules/customer/customer.service")
 const { customerController } = require("../dist/modules/customer/customer.controller");
 const { bookingService } = require("../dist/modules/booking/booking.service");
 const { getBookingAppointmentTimeFields } = require("../dist/modules/booking/booking-time");
+const { bookingCustomerView } = require("../dist/modules/booking/booking-customer");
 const { validateFutureBookingDate } = require("../dist/modules/booking/booking.service");
 const { bookingController } = require("../dist/modules/booking/booking.controller");
 const { prisma } = require("../dist/infrastructure/database/prisma");
@@ -27,6 +28,136 @@ const razorpayService = require("../dist/modules/payment-gateway/razorpay.servic
 const bookingFinanceService = require("../dist/modules/booking/booking-finance.service");
 const inventoryConsumptionService = require("../dist/modules/inventory/service-consumption.service");
 const paymentRefundService = require("../dist/modules/booking/payment-refund.service");
+
+test("booking customer response uses the registered name and contact details", () => {
+  assert.deepEqual(bookingCustomerView({
+    id: "customer-1",
+    firstName: "Rahul",
+    lastName: "Sharma",
+    phone: "9876543210",
+    email: "rahul@example.com",
+  }), {
+    id: "customer-1",
+    name: "Rahul Sharma",
+    fullName: "Rahul Sharma",
+    firstName: "Rahul",
+    lastName: "Sharma",
+    phone: "9876543210",
+    countryCode: null,
+    email: "rahul@example.com",
+  });
+});
+
+test("booking customer response handles missing last names and guest details", () => {
+  const registered = bookingCustomerView({ id: "customer-2", firstName: "Rahul", lastName: null });
+  assert.equal(registered.name, "Rahul");
+  assert.equal(registered.lastName, null);
+
+  const guest = bookingCustomerView(null, {
+    firstName: "Aarav",
+    lastName: "Mehta",
+    mobile: "9876543210",
+  });
+  assert.equal(guest.name, "Aarav Mehta");
+  assert.equal(guest.firstName, "Aarav");
+  assert.equal(guest.phone, "9876543210");
+  assert.equal(bookingCustomerView(null, null), null);
+});
+
+test("booking list adds the resolved customer name and searches all name parts", async () => {
+  const originals = {
+    findMany: prisma.booking.findMany,
+    count: prisma.booking.count,
+    aggregate: prisma.booking.aggregate,
+  };
+  let listQuery;
+  prisma.booking.findMany = async (query) => {
+    listQuery = query;
+    return [{
+      id: "booking-1",
+      bookingDate: new Date("2026-12-16T05:00:00.000Z"),
+      services: [],
+      customer: {
+        id: "customer-1",
+        firstName: "Rahul",
+        lastName: "Sharma",
+        phone: "9876543210",
+        countryCode: "+91",
+        email: "rahul@example.com",
+        gender: "MALE",
+        createdAt: new Date("2025-01-01T00:00:00.000Z"),
+      },
+      guestBooking: null,
+    }];
+  };
+  prisma.booking.count = async () => 0;
+  prisma.booking.aggregate = async () => ({ _sum: { finalAmount: 0, totalPaid: 0 } });
+  try {
+    const result = await bookingService.getAllBookings(undefined, { search: "Rahul Sharma" });
+    assert.deepEqual(result.bookings[0].customer, {
+      id: "customer-1",
+      name: "Rahul Sharma",
+      fullName: "Rahul Sharma",
+      firstName: "Rahul",
+      lastName: "Sharma",
+      phone: "9876543210",
+      countryCode: "+91",
+      email: "rahul@example.com",
+    });
+    const customerNameFilter = listQuery.where.OR.find((condition) => condition.customer?.AND);
+    assert.equal(customerNameFilter.customer.AND.length, 2);
+
+    await bookingService.getAllBookings(undefined, { search: "+91 987 654 3210" });
+    assert.ok(listQuery.where.OR.some((condition) => condition.customer?.phone?.contains === "9876543210"));
+  } finally {
+    prisma.booking.findMany = originals.findMany;
+    prisma.booking.count = originals.count;
+    prisma.booking.aggregate = originals.aggregate;
+  }
+});
+
+test("booking detail services expose the same resolved customer fields", async () => {
+  const originalFindUnique = prisma.booking.findUnique;
+  const originalFindFirst = prisma.booking.findFirst;
+  const booking = {
+    id: "booking-1",
+    bookingDate: new Date("2026-12-16T05:00:00.000Z"),
+    services: [],
+    payments: [],
+    totalPaid: 0,
+    finalAmount: 100,
+    customer: {
+      id: "customer-1",
+      firstName: "Rahul",
+      lastName: "Sharma",
+      phone: "9876543210",
+      countryCode: "+91",
+      email: "rahul@example.com",
+      gender: "MALE",
+      createdAt: new Date("2025-01-01T00:00:00.000Z"),
+    },
+    guestBooking: null,
+  };
+  prisma.booking.findUnique = async () => booking;
+  prisma.booking.findFirst = async () => booking;
+  try {
+    const standardDetail = await bookingService.getBookingById("booking-1");
+    const customerDetail = await bookingService.getBookingDetailById(
+      "booking-1",
+      { userId: "customer-1", roles: ["CUSTOMER"] },
+      "customer-1",
+    );
+    assert.equal(standardDetail.customer.name, "Rahul Sharma");
+    assert.equal(standardDetail.customer.gender, "MALE");
+    assert.equal(standardDetail.customer.createdAt.toISOString(), "2025-01-01T00:00:00.000Z");
+    assert.equal(customerDetail.customer.name, standardDetail.customer.name);
+    assert.equal(customerDetail.customer.firstName, "Rahul");
+    assert.equal(customerDetail.customer.email, "rahul@example.com");
+  } finally {
+    prisma.booking.findUnique = originalFindUnique;
+    prisma.booking.findFirst = originalFindFirst;
+  }
+});
 
 const salonId = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 const staffId = "6ba7b811-9dad-11d1-80b4-00c04fd430c8";

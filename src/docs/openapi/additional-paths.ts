@@ -2049,7 +2049,13 @@ const staffRecordQueryParameters = [
   apiQuery("status"),
 ];
 additionalOpenapiPaths["/api/v1/staff/{id}/bookings"] = {
-  get: staffOperation("List bookings assigned to a staff member", [staffId, ...staffRecordQueryParameters]),
+  get: staffOperation(
+    "List bookings assigned to a staff member",
+    [staffId, ...staffRecordQueryParameters],
+    undefined,
+    "200",
+    "Paginated booking records include customer id, name, firstName, lastName, phone, and email.",
+  ),
 };
 additionalOpenapiPaths["/api/v1/staff/{id}/attendance"] = {
   get: staffOperation("List attendance records for a staff member", [staffId, ...staffRecordQueryParameters]),

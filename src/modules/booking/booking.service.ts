@@ -18,6 +18,7 @@ import {
 } from '../direct-booking/public-booking-scheduling';
 import { createRazorpayRefund } from './payment-refund.service';
 import { getBookingAppointmentTimeFields } from './booking-time';
+import { bookingCustomerView } from './booking-customer';
 import { publishBookingSlotChange } from '../../infrastructure/realtime/booking-slot-events';
 import { publishSlotAvailabilityUpdated } from '../../infrastructure/realtime/slot-socket';
 import {
@@ -875,6 +876,8 @@ export const bookingService = {
       }
     }
 
+    const searchTokens = normalizedSearch?.split(/\s+/).filter(Boolean) ?? [];
+    const searchDigits = normalizedSearch?.replace(/\D/g, "") ?? "";
     const where: any = {
       ...(normalizedStatus && normalizedStatus !== 'TODAY' ? { status: normalizedStatus } : {}),
       ...(normalizedCustomerId ? { customerId: normalizedCustomerId } : {}),
@@ -883,10 +886,15 @@ export const bookingService = {
       ...(bookingSource ? { bookingSource } : {}),
       ...(normalizedSearch ? { OR: [
         { id: { contains: normalizedSearch, mode: 'insensitive' } },
-        { customer: { firstName: { contains: normalizedSearch, mode: 'insensitive' } } },
-        { customer: { lastName: { contains: normalizedSearch, mode: 'insensitive' } } },
+        { customer: { AND: searchTokens.map((token) => ({ OR: [
+          { firstName: { contains: token, mode: 'insensitive' } },
+          { lastName: { contains: token, mode: 'insensitive' } },
+        ] })) } },
         { customer: { email: { contains: normalizedSearch, mode: 'insensitive' } } },
-        { customer: { phone: { contains: normalizedSearch, mode: 'insensitive' } } },
+        { customer: { phone: { contains: normalizedSearch } } },
+        ...(searchDigits.length >= 3
+          ? [{ customer: { phone: { contains: searchDigits.slice(-10) } } }]
+          : []),
         { staff: { user: { firstName: { contains: normalizedSearch, mode: 'insensitive' } } } },
         { staff: { user: { lastName: { contains: normalizedSearch, mode: 'insensitive' } } } },
         { services: { some: { name: { contains: normalizedSearch, mode: 'insensitive' } } } },
@@ -1022,7 +1030,7 @@ export const bookingService = {
         include: {
           salon: { select: { id: true, name: true, parentId: true, owner: { select: { id: true, firstName: true, lastName: true } }, parent: { select: { id: true, name: true, owner: { select: { id: true, firstName: true, lastName: true } } } } } },
           branch: { select: { id: true, name: true, parentId: true } },
-          customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+          customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true } },
           staff: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
           services: {
             include: {
@@ -1061,6 +1069,7 @@ export const bookingService = {
     return {
       bookings: bookings.map((booking) => ({
         ...booking,
+        customer: bookingCustomerView(booking.customer, booking.guestBooking),
         ...getBookingAppointmentTimeFields(booking),
       })),
       meta: {
@@ -1361,7 +1370,13 @@ export const bookingService = {
     if (booking && actor && !isBookingAdmin(actor.roles)) {
       await assertBookingAccess(id, actor, 'view');
     }
-    return booking ? { ...booking, ...getBookingAppointmentTimeFields(booking) } : null;
+    return booking ? {
+      ...booking,
+      customer: booking.customer
+        ? { ...booking.customer, ...bookingCustomerView(booking.customer, booking.guestBooking) }
+        : bookingCustomerView(null, booking.guestBooking),
+      ...getBookingAppointmentTimeFields(booking),
+    } : null;
   },
 
   async getBookingDetailById(id: string, actor: BookingActor, customerId?: string) {
@@ -1381,6 +1396,7 @@ export const bookingService = {
         finalAmount: true,
         totalPaid: true,
         notes: true,
+        guestBooking: true,
         createdAt: true,
         updatedAt: true,
         customer: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true } },
@@ -1456,7 +1472,11 @@ export const bookingService = {
         throw error;
       }
     }
-    return booking ? { ...booking, ...getBookingAppointmentTimeFields(booking) } : null;
+    return booking ? {
+      ...booking,
+      customer: bookingCustomerView(booking.customer, booking.guestBooking),
+      ...getBookingAppointmentTimeFields(booking),
+    } : null;
   },
 
   async createBooking(

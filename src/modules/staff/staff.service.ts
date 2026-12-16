@@ -1,5 +1,6 @@
 import { prisma } from "../../infrastructure/database/prisma";
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
+import { bookingCustomerView } from "../booking/booking-customer";
 import fs from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
@@ -2793,7 +2794,7 @@ export const getStaffBookingsService = async (staffId: string, actorId: string, 
             where,
             include: {
                 services: { include: { service: { select: { id: true, name: true } } } },
-                customer: { select: { id: true, firstName: true, lastName: true } },
+                customer: { select: { id: true, firstName: true, lastName: true, phone: true, email: true, countryCode: true } },
             },
             orderBy: { bookingDate: "desc" },
             skip: (page - 1) * limit,
@@ -2801,7 +2802,13 @@ export const getStaffBookingsService = async (staffId: string, actorId: string, 
         }),
         prisma.booking.count({ where }),
     ]);
-    return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+    return {
+        items: items.map((booking) => ({
+            ...booking,
+            customer: bookingCustomerView(booking.customer, booking.guestBooking),
+        })),
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
 };
 
 export const getStaffAttendanceRecordsService = async (staffId: string, actorId: string, roles: string[] = [], query: any = {}) => {

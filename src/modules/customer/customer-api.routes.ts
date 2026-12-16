@@ -72,7 +72,7 @@ const bookingDetailPermission = (req: import("express").Request, res: import("ex
  *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
  *     responses:
  *       200:
- *         description: Booking, salon, customer, services, staff, payment totals, and only the authenticated customer's published review (or null).
+ *         description: Booking, salon, customer id/name/firstName/lastName/phone/email, services, staff, payment totals, and only the authenticated customer's published review (or null).
  *         content:
  *           application/json:
  *             example:
@@ -80,6 +80,13 @@ const bookingDetailPermission = (req: import("express").Request, res: import("ex
  *               data:
  *                 id: "BOOKING_ID"
  *                 status: "CONFIRMED"
+ *                 customer:
+ *                   id: "CUSTOMER_ID"
+ *                   name: "Rahul Sharma"
+ *                   firstName: "Rahul"
+ *                   lastName: "Sharma"
+ *                   phone: "9876543210"
+ *                   email: "rahul@example.com"
  *                 bookingDate: "2026-12-01T03:30:00.000Z"
  *                 appointmentLocalDate: "2026-12-01"
  *                 startTime: "2026-12-01T03:30:00.000Z"
@@ -462,6 +469,13 @@ router.get("/products", requirePermission("customer.products.view"), c.products)
  *               data:
  *                 - id: "BOOKING_ID"
  *                   status: "DONE"
+ *                   customer:
+ *                     id: "CUSTOMER_ID"
+ *                     name: "Rahul Sharma"
+ *                     firstName: "Rahul"
+ *                     lastName: "Sharma"
+ *                     phone: "9876543210"
+ *                     email: "rahul@example.com"
  *                   review: { id: "REVIEW_ID", rating: 5, comment: "Excellent service!", createdAt: "2026-12-01T10:00:00.000Z" }
  *       401: { description: Authentication required }
  *       500: { description: Unable to load customer bookings }
