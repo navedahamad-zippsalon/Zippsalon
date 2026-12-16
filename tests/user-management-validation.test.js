@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { registerSchema } = require("../dist/modules/auth/auth.validation");
 const {
   createManagedUserSchema,
+  replaceUserPermissionsSchema,
   replaceUserAccessSchema,
 } = require("../dist/modules/user-management/user-management.validation");
 
@@ -65,4 +66,13 @@ test("access scope rejects duplicate or self-referential branch assignments", ()
   const salonId = "00000000-0000-4000-8000-000000000001";
   assert.equal(replaceUserAccessSchema.safeParse({ salonId, branchIds: [salonId] }).success, false);
   assert.equal(replaceUserAccessSchema.safeParse({ salonId, branchIds: [salonId, salonId] }).success, false);
+});
+
+test("managed-user permissions accept catalog actions with nested namespaces", () => {
+  const parsed = replaceUserPermissionsSchema.parse({
+    permissions: ["staff.view", "feed.posts.create", "payment-wallet.customer-wallet.update"],
+  });
+  assert.equal(parsed.permissions.length, 3);
+  assert.equal(replaceUserPermissionsSchema.safeParse({ permissions: ["staff..view"] }).success, false);
+  assert.equal(replaceUserPermissionsSchema.safeParse({ permissions: ["staff"] }).success, false);
 });

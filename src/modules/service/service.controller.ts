@@ -4,6 +4,7 @@ import * as serviceService from "./service.service";
 import { 
     createCategorySchema,
     updateCategorySchema,
+    serviceCategoryListSchema,
     createServiceSchema,
     updateServiceSchema, 
     createComboSchema, 
@@ -31,8 +32,8 @@ import {
 export const createCategory = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const data = createCategorySchema.parse(req.body);
-        const category = await serviceService.createCategoryService(data);
-        res.status(201).json({ success: true, data: category });
+        const category = await serviceService.createCategoryService(data, req.user!.userId, req.user!.roles);
+        res.status(201).json({ success: true, message: "Category created successfully", data: category });
     } catch (err) {
         next(err);
     }
@@ -42,8 +43,8 @@ export const updateCategory = async (req: AuthRequest, res: Response, next: Next
     try {
         const { id } = req.params;
         const data = updateCategorySchema.parse(req.body);
-        const category = await serviceService.updateCategoryService(id as string, data);
-        res.status(200).json({ success: true, data: category });
+        const category = await serviceService.updateCategoryService(id as string, data, req.user!.userId, req.user!.roles);
+        res.status(200).json({ success: true, message: "Category updated successfully", data: category });
     } catch (err) {
         next(err);
     }
@@ -51,9 +52,27 @@ export const updateCategory = async (req: AuthRequest, res: Response, next: Next
 
 export const getAllCategories = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-        const isAdmin = req.user?.roles.includes('ADMIN') || false;
-        const categories = await serviceService.getAllCategoriesService(isAdmin);
-        res.status(200).json({ success: true, data: categories });
+        const query = serviceCategoryListSchema.parse(req.query);
+        const result = await serviceService.getAllCategoriesService(req.user!.userId, req.user!.roles, query);
+        res.status(200).json({ success: true, message: "Categories fetched successfully", data: result });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const getCategory = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const category = await serviceService.getCategoryService(String(req.params.id), req.user!.userId, req.user!.roles);
+        res.status(200).json({ success: true, data: category });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const deleteCategory = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const category = await serviceService.deleteCategoryService(String(req.params.id), req.user!.userId, req.user!.roles);
+        res.status(200).json({ success: true, message: "Category deactivated successfully", data: category });
     } catch (err) {
         next(err);
     }

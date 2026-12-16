@@ -21,7 +21,24 @@ Zippsalon uses Bearer JWT tokens for authenticated routes.
 ```http
 Content-Type: application/json
 Authorization: Bearer <your-jwt-token>
+Accept-Language: hi
 ```
+
+### Response Language
+
+REST responses support `en`, `hi` (Hindi), and Hinglish. Set `Accept-Language` to choose a language for the request; `hinglish` and `hi-Latn` are both accepted. The optional `language`, `lang`, or `locale` query parameter and the `X-Language` header are also supported. Explicit request language takes precedence over the authenticated user's saved preference. Requests without an explicit language use the saved preference, then the legacy language cookie, then English.
+
+Authenticated users can read and update their saved preference:
+
+```http
+GET /api/v1/settings/language
+PUT /api/v1/settings/language
+Content-Type: application/json
+
+{"language":"hinglish"}
+```
+
+The preference is stored using the existing user language field. API property names, identifiers, enum values, and user-entered content are not translated.
 
 ### File Upload Headers
 ```http
@@ -121,6 +138,8 @@ Global slot settings are stored in the database and managed by Super Admin at `G
 | **WhatsApp**| `/api/v1/whatsapp` | Multi-tenant WhatsApp Cloud API, templates, campaigns, webhook |
 | **Master Data** | `/api/v1/master` | Countries, states, and cities reference lists |
 | **Customer** | `/api/v1/customer` | OTP login, customer-safe catalog, profile, permissions, and own bookings |
+
+`GET /api/v1/rbac/menus`, `/api/v1/access-control/my-menu`, and the menus in `/api/v1/rbac/me` return recursively localized `label` and `localizedLabel` values. Each node also includes `originalLabel` and a stable `translationKey`; menu IDs, parent IDs, children, and permission metadata are unchanged.
 
 ### Customer OTP Authentication
 
@@ -281,6 +300,25 @@ The staff module exposes both salon-admin staff management routes and authentica
 - `DELETE /api/v1/staff/me/stories/:id` — delete own story (`feed.stories.delete_own`)
 - `GET /api/v1/staff/me/notifications` — list notifications
 - `PATCH /api/v1/staff/me/notifications/:id/read` — mark one notification as read
+
+## Review Management
+
+Customer reviews require a completed booking owned by the authenticated customer. Ratings are required (1–5); `reviewText` is optional, and empty text is stored as no written comment. New reviews enter `PENDING` moderation. The legacy `comment` property remains accepted and returned for compatibility.
+
+Customer endpoints:
+- `POST /api/v1/customer/reviews` — submit a rating and optional review text
+- `GET /api/v1/customer/reviews` and `GET /api/v1/customer/reviews/:id` — list or view owned reviews
+- `PUT /api/v1/customer/reviews/:id` — update an owned review
+- `DELETE /api/v1/customer/reviews/:id` — soft-delete an owned review
+
+Administrator endpoints require an `ADMIN` or `SUPER_ADMIN` role and the matching `review-manage.view` or `review-manage.edit` permission:
+- `GET /api/v1/admin/reviews` — paginated review list with salon, rating, status, visibility, date, and search filters
+- `GET /api/v1/admin/reviews/salons` and `GET /api/v1/admin/reviews/summary` — salon rating and moderation summaries
+- `GET /api/v1/admin/reviews/:id` — review and moderation audit history
+- `PATCH /api/v1/admin/reviews/:id/{approve|hide|reject|restore|visibility}` — moderate or change visibility
+- `GET /api/v1/admin/reviews/moderation-requests` and `PATCH /api/v1/admin/reviews/moderation-requests/:requestId/{approve|reject}` — process salon-owner requests
+
+Salon owners can submit `POST /api/v1/vendor/reviews/:id/moderation-request` and inspect request history at `GET /api/v1/vendor/reviews/:id/moderation-requests`. Owners cannot change review status or visibility. Only `APPROVED` reviews with `PUBLIC` visibility contribute to public listings, counts, and ratings.
 - `PATCH /api/v1/staff/me/notifications/read-all` — mark all notifications as read
 - `GET /api/v1/staff/me/bank-details` — read bank details
 - `PATCH /api/v1/staff/me/bank-details` — update bank details

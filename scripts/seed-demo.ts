@@ -477,7 +477,7 @@ async function main() {
   for (let i = 0; i < customerBookings.length; i += 1) {
     const item = customerBookings[i];
     if (item.booking.status !== BookingStatus.DONE) continue;
-    await prisma.review.upsert({ where: { customerId_bookingId: { customerId: customer.id, bookingId: item.booking.id } }, update: { rating: 3 + (i % 3), comment: ["Excellent service", "Very professional", "Great haircut"][i % 3], status: "PUBLISHED" }, create: { customerId: customer.id, bookingId: item.booking.id, salonId: item.vendor.salon.id, branchId: item.branch?.id ?? null, staffId: item.staff.id, rating: 3 + (i % 3), comment: ["Excellent service", "Very professional", "Great haircut"][i % 3] } });
+    await prisma.review.upsert({ where: { customerId_bookingId: { customerId: customer.id, bookingId: item.booking.id } }, update: { rating: 3 + (i % 3), comment: ["Excellent service", "Very professional", "Great haircut"][i % 3], status: "APPROVED", visibility: "PUBLIC" }, create: { customerId: customer.id, bookingId: item.booking.id, salonId: item.vendor.salon.id, branchId: item.branch?.id ?? null, staffId: item.staff.id, rating: 3 + (i % 3), comment: ["Excellent service", "Very professional", "Great haircut"][i % 3], status: "APPROVED", visibility: "PUBLIC" } });
   }
 
   const wallet = await prisma.customerWallet.upsert({ where: { customerId: customer.id }, update: {}, create: { customerId: customer.id, currency: "INR", balance: 0 } });

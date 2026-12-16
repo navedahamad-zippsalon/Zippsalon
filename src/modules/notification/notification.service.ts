@@ -2,11 +2,15 @@ import { prisma } from "../../infrastructure/database/prisma";
 import { Prisma } from "@prisma/client";
 import { publishNotificationNew } from "../../infrastructure/realtime/slot-socket";
 import { MockPushProvider, PushProvider, PushMessage } from "./push-provider";
+import { languageFromDatabase, translationService, TranslationVariables } from "../i18n/i18n.translations";
 
 type NotifyInput = {
   type: string;
   title: string;
   body: string;
+  titleKey?: string;
+  bodyKey?: string;
+  variables?: TranslationVariables;
   data?: Record<string, unknown>;
   salonId?: string;
 };
@@ -20,27 +24,62 @@ export const notificationService = {
   async notify(userIds: string[], input: NotifyInput) {
     const uniqueUserIds = [...new Set(userIds)];
     if (!uniqueUserIds.length) return [];
-    const rows = await prisma.notification.createMany({
-      data: uniqueUserIds.map((userId) => ({
+    const users = input.titleKey || input.bodyKey
+      ? await prisma.user.findMany({
+        where: { id: { in: uniqueUserIds } },
+        select: { id: true, preferredLanguage: true },
+      })
+      : [];
+    const languageByUserId = new Map(users.map((user) => [user.id, languageFromDatabase(user.preferredLanguage)]));
+    const localized = uniqueUserIds.map((userId) => {
+      const language = languageByUserId.get(userId) ?? "en";
+      return {
         userId,
-        salonId: input.salonId ?? null,
-        type: input.type,
-        title: input.title,
-        body: input.body,
-        data: input.data ? (input.data as Prisma.JsonObject) : undefined,
-      })),
+        title: input.titleKey
+          ? translationService.translate(input.titleKey, language, input.variables, input.title)
+          : input.title,
+        body: input.bodyKey
+          ? translationService.translate(input.bodyKey, language, input.variables, input.body)
+          : input.body,
+      };
     });
-    const created = await prisma.notification.findMany({
-      where: {
-        userId: { in: uniqueUserIds },
-        type: input.type,
-        title: input.title,
-        body: input.body,
-        readAt: null,
-      },
-      orderBy: { createdAt: "desc" },
-      take: uniqueUserIds.length,
-    });
+    const groups = new Map<string, typeof localized>();
+    for (const recipient of localized) {
+      const key = JSON.stringify([recipient.title, recipient.body]);
+      const group = groups.get(key) ?? [];
+      group.push(recipient);
+      groups.set(key, group);
+    }
+
+    const created: Awaited<ReturnType<typeof prisma.notification.findMany>> = [];
+    let count = 0;
+    for (const recipients of groups.values()) {
+      const { title, body } = recipients[0];
+      const ids = recipients.map(({ userId }) => userId);
+      const rows = await prisma.notification.createMany({
+        data: recipients.map(({ userId }) => ({
+          userId,
+          salonId: input.salonId ?? null,
+          type: input.type,
+          title,
+          body,
+          data: input.data ? (input.data as Prisma.JsonObject) : undefined,
+        })),
+      });
+      count += rows.count;
+      created.push(...await prisma.notification.findMany({
+        where: {
+          userId: { in: ids },
+          type: input.type,
+          title,
+          body,
+          readAt: null,
+        },
+        orderBy: { createdAt: "desc" },
+        take: ids.length,
+      }));
+    }
+
     await Promise.all(uniqueUserIds.map(async (userId) => {
       const notification = created.find((row) => row.userId === userId);
       if (!notification) return;
@@ -61,13 +100,13 @@ export const notificationService = {
         pushProvider.send({
           userId,
           token: row.token,
-          title: input.title,
-          body: input.body,
+          title: notification.title,
+          body: notification.body,
           data: input.data,
         } satisfies PushMessage),
       ));
     }));
-    return { count: rows.count, notifications: created };
+    return { count, notifications: created };
   },
 
   async list(userId: string, unreadOnly: boolean, page: number, limit: number) {

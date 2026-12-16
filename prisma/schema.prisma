@@ -281,9 +281,33 @@ enum CouponVisibility {
 }
 
 enum ReviewStatus {
+  PENDING
+  APPROVED
   PUBLISHED
   HIDDEN
+  REJECTED
   DELETED
+}
+
+enum ReviewVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+enum ReviewModerationRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ReviewModerationAction {
+  APPROVE
+  HIDE
+  REJECT
+  RESTORE
+  SET_VISIBILITY
+  MODERATION_REQUEST_APPROVED
+  MODERATION_REQUEST_REJECTED
 }
 
 enum WalletTransactionType {
@@ -690,6 +714,8 @@ model User {
   staffProfilesAsUser   StaffProfile[]    @relation("StaffProfileUser")
   staffProfilesAsVendor StaffProfile[]    @relation("StaffProfileVendor")
   staffInvitationsSent  StaffInvitation[] @relation("StaffInvitationInviter")
+  staffApplicationsReviewed StaffApplication[] @relation("StaffApplicationReviewer")
+  staffApplicationHistory StaffApplicationHistory[] @relation("StaffApplicationHistoryActor")
   customerInvitationsSent CustomerInvitation[] @relation("CustomerInvitationInviter")
   customerInvitations    CustomerInvitation[] @relation("CustomerInvitationCustomer")
   createdExpenses       Expense[]         @relation("ExpenseCreatedBy")
@@ -701,6 +727,9 @@ model User {
 
   serviceCreated Service[] @relation("ServiceCreatedBy")
   serviceUpdated Service[] @relation("ServiceUpdatedBy")
+  serviceCategoriesCreated ServiceCategory[] @relation("ServiceCategoryCreatedBy")
+  serviceCategoriesUpdated ServiceCategory[] @relation("ServiceCategoryUpdatedBy")
+  ownedServiceCategories ServiceCategory[] @relation("ServiceCategoryVendor")
 
   salonCustomers                   SalonCustomer[]
   favoriteSalons                   CustomerFavoriteSalon[]
@@ -709,6 +738,11 @@ model User {
   couponRedemptions                CouponRedemption[]
   couponAssignments                CouponVendor[]
   reviews                          Review[]
+  moderationRequestedReviews      Review[]                       @relation("ReviewModerationRequestedBy")
+  moderatedReviews                Review[]                       @relation("ReviewModeratedBy")
+  reviewModerationRequests        ReviewModerationRequest[]      @relation("ReviewModerationRequestRequester")
+  reviewModerationRequestsReviewed ReviewModerationRequest[]     @relation("ReviewModerationRequestReviewer")
+  reviewModerationActions         ReviewModerationLog[]          @relation("ReviewModerationLogAdmin")
   wallet                           CustomerWallet?
   walletTransactions               WalletTransaction[]
   vendorWallet                     VendorWallet?
@@ -1050,6 +1084,7 @@ model Salon {
   couponAssignments                      CouponSalon[]
   branchCouponAssignments                CouponBranch[]
   reviews                                Review[]
+  reviewModerationRequests               ReviewModerationRequest[]
   advertisements                         Advertisement[]
   combos                                 Combo[]
   customers                              SalonCustomer[]
@@ -1098,6 +1133,8 @@ model Salon {
   branchBookingLinks                     SalonBookingLink[]              @relation("SalonBookingLinkBranch")
   staffInvitations                       StaffInvitation[]               @relation("StaffInvitationSalon")
   branchStaffInvitations                 StaffInvitation[]               @relation("StaffInvitationBranch")
+  staffApplications                      StaffApplication[]              @relation("StaffApplicationSalon")
+  branchStaffApplications                StaffApplication[]              @relation("StaffApplicationBranch")
   customerInvitations                    CustomerInvitation[]
   inventoryDailyReportSettings           InventoryDailyReportSetting[]
   inventoryDailyReportSettingsForBranch  InventoryDailyReportSetting[]   @relation("InventoryDailyReportSettingBranch")
@@ -1946,6 +1983,7 @@ model SalonStaff {
   billingInvoiceItems        BillingInvoiceItem[]
   leaveRequests              StaffLeaveRequest[]
   deductions                 StaffDeduction[]
+  applications               StaffApplication[]
 
   @@unique([userId, salonId])
   @@index([salonId, isActive, createdAt])
@@ -2037,6 +2075,15 @@ enum StaffInvitationStatus {
   REVOKED
 }
 
+enum StaffApplicationStatus {
+  DRAFT
+  SUBMITTED
+  PENDING_APPROVAL
+  CHANGES_REQUESTED
+  APPROVED
+  REJECTED
+}
+
 model StaffInvitation {
   id          String                @id @default(uuid())
   salonId     String
@@ -2062,11 +2109,59 @@ model StaffInvitation {
   invitedBy User                      @relation("StaffInvitationInviter", fields: [invitedById], references: [id], onDelete: Cascade)
   draft     StaffInvitationDraft?
   documents StaffInvitationDocument[]
+  application StaffApplication?
 
   @@index([salonId, status, createdAt])
   @@index([branchId, status])
   @@index([staffEmail])
   @@index([staffPhone])
+}
+
+model StaffApplication {
+  id                    String                 @id @default(uuid())
+  invitationId          String                 @unique
+  salonId               String
+  branchId              String?
+  status                StaffApplicationStatus @default(DRAFT)
+  data                  Json                   @default("{}")
+  staffId               String?
+  submittedAt           DateTime?
+  reviewedById          String?
+  reviewedAt            DateTime?
+  approvedAt            DateTime?
+  rejectedAt            DateTime?
+  rejectionReason       String?
+  changesRequestedReason String?
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  invitation StaffInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  salon      Salon           @relation("StaffApplicationSalon", fields: [salonId], references: [id], onDelete: Cascade)
+  branch     Salon?          @relation("StaffApplicationBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  staff      SalonStaff?     @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  reviewedBy User?           @relation("StaffApplicationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  history    StaffApplicationHistory[]
+
+  @@index([salonId, status, submittedAt])
+  @@index([branchId, status])
+  @@index([reviewedById, reviewedAt])
+}
+
+model StaffApplicationHistory {
+  id            String                 @id @default(uuid())
+  applicationId String
+  actorId       String?
+  previousStatus StaffApplicationStatus?
+  status        StaffApplicationStatus
+  reason        String?
+  data          Json?
+  createdAt     DateTime               @default(now())
+
+  application StaffApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  actor       User?            @relation("StaffApplicationHistoryActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([applicationId, createdAt])
+  @@index([actorId, createdAt])
 }
 
 model StaffInvitationDraft {
@@ -2574,13 +2669,27 @@ model StaffSlotBlock {
 }
 
 model ServiceCategory {
-  id       String  @id @default(uuid())
-  name     String  @unique
-  isActive Boolean @default(true)
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  vendorId    String?
+  createdById String?
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  vendor    User? @relation("ServiceCategoryVendor", fields: [vendorId], references: [id], onDelete: Restrict)
+  createdBy User? @relation("ServiceCategoryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy User? @relation("ServiceCategoryUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
   services             Service[]
   couponAssignments    CouponServiceCategory[]
   staffCommissionRules StaffCommissionRule[]
+
+  @@index([vendorId, isActive, name])
+  @@index([isActive, name])
 }
 
 model Service {
@@ -3084,18 +3193,75 @@ model Review {
   staffId    String?
   rating     Int
   comment    String?
-  status     ReviewStatus @default(PUBLISHED)
+  status     ReviewStatus @default(PENDING)
+  visibility ReviewVisibility @default(PUBLIC)
+  moderationReason       String?
+  moderationNotes        String?
+  moderationRequestedBy  String?
+  moderationRequestedAt  DateTime?
+  moderatedBy            String?
+  moderatedAt            DateTime?
   customer   User         @relation(fields: [customerId], references: [id], onDelete: Cascade)
   booking    Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   salon      Salon        @relation(fields: [salonId], references: [id], onDelete: Cascade)
   branch     Salon?       @relation("ReviewBranch", fields: [branchId], references: [id], onDelete: SetNull)
   staff      SalonStaff?  @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  moderationRequester User? @relation("ReviewModerationRequestedBy", fields: [moderationRequestedBy], references: [id], onDelete: SetNull)
+  moderator User? @relation("ReviewModeratedBy", fields: [moderatedBy], references: [id], onDelete: SetNull)
+  moderationRequests ReviewModerationRequest[]
+  moderationLogs ReviewModerationLog[]
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
 
   @@unique([customerId, bookingId])
   @@index([salonId, status])
+  @@index([salonId, status, visibility, createdAt])
   @@index([staffId, status])
+  @@index([customerId, createdAt])
+  @@index([status, createdAt])
+}
+
+model ReviewModerationRequest {
+  id              String                         @id @default(uuid())
+  reviewId        String
+  salonId         String
+  requestedById   String
+  reason          String
+  description     String?
+  status          ReviewModerationRequestStatus   @default(PENDING)
+  decisionReason  String?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  createdAt       DateTime                       @default(now())
+  updatedAt       DateTime                       @updatedAt
+
+  review      Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  salon       Salon  @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  requestedBy User   @relation("ReviewModerationRequestRequester", fields: [requestedById], references: [id], onDelete: Cascade)
+  reviewedBy  User?  @relation("ReviewModerationRequestReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([reviewId, createdAt])
+  @@index([salonId, status, createdAt])
+  @@index([status, createdAt])
+}
+
+model ReviewModerationLog {
+  id                 String                 @id @default(uuid())
+  reviewId           String
+  adminId            String
+  action             ReviewModerationAction
+  previousStatus     ReviewStatus?
+  newStatus          ReviewStatus?
+  previousVisibility ReviewVisibility?
+  newVisibility     ReviewVisibility?
+  reason             String?
+  createdAt          DateTime               @default(now())
+
+  review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  admin  User   @relation("ReviewModerationLogAdmin", fields: [adminId], references: [id], onDelete: Restrict)
+
+  @@index([reviewId, createdAt])
+  @@index([adminId, createdAt])
 }
 
 model CustomerWallet {

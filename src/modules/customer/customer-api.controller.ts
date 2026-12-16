@@ -128,8 +128,8 @@ const salonView = (salon: any, reviews?: { rating: number | null; reviewCount: n
   phone: salon.contacts?.find((contact: any) => contact.isPrimary)?.phone ?? salon.contacts?.[0]?.phone ?? null,
   whatsapp: salon.contacts?.find((contact: any) => contact.isWhatsapp)?.phone ?? null,
   website: null,
-  rating: reviews?.rating ?? salon.rating ?? null,
-  reviewCount: reviews?.reviewCount ?? salon.reviewCount ?? 0,
+  rating: reviews ? reviews.rating : null,
+  reviewCount: reviews?.reviewCount ?? 0,
   isOpen: salon.isActive,
 });
 const cancellationReasonFromNotes = (notes: string | null | undefined) =>
@@ -170,7 +170,7 @@ export async function home(req: Request, res: Response, next: NextFunction) {
       && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
     const [customer, nextBooking, categories, salons, topRated, posts, stories, favorites, upcomingBookings, pastBookings, cancelledBookings, advertisements, offers] = await Promise.all([
       prisma.user.findUnique({ where: { id: customerId }, select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true } }),
-      prisma.booking.findFirst({ where: { customerId, bookingDate: { gte: new Date() }, status: { notIn: ["CANCELLED", "NO_SHOW"] } }, orderBy: { bookingDate: "asc" }, include: { salon: { include: { images: true } }, branch: true, staff: { include: { user: true } }, services: { include: { service: true, combo: true } }, payments: true, reviews: { where: { customerId }, select: { id: true, rating: true, comment: true, createdAt: true }, take: 1 } } }),
+      prisma.booking.findFirst({ where: { customerId, bookingDate: { gte: new Date() }, status: { notIn: ["CANCELLED", "NO_SHOW"] } }, orderBy: { bookingDate: "asc" }, include: { salon: { include: { images: true } }, branch: true, staff: { include: { user: true } }, services: { include: { service: true, combo: true } }, payments: true, reviews: { where: { customerId, status: { not: "DELETED" } }, select: { id: true, rating: true, comment: true, createdAt: true }, take: 1 } } }),
       prisma.serviceCategory.findMany({ where: { isActive: true, services: { some: { isActive: true } } }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
       prisma.salon.findMany({ where: salonWhere, orderBy: { createdAt: "desc" }, skip: (page - 1) * limit, take: limit, select: publicSalonSelect }),
       listTopRatedSalons({ page: 1, limit: 3, includePagination: false, ...(validLocation ? { latitude, longitude } : {}) }),
@@ -193,9 +193,12 @@ export async function home(req: Request, res: Response, next: NextFunction) {
 export async function salonDetails(req: Request, res: Response, next: NextFunction) {
   try {
     const customerId = userId(req); const salonId = String(req.params.salonId);
-    const salon = await prisma.salon.findFirst({ where: { id: salonId, isActive: true }, select: { ...publicSalonSelect, branches: { where: { isActive: true }, select: publicSalonSelect }, services: { where: { isActive: true }, select: serviceSelect }, combos: { where: { isActive: true }, include: { items: { include: { service: true } } } }, staff: { where: { isActive: true }, select: publicStaffSelect }, feedPosts: { where: { status: "PUBLISHED" }, orderBy: { createdAt: "desc" }, take: 20, include: { media: true } }, feedStories: { where: { status: "PUBLISHED", expiresAt: { gt: new Date() } }, orderBy: { createdAt: "desc" }, include: { media: true } }, favoriteCustomers: { where: { customerId }, select: { id: true } }, bookings: { where: { customerId }, select: { id: true, status: true } }, reviews: { where: { status: "PUBLISHED" }, include: { customer: { select: { id: true, firstName: true, lastName: true } }, staff: { include: { user: { select: { firstName: true, lastName: true } } } } }, orderBy: { createdAt: "desc" } } } });
+    const salon = await prisma.salon.findFirst({ where: { id: salonId, isActive: true }, select: { ...publicSalonSelect, branches: { where: { isActive: true }, select: publicSalonSelect }, services: { where: { isActive: true }, select: serviceSelect }, combos: { where: { isActive: true }, include: { items: { include: { service: true } } } }, staff: { where: { isActive: true }, select: publicStaffSelect }, feedPosts: { where: { status: "PUBLISHED" }, orderBy: { createdAt: "desc" }, take: 20, include: { media: true } }, feedStories: { where: { status: "PUBLISHED", expiresAt: { gt: new Date() } }, orderBy: { createdAt: "desc" }, include: { media: true } }, favoriteCustomers: { where: { customerId }, select: { id: true } }, bookings: { where: { customerId }, select: { id: true, status: true } }, reviews: { where: { status: "APPROVED", visibility: "PUBLIC" }, include: { staff: { include: { user: { select: { firstName: true, lastName: true } } } } }, orderBy: { createdAt: "desc" } } } });
     if (!salon) return res.status(404).json({ success: false, message: "Salon not found" });
-    const reviewCount = salon.reviews.length; const rating = reviewCount ? salon.reviews.reduce((sum: number, review: any) => sum + review.rating, 0) / reviewCount : null;
+    const reviewSummaries = await publishedReviewSummaries([salon.id, ...salon.branches.map(({ id }) => id)]);
+    const salonReviewSummary = reviewSummaries.get(salon.id) ?? { rating: null, reviewCount: 0 };
+    const reviewCount = salonReviewSummary.reviewCount;
+    const rating = salonReviewSummary.rating;
     const branchModuleEnabled = await isBranchModuleEnabledForSalon(salon.id);
     const branchCatalog = branchModuleEnabled || !salon.branches.length
       ? { services: [], combos: [] }
@@ -203,7 +206,15 @@ export async function salonDetails(req: Request, res: Response, next: NextFuncti
         prisma.service.findMany({ where: { salonId: { in: salon.branches.map(({ id }) => id) }, isActive: true }, select: serviceSelect, orderBy: { name: "asc" } }),
         prisma.combo.findMany({ where: { salonId: { in: salon.branches.map(({ id }) => id) }, isActive: true }, include: { items: { include: { service: true } } } }),
       ]).then(([services, combos]) => ({ services, combos }));
-    return res.json({ success: true, data: { salon: { ...salonView(salon), rating, reviewCount }, branches: branchModuleEnabled ? salon.branches.map((branch) => salonView(branch)) : [], services: [...salon.services, ...branchCatalog.services], packages: [...salon.combos, ...branchCatalog.combos], staff: salon.staff.map((staff: any) => ({ ...staff, name: fullName(staff.user), avatar: null, designation: staff.role, specialization: null, rating: null, reviewCount: 0, services: [] })), gallery: salon.images, offers: await commerce.listCoupons(customerId, salonId), posts: salon.feedPosts, stories: salon.feedStories, reviews: salon.reviews, customerState: { isFavorite: salon.favoriteCustomers.length > 0, hasVisited: salon.bookings.some((booking: any) => booking.status === "DONE"), canReview: salon.bookings.some((booking: any) => booking.status === "DONE") } } });
+    const publicReviews = salon.reviews.map((review: any) => ({
+      id: review.id,
+      rating: review.rating,
+      comment: review.comment,
+      reviewText: review.comment,
+      createdAt: review.createdAt,
+      staff: review.staff ? { name: fullName(review.staff.user) } : null,
+    }));
+    return res.json({ success: true, data: { salon: { ...salonView(salon, salonReviewSummary), rating, reviewCount }, branches: branchModuleEnabled ? salon.branches.map((branch) => salonView(branch, reviewSummaries.get(branch.id) ?? { rating: null, reviewCount: 0 })) : [], services: [...salon.services, ...branchCatalog.services], packages: [...salon.combos, ...branchCatalog.combos], staff: salon.staff.map((staff: any) => ({ ...staff, name: fullName(staff.user), avatar: null, designation: staff.role, specialization: null, rating: null, reviewCount: 0, services: [] })), gallery: salon.images, offers: await commerce.listCoupons(customerId, salonId), posts: salon.feedPosts, stories: salon.feedStories, reviews: publicReviews, customerState: { isFavorite: salon.favoriteCustomers.length > 0, hasVisited: salon.bookings.some((booking: any) => booking.status === "DONE"), canReview: salon.bookings.some((booking: any) => booking.status === "DONE") } } });
   } catch (error) { next(error); }
 }
 
@@ -223,7 +234,7 @@ export async function topRatedSalons(req: Request, res: Response, next: NextFunc
   }
 }
 
-export async function favorites(req: Request, res: Response, next: NextFunction) { try { const rows = await prisma.customerFavoriteSalon.findMany({ where: { customerId: userId(req) }, orderBy: { createdAt: "desc" }, include: { salon: { select: publicSalonSelect } } }); return res.json({ success: true, data: rows.map((row: any) => ({ ...salonView(row.salon), favoritedAt: row.createdAt })) }); } catch (error) { next(error); } }
+export async function favorites(req: Request, res: Response, next: NextFunction) { try { const rows = await prisma.customerFavoriteSalon.findMany({ where: { customerId: userId(req) }, orderBy: { createdAt: "desc" }, include: { salon: { select: publicSalonSelect } } }); const summaries = await publishedReviewSummaries(rows.map((row) => row.salon.id)); return res.json({ success: true, data: rows.map((row: any) => ({ ...salonView(row.salon, summaries.get(row.salon.id) ?? { rating: null, reviewCount: 0 }), favoritedAt: row.createdAt })) }); } catch (error) { next(error); } }
 export async function addFavorite(req: Request, res: Response, next: NextFunction) { try { const salonId = String(req.params.salonId); const salon = await prisma.salon.findFirst({ where: { id: salonId, isActive: true }, select: { id: true } }); if (!salon) return res.status(404).json({ success: false, message: "Salon not found" }); const favorite = await prisma.customerFavoriteSalon.upsert({ where: { customerId_salonId: { customerId: userId(req), salonId } }, update: {}, create: { customerId: userId(req), salonId } }); return res.status(201).json({ success: true, data: favorite }); } catch (error) { next(error); } }
 export async function removeFavorite(req: Request, res: Response, next: NextFunction) { try { await prisma.customerFavoriteSalon.deleteMany({ where: { customerId: userId(req), salonId: String(req.params.salonId) } }); return res.json({ success: true, data: { removed: true } }); } catch (error) { next(error); } }
 
@@ -558,7 +569,7 @@ export async function products(req: Request, res: Response, next: NextFunction) 
     return send(res, items);
   } catch (e) { next(e); }
 }
-export async function bookings(req: Request, res: Response, next: NextFunction) { try { const customerId = userId(req); const rows = await prisma.booking.findMany({ where: { customerId, ...(req.query.salonId ? { salonId: String(req.query.salonId) } : {}) }, include: { salon: { include: { images: true } }, branch: true, staff: { include: { user: true } }, services: { include: { service: true, combo: true } }, payments: true, reviews: { where: { customerId, status: "PUBLISHED" }, select: { id: true, rating: true, comment: true, createdAt: true }, take: 1 } }, orderBy: { bookingDate: "desc" } }); return send(res, rows.map(bookingView)); } catch (e) { next(e); } }
+export async function bookings(req: Request, res: Response, next: NextFunction) { try { const customerId = userId(req); const rows = await prisma.booking.findMany({ where: { customerId, ...(req.query.salonId ? { salonId: String(req.query.salonId) } : {}) }, include: { salon: { include: { images: true } }, branch: true, staff: { include: { user: true } }, services: { include: { service: true, combo: true } }, payments: true, reviews: { where: { customerId, status: { not: "DELETED" } }, select: { id: true, rating: true, comment: true, createdAt: true }, take: 1 } }, orderBy: { bookingDate: "desc" } }); return send(res, rows.map(bookingView)); } catch (e) { next(e); } }
 export async function bookingDetails(req: Request, res: Response, next: NextFunction) {
   try {
     const user = (req as any).user as { userId: string; roles: string[] };
@@ -723,10 +734,7 @@ export async function verifyBookingPayment(req: Request, res: Response, next: Ne
 export async function cancelBooking(req: Request, res: Response, next: NextFunction) { try { const { reason } = customerBookingCancellationSchema.parse(req.body ?? {}); const booking = await prisma.booking.findFirst({ where: { id: String(req.params.id), customerId: userId(req) }, select: { id: true } }); if (!booking) return res.status(404).json({ success: false, message: "Booking not found" }); const result = await bookingService.cancelBooking(booking.id, reason); return send(res, result); } catch (e) { next(e); } }
 export async function customerCoupons(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.listCoupons(userId(req), req.query.salonId as string | undefined, req.query.serviceId as string | undefined, req.query.branchId as string | undefined, req.query.bookingAmount ? Number(req.query.bookingAmount) : undefined, req.query.vendorId as string | undefined)); } catch (e) { next(e); } }
 export async function validateCoupon(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.validateCoupon(userId(req), req.body)); } catch (e) { next(e); } }
-export async function customerReviews(req: Request, res: Response, next: NextFunction) { try { const result = req.query.staffId ? await commerce.reviewsForStaff(String(req.query.staffId)) : await commerce.reviewsForSalon(String(req.params.salonId)); return send(res, result); } catch (e) { next(e); } }
-export async function createCustomerReview(req: Request, res: Response, next: NextFunction) { try { return res.status(201).json({ success: true, data: await commerce.createReview(userId(req), req.body) }); } catch (e) { next(e); } }
-export async function updateCustomerReview(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.updateReview(userId(req), String(req.params.id), req.body)); } catch (e) { next(e); } }
-export async function deleteCustomerReview(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.deleteReview(userId(req), String(req.params.id))); } catch (e) { next(e); } }
+export async function customerReviews(req: Request, res: Response, next: NextFunction) { try { const staffId = req.params.staffId ?? req.query.staffId; const result = staffId ? await commerce.reviewsForStaff(String(staffId)) : await commerce.reviewsForSalon(String(req.params.salonId)); return send(res, result); } catch (e) { next(e); } }
 export async function customerWallet(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.wallet(userId(req))); } catch (e) { next(e); } }
 export async function customerWalletTransactions(req: Request, res: Response, next: NextFunction) { try { return send(res, await commerce.walletTransactions(userId(req))); } catch (e) { next(e); } }
 export async function customerWalletRedemptions(req: Request, res: Response, next: NextFunction) {

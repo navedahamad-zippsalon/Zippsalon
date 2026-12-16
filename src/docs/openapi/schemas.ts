@@ -95,7 +95,11 @@ export const openapiSchemas = {
     type: "object",
     properties: {
       id: { type: "string", format: "uuid" },
-      label: { type: "string", example: "Payment & Wallet" },
+      label: { type: "string", example: "भुगतान और वॉलेट" },
+      originalLabel: { type: "string", example: "Payment & Wallet" },
+      localizedLabel: { type: "string", example: "भुगतान और वॉलेट" },
+      key: { type: "string", example: "payment.wallet" },
+      translationKey: { type: "string", example: "payment.wallet" },
       icon: { type: "string", nullable: true, example: "WalletCards" },
       path: { type: "string", nullable: true, example: "/booking-finance" },
       parentId: { type: "string", format: "uuid", nullable: true },

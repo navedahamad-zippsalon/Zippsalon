@@ -10665,7 +10665,7 @@ export const openapiPaths: Record<string, any> = {
         "RBAC"
       ],
       "summary": "Get the authenticated user's effective menu tree",
-      "description": "Menus are filtered by effective role permissions and, for vendors and staff, active subscription entitlements, including enabled subscription features such as payment_wallet. A parent is included when it is authorized or at least one child is authorized. Each node includes its existing menuPermissions metadata. The response uses the project's existing label/path/menuPermissions/children shape.",
+      "description": "Menus are filtered by effective role permissions and active subscription entitlements. Every display label is localized for the resolved request language; originalLabel retains the database label and translationKey is a stable module-specific key. Menu IDs, parent relationships, menuPermissions, and filtering remain unchanged.",
       "parameters": [
         {
           "name": "sidebarOnly",

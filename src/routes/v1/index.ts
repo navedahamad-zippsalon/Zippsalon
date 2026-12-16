@@ -50,7 +50,7 @@ import { requireAnyPermissionOrRoles } from "../../common/middleware/permission.
 import { customerAvailabilityAliasQuerySchema } from "../../validators/customer-discovery";
 import { isPureCustomerUser } from "../../common/utils/role.util";
 import { directBookingOwnerRouter, directBookingPublicRouter } from "../../modules/direct-booking/direct-booking.routes";
-import { inviteRouter, staffInvitationRouter, staffOnboardingPublicRouter } from "../../modules/staff/staff-onboarding.routes";
+import { inviteRouter, staffApplicationRouter, staffInvitationRouter, staffOnboardingPublicRouter } from "../../modules/staff/staff-onboarding.routes";
 import customerInvitationRoutes from "../../modules/customer-invitations/customer-invitations.routes";
 import partnerOwnerRoutes from "../../modules/partner-owner/partner-owner.routes";
 import partnerCustomersRoutes from "../../modules/partner-customers/partner-customers.routes";
@@ -58,6 +58,7 @@ import notificationRoutes from "../../modules/notification/notification.routes";
 import deviceRoutes from "../../modules/notification/device.routes";
 import partnerBookingRoutes from "../../modules/partner-booking/partner-booking.routes";
 import paymentRoutes from "../../modules/payments/payment.routes";
+import { adminReviewRouter, customerReviewRouter, vendorReviewRouter } from "../../modules/reviews/review-management.routes";
 
 const router = Router();
 const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunction) => {
@@ -82,10 +83,12 @@ router.use("/devices", deviceRoutes);
 router.use("/partner/booking", partnerBookingRoutes);
 router.use("/invites", inviteRouter);
 router.use("/staff/invitations", staffInvitationRouter);
+router.use("/staff-applications", staffApplicationRouter);
 router.use("/staff/onboarding", staffOnboardingPublicRouter);
 router.use("/customer-invitations", customerInvitationRoutes);
 router.use("/customer/auth", customerAuthRoutes);
 router.use("/customer/referrals", customerReferralPublicRouter);
+router.use("/customer/reviews", customerReviewRouter);
 router.use("/", paymentRoutes);
 /**
  * @swagger
@@ -240,6 +243,7 @@ router.get("/me", authenticate, async (req, res) => {
 router.use("/salons", salonRoutes);
 router.use("/branches", branchDirectoryRouter);
 router.use("/admin", adminRoutes);
+router.use("/admin/reviews", adminReviewRouter);
 router.use("/staff", staffRoutes);
 router.use("/upload", uploadRoutes);
 router.use("/services", serviceRoutes);
@@ -257,6 +261,7 @@ router.use("/billing", billingRoutes);
 router.use("/coupons", authenticate, rejectCustomerAccount, couponManagementRoutes);
 router.use("/feed", feedRoutes);
 router.use("/vendor", vendorRoutes);
+router.use("/vendor/reviews", vendorReviewRouter);
 router.use("/vendors", vendorDirectoryRouter);
 router.use("/vendor", vendorRazorpayRouter);
 router.use("/generate", generativeRoutes);

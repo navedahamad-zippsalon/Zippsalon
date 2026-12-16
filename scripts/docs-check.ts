@@ -26,6 +26,7 @@ import deliveryConfigRoutes from '../src/modules/delivery/delivery-config.routes
 import communicationConfigRoutes from '../src/modules/config/communication-config.routes';
 import { bookingCommissionAdminRouter, bookingFinanceAdminRouter, bookingFinanceVendorRouter, bookingVendorWalletRouter } from '../src/modules/booking/booking-finance.routes';
 import trackingRoutes from '../src/modules/tracking/tracking.routes';
+import { adminReviewRouter, customerReviewRouter, vendorReviewRouter } from '../src/modules/reviews/review-management.routes';
 
 interface Endpoint {
   method: string;
@@ -74,11 +75,13 @@ function getAllAppEndpoints(): Endpoint[] {
     { prefix: '/api/v1/auth', router: authRoutes },
     { prefix: '/api/v1/customer/auth', router: customerAuthRoutes },
     { prefix: '/api/v1/customer', router: customerApiRoutes },
+    { prefix: '/api/v1/customer/reviews', router: customerReviewRouter },
     { prefix: '/api/v1/users', router: userRoutes },
     { prefix: '/api/v1/leads', router: leadRoutes },
     { prefix: '/api/v1/master', router: masterRoutes },
     { prefix: '/api/v1/salons', router: salonRoutes },
     { prefix: '/api/v1/admin', router: adminRoutes },
+    { prefix: '/api/v1/admin/reviews', router: adminReviewRouter },
     { prefix: '/api/v1/admin/whatsapp', router: whatsappAdminRoutes },
     { prefix: '/api/v1/staff', router: staffRoutes },
     { prefix: '/api/v1/upload', router: uploadRoutes },
@@ -93,6 +96,7 @@ function getAllAppEndpoints(): Endpoint[] {
     { prefix: '/api/v1/inventory', router: inventoryRoutes },
     { prefix: '/api/v1/feed', router: feedRoutes },
     { prefix: '/api/v1/vendor', router: vendorRoutes },
+    { prefix: '/api/v1/vendor/reviews', router: vendorReviewRouter },
     { prefix: '/api/v1/vendor', router: vendorRazorpayRouter },
     { prefix: '/api/v1/generate', router: generativeRoutes },
     { prefix: '/api/v1/rbac', router: rbacRoutes },

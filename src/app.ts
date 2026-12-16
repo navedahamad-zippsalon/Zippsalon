@@ -9,7 +9,7 @@ import v1Routes from "./routes/v1";
 import { setupSwagger } from "./config/swagger";
 import { requestContext } from "./common/middleware/request-context.middleware";
 import { webhook } from "./modules/subscription/subscription.controller";
-import { languageMiddleware } from "./modules/i18n/i18n.middleware";
+import { languageMiddleware, translationResponseMiddleware } from "./modules/i18n/i18n.middleware";
 
 const app = express();
 const trustedProxyIps = env.TRUSTED_PROXY_IPS?.split(",").map((ip) => ip.trim()).filter(Boolean);
@@ -78,6 +78,7 @@ app.use(
 setupSwagger(app);
 
 app.use("/api/v1", languageMiddleware);
+app.use("/api/v1", translationResponseMiddleware);
 app.use("/api/v1", v1Routes);
 
 app.use("/api", (req, res) => {

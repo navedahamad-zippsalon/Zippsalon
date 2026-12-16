@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const permissionAction = z.string().trim().regex(/^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/i);
+const permissionAction = z.string().trim().regex(/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/i);
 
 export const createManagedUserSchema = z.object({
     firstName: z.string().trim().min(2).max(100),

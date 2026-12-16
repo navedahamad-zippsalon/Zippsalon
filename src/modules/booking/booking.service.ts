@@ -1434,7 +1434,7 @@ export const bookingService = {
         },
         ...(customerId ? {
           reviews: {
-            where: { customerId, status: "PUBLISHED" },
+            where: { customerId },
             select: { id: true, rating: true, comment: true, createdAt: true },
             take: 1,
           },

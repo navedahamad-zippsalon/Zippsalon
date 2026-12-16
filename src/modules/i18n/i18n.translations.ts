@@ -1,9 +1,9 @@
 import logger from "../../infrastructure/logger/logger";
 
 export const supportedLanguages = [
-    { code: "en", name: "English", nativeName: "English", enabled: true },
-    { code: "hi", name: "Hindi", nativeName: "हिन्दी", enabled: true },
-    { code: "hi-Latn", name: "Hinglish", nativeName: "Hinglish", enabled: true },
+    { code: "en", name: "English", nativeName: "English", enabled: true, aliases: [] },
+    { code: "hi", name: "Hindi", nativeName: "हिन्दी", enabled: true, aliases: [] },
+    { code: "hi-Latn", name: "Hinglish", nativeName: "Hinglish", enabled: true, aliases: ["hinglish", "hi-en"] },
 ] as const;
 
 export type SupportedLanguage = typeof supportedLanguages[number]["code"];
@@ -195,6 +195,16 @@ const sharedTranslations = {
         "auth.otp_email_text": "Your Zippsalon verification code is {{code}}. It expires in 5 minutes.",
         "auth.otp_email_expiry": "It expires in 5 minutes.",
         "notification.appointment_confirmed": "Your appointment has been confirmed. We look forward to serving you.",
+        "notification.staff_inactive_title": "Staff member is inactive",
+        "notification.staff_inactive_body": "{{staff}} is inactive — remaining slots today are hidden from booking.",
+        "notification.staff_application_submitted_title": "New staff application",
+        "notification.staff_application_submitted_body": "{{staff}} submitted a staff application for review.",
+        "notification.staff_application_approved_title": "Staff application approved",
+        "notification.staff_application_approved_body": "Your application was approved. You can now sign in to ZippSalon.",
+        "notification.staff_application_rejected_title": "Staff application rejected",
+        "notification.staff_application_rejected_body": "Your application was rejected. Reason: {{reason}}",
+        "notification.staff_application_changes_title": "Staff application needs changes",
+        "notification.staff_application_changes_body": "Please update your application. Requested changes: {{reason}}",
         "navigation.save_changes": "Save Changes",
         "navigation.delete_customer": "Delete Customer",
         "language.updated": "Language preference updated successfully.",
@@ -270,6 +280,14 @@ const sharedTranslations = {
         "referral.limit_reached": "इस कैंपेन की रेफ़रल सीमा पूरी हो गई है।",
         "referral.budget_exceeded": "रेफ़रल कैंपेन का बजट पूरा हो गया है।",
         "referral.settings_conflict": "रेफ़रल सेटिंग्स मौजूदा कैंपेन से मेल नहीं खातीं।",
+        "coupon.invalid_code": "कूपन कोड में 3 से 30 अक्षर होने चाहिए और इसमें केवल बड़े अक्षर, अंक, अंडरस्कोर या हाइफ़न हो सकते हैं।",
+        "coupon.code_exists": "इस कोड वाला कूपन इस मालिक के लिए पहले से मौजूद है।",
+        "coupon.code_locked": "इस कूपन का उपयोग हो चुका है। इसका नाम बदलने के बजाय नया कूपन बनाएं।",
+        "coupon.deleted": "यह कूपन हटाया जा चुका है और इसे बदला या फिर से सक्रिय नहीं किया जा सकता।",
+        "coupon.usage_limit_below_used": "उपयोग की सीमा अब तक हुए उपयोग से कम नहीं हो सकती।",
+        "discount.exceeds_total": "छूट इनवॉइस के उप-योग से अधिक नहीं हो सकती।",
+        "discount.exceeds_limit": "छूट सैलून की बिल छूट सीमा से अधिक है।",
+        "discount.reason_required": "छूट का कारण देना आवश्यक है।",
         "wallet.redemption_settings_updated": "वॉलेट रिडेम्प्शन सेटिंग्स सफलतापूर्वक अपडेट की गईं।",
         "wallet.adjustment_created": "वॉलेट समायोजन सफलतापूर्वक दर्ज किया गया।",
         "wallet.redeemed": "वॉलेट राशि सफलतापूर्वक रिडीम की गई।",
@@ -406,6 +424,16 @@ const sharedTranslations = {
         "auth.otp_email_text": "आपका Zippsalon सत्यापन कोड {{code}} है। इसकी अवधि 5 मिनट है।",
         "auth.otp_email_expiry": "इसकी अवधि 5 मिनट है।",
         "notification.appointment_confirmed": "आपकी अपॉइंटमेंट की पुष्टि हो गई है। हमें आपकी सेवा करने की प्रतीक्षा रहेगी।",
+        "notification.staff_inactive_title": "स्टाफ सदस्य निष्क्रिय है",
+        "notification.staff_inactive_body": "{{staff}} निष्क्रिय हैं — आज के बाकी समय स्लॉट बुकिंग के लिए उपलब्ध नहीं हैं।",
+        "notification.staff_application_submitted_title": "स्टाफ का नया आवेदन",
+        "notification.staff_application_submitted_body": "{{staff}} ने समीक्षा के लिए स्टाफ आवेदन जमा किया है।",
+        "notification.staff_application_approved_title": "स्टाफ आवेदन स्वीकृत",
+        "notification.staff_application_approved_body": "आपका आवेदन स्वीकृत हो गया है। अब आप ZippSalon में साइन इन कर सकते हैं।",
+        "notification.staff_application_rejected_title": "स्टाफ आवेदन अस्वीकृत",
+        "notification.staff_application_rejected_body": "आपका आवेदन अस्वीकृत कर दिया गया है। कारण: {{reason}}",
+        "notification.staff_application_changes_title": "स्टाफ आवेदन में बदलाव आवश्यक",
+        "notification.staff_application_changes_body": "कृपया अपने आवेदन में बदलाव करें। अनुरोधित बदलाव: {{reason}}",
         "navigation.save_changes": "बदलाव सेव करें",
         "navigation.delete_customer": "ग्राहक हटाएं",
         "language.updated": "भाषा की प्राथमिकता सफलतापूर्वक अपडेट की गई।",
@@ -481,6 +509,14 @@ const sharedTranslations = {
         "referral.limit_reached": "Is campaign ki referral limit poori ho gayi hai.",
         "referral.budget_exceeded": "Referral campaign ka budget poora ho gaya hai.",
         "referral.settings_conflict": "Referral settings current campaign ke saath match nahi karti hain.",
+        "coupon.invalid_code": "Coupon code mein 3 se 30 characters hone chahiye aur sirf capital letters, numbers, underscores ya hyphens use karein.",
+        "coupon.code_exists": "Is owner ke liye yeh coupon code pehle se maujood hai.",
+        "coupon.code_locked": "Yeh coupon use ho chuka hai. Iska naam badalne ke bajay naya coupon banayein.",
+        "coupon.deleted": "Yeh coupon delete ho chuka hai aur ise update ya reactivate nahi kar sakte.",
+        "coupon.usage_limit_below_used": "Usage limit, ab tak ke uses se kam nahi ho sakti.",
+        "discount.exceeds_total": "Discount invoice subtotal se zyada nahi ho sakta.",
+        "discount.exceeds_limit": "Discount salon ki bill discount limit se zyada hai.",
+        "discount.reason_required": "Discount ka reason dena zaroori hai.",
         "wallet.redemption_settings_updated": "Wallet redemption settings successfully update ho gayi hain.",
         "wallet.adjustment_created": "Wallet adjustment successfully record ho gaya hai.",
         "wallet.redeemed": "Wallet amount successfully redeem ho gaya hai.",
@@ -617,6 +653,16 @@ const sharedTranslations = {
         "auth.otp_email_text": "Aapka Zippsalon verification code {{code}} hai. Yeh 5 minutes mein expire ho jayega.",
         "auth.otp_email_expiry": "Yeh 5 minutes mein expire ho jayega.",
         "notification.appointment_confirmed": "Aapki appointment confirm ho gayi hai. Hum aapki service karne ka intezar kar rahe hain.",
+        "notification.staff_inactive_title": "Staff member inactive hain",
+        "notification.staff_inactive_body": "{{staff}} inactive hain — aaj ke baaki slots booking ke liye hidden hain.",
+        "notification.staff_application_submitted_title": "Staff ka naya application",
+        "notification.staff_application_submitted_body": "{{staff}} ne review ke liye staff application submit kiya hai.",
+        "notification.staff_application_approved_title": "Staff application approve ho gaya hai",
+        "notification.staff_application_approved_body": "Aapka application approve ho gaya hai. Ab aap ZippSalon mein sign in kar sakte hain.",
+        "notification.staff_application_rejected_title": "Staff application reject ho gaya hai",
+        "notification.staff_application_rejected_body": "Aapka application reject ho gaya hai. Reason: {{reason}}",
+        "notification.staff_application_changes_title": "Staff application mein changes chahiye",
+        "notification.staff_application_changes_body": "Please apna application update karein. Requested changes: {{reason}}",
         "navigation.save_changes": "Changes Save Karein",
         "navigation.delete_customer": "Customer Delete Karein",
         "language.updated": "Language successfully change ho gayi hai.",
@@ -806,14 +852,50 @@ const translations: Record<SupportedLanguage, TranslationMap> = {
     },
 };
 
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const exactEnglishMessageKeys = new Map<string, string>();
+const templatedEnglishMessages: { key: string; pattern: RegExp; variables: string[] }[] = [];
+
+for (const [key, message] of Object.entries(translations.en)) {
+    const placeholders = [...message.matchAll(/\{\{([a-zA-Z0-9_.-]+)\}\}/g)];
+    if (!placeholders.length) {
+        if (!exactEnglishMessageKeys.has(message)) exactEnglishMessageKeys.set(message, key);
+        continue;
+    }
+
+    const variables = placeholders.map((placeholder) => placeholder[1]);
+    let cursor = 0;
+    let pattern = "^";
+    for (const placeholder of placeholders) {
+        const index = placeholder.index ?? 0;
+        pattern += escapeRegExp(message.slice(cursor, index)) + "([\\s\\S]*?)";
+        cursor = index + placeholder[0].length;
+    }
+    pattern += escapeRegExp(message.slice(cursor)) + "$";
+    templatedEnglishMessages.push({ key, pattern: new RegExp(pattern), variables });
+}
+
+export const translateKnownMessage = (
+    language: SupportedLanguage,
+    message: string,
+): string | undefined => {
+    const exactKey = exactEnglishMessageKeys.get(message);
+    if (exactKey) return translate(language, exactKey);
+
+    for (const { key, pattern, variables } of templatedEnglishMessages) {
+        const matches = pattern.exec(message);
+        if (!matches) continue;
+        const values = Object.fromEntries(variables.map((name, index) => [name, matches[index + 1]]));
+        return translate(language, key, undefined, values);
+    }
+    return undefined;
+};
+
 export const languageFromDatabase = (language: string | null | undefined): SupportedLanguage =>
     normalizeSupportedLanguage(language) ?? "en";
 
 export const languageToDatabase = (language: SupportedLanguage): "en" | "hi" | "hi_en" =>
     language === "hi-Latn" ? "hi_en" : language;
-
-export const isSupportedLanguage = (value: unknown): value is SupportedLanguage =>
-    typeof value === "string" && supportedLanguages.some(({ code }) => code === value);
 
 export const normalizeSupportedLanguage = (value: unknown): SupportedLanguage | undefined => {
     if (typeof value !== "string") return undefined;
@@ -822,6 +904,8 @@ export const normalizeSupportedLanguage = (value: unknown): SupportedLanguage | 
     if (
         language === "hi-latn"
         || language.startsWith("hi-latn-")
+        || language === "hinglish"
+        || language.startsWith("hinglish-")
         || language === "hi-en"
         || language === "hi_en"
     ) {
@@ -830,6 +914,9 @@ export const normalizeSupportedLanguage = (value: unknown): SupportedLanguage | 
     if (language === "hi" || language.startsWith("hi-")) return "hi";
     return undefined;
 };
+
+export const isSupportedLanguage = (value: unknown): value is SupportedLanguage =>
+    normalizeSupportedLanguage(value) !== undefined;
 
 export const translate = (
     language: SupportedLanguage,

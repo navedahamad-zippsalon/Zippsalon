@@ -261,6 +261,8 @@ test("nearby salon cursors paginate across radius bands with consistent totals a
   prisma.$queryRaw = async (rawQuery) => {
     if (rawQuery.sql.includes("AS vendor_id")) return [];
     assert.doesNotMatch(rawQuery.sql, /\bOFFSET\b/);
+    assert.match(rawQuery.sql, /review\."status" = 'APPROVED'/);
+    assert.match(rawQuery.sql, /review\."visibility" = 'PUBLIC'/);
     return queryRows.shift();
   };
   try {

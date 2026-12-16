@@ -62,11 +62,32 @@ export const serviceInventoryMappingParamsSchema = z.object({
 });
 
 export const createCategorySchema = z.object({
-    name: z.string().min(2, "Category name must be at least 2 characters"),
+    name: z.string().trim().min(2, "Category name must be at least 2 characters").max(120),
+    description: z.string().trim().max(1000).nullable().optional(),
+    imageUrl: z.string().url().nullable().optional(),
     isActive: z.boolean().optional(),
-}).passthrough();
+    salonId: z.string().uuid().optional(),
+});
 
 export const updateCategorySchema = createCategorySchema.partial();
+
+export const serviceCategoryListSchema = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(10),
+    search: z.string().trim().max(120).optional(),
+    status: z.preprocess(
+        (status) => typeof status === "string" ? status.toLowerCase() : status,
+        z.enum(["active", "inactive"]).transform((status): "ACTIVE" | "INACTIVE" =>
+            status === "active" ? "ACTIVE" : "INACTIVE"),
+    ).optional(),
+    type: z.preprocess(
+        (type) => typeof type === "string" ? type.toLowerCase() : type,
+        z.enum(["global", "vendor"]),
+    ).optional(),
+    sortBy: z.enum(["name", "createdAt", "updatedAt", "isActive"]).default("name"),
+    sortOrder: z.enum(["asc", "desc"]).default("asc"),
+    salonId: z.string().uuid().optional(),
+});
 
 const servicePayloadSchema = z.object({
     name: z.string().min(2, "Service name must be at least 2 characters"),

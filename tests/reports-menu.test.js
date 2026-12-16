@@ -32,6 +32,9 @@ async function request(path, token, options = {}) {
   return { status: response.status, body: await response.json().catch(() => null) };
 }
 
+const getByOriginalLabel = (menus, label) =>
+  menus.find((menu) => (menu.originalLabel ?? menu.label) === label);
+
 test.before(async () => {
   // Ensure seed is in place
   await seedReportsMenuAndPermissions();
@@ -74,7 +77,7 @@ test("GET /api/v1/rbac/menus - Admin receives report entries for every report", 
   assert.equal(body.success, true);
   assert.ok(Array.isArray(body.data));
 
-  const reportsMenu = body.data.find((m) => m.label === "Reports & Analytics");
+  const reportsMenu = getByOriginalLabel(body.data, "Reports & Analytics");
   assert.ok(reportsMenu, "Reports & Analytics parent menu must be present for Admin");
   assert.equal(reportsMenu.path, "/reports-analytics");
   assert.equal(reportsMenu.order, 14);
@@ -92,13 +95,44 @@ test("GET /api/v1/rbac/menus - Vendor receives only entitled report entries", as
   assert.equal(body.success, true);
   assert.ok(Array.isArray(body.data));
 
-  const reportsMenu = body.data.find((m) => m.label === "Reports & Analytics");
+  const reportsMenu = getByOriginalLabel(body.data, "Reports & Analytics");
   assert.ok(reportsMenu, "Reports & Analytics parent menu must be present for Vendor");
   assert.equal(reportsMenu.path, "/reports-analytics");
   assert.ok(Array.isArray(reportsMenu.children));
   assert.ok(!reportsMenu.children.some((menu) => menu.path === "/reports/subscriptions"), "Subscriptions reports are admin-only");
   assert.ok(reportsMenu.children.every((menu) => menu.path.startsWith("/reports/")), "Report entries must use report routes");
 
+});
+
+test("RBAC menus localize parent and submenu labels by module without changing permissions", async () => {
+  const [hindi, hinglish, myMenu, accessMatrix] = await Promise.all([
+    request("/api/v1/rbac/menus", adminToken, { headers: { "Accept-Language": "hi" } }),
+    request("/api/v1/rbac/menus", adminToken, { headers: { "Accept-Language": "hinglish" } }),
+    request("/api/v1/access-control/my-menu", adminToken, { headers: { "Accept-Language": "hi" } }),
+    request("/api/v1/rbac/me", adminToken, { headers: { "Accept-Language": "hi" } }),
+  ]);
+  assert.equal(hindi.status, 200);
+  assert.equal(hinglish.status, 200);
+  assert.equal(myMenu.status, 200);
+  assert.equal(accessMatrix.status, 200);
+
+  const hindiReports = getByOriginalLabel(hindi.body.data, "Reports & Analytics");
+  const hindiInventory = hindi.body.data.find((menu) => menu.path === "/inventory");
+  const hindiWhatsapp = hindi.body.data.find((menu) => menu.path === "/whatsapp");
+  const hindiPayments = getByOriginalLabel(hindi.body.data, "Payment & Wallet");
+  assert.equal(hindiReports.label, "रिपोर्ट और विश्लेषण");
+  assert.equal(hindiReports.children.find((menu) => menu.path === "/reports/staff-performance").label, "कर्मचारी प्रदर्शन");
+  assert.equal(hindiInventory.children.find((menu) => menu.path === "/inventory/categories").translationKey, "inventory.categories");
+  assert.equal(hindiWhatsapp.children.find((menu) => menu.path === "/whatsapp/connections").label, "कनेक्शन");
+  assert.equal(hindiPayments.label, "भुगतान और वॉलेट");
+  assert.ok(hindiPayments.id);
+  assert.ok(hindiPayments.menuPermissions.length > 0);
+
+  const hinglishReports = getByOriginalLabel(hinglish.body.data, "Reports & Analytics");
+  assert.equal(hinglishReports.label, "Reports aur Analytics");
+  assert.equal(hinglishReports.children.find((menu) => menu.path === "/reports/inventory/low-stock").label, "Stock Kam Hai");
+  assert.equal(myMenu.body.data.find((menu) => menu.path === "/inventory").label, "इन्वेंटरी");
+  assert.equal(accessMatrix.body.data.menus.find((menu) => menu.path === "/inventory").label, "इन्वेंटरी");
 });
 
 test("Available reports omit modules disabled by the vendor subscription", async (t) => {
@@ -241,7 +275,7 @@ test("GET /api/v1/rbac/menus scopes vendor finance pages to the authorized Vendo
   assert.equal(admin.status, 200);
   assert.equal(vendor.status, 200);
 
-  const adminFinance = admin.body.data.find((menu) => menu.label === "Payment & Wallet");
+  const adminFinance = getByOriginalLabel(admin.body.data, "Payment & Wallet");
   assert.ok(adminFinance, "Admin should retain the administrative Payment & Wallet parent");
   const adminPaths = adminFinance.children.map((menu) => menu.path);
   assert.ok(!adminPaths.includes("/vendor/finance/wallet"));
@@ -252,7 +286,7 @@ test("GET /api/v1/rbac/menus scopes vendor finance pages to the authorized Vendo
   assert.ok(adminPaths.includes("/booking/commission/dashboard"));
   assert.ok(adminPaths.includes("/booking/commission/settlements"));
 
-  const vendorFinance = vendor.body.data.find((menu) => menu.label === "Payment & Wallet");
+  const vendorFinance = getByOriginalLabel(vendor.body.data, "Payment & Wallet");
   assert.ok(vendorFinance, "The entitled Vendor should receive the Payment & Wallet parent");
   const vendorPaths = vendorFinance.children.map((menu) => menu.path);
   assert.ok(!vendorPaths.includes("/payment-wallet/overview"));
@@ -290,7 +324,7 @@ test("GET /api/v1/rbac/menus scopes vendor finance pages to the authorized Vendo
     await cacheInvalidate("rbac:perms:*");
 
     const restricted = await request("/api/v1/rbac/menus", vendorToken);
-    const restrictedFinance = restricted.body.data.find((menu) => menu.label === "Payment & Wallet");
+    const restrictedFinance = getByOriginalLabel(restricted.body.data, "Payment & Wallet");
     assert.ok(restrictedFinance);
     assert.ok(restrictedFinance.children.some((menu) => menu.path === "/vendor/finance/wallet"));
     assert.ok(!restrictedFinance.children.some((menu) => menu.path === "/vendor/finance/payout-account"));
@@ -433,7 +467,7 @@ test("Permission Revocation & Restoration - Vendor menu follows Access Control",
     // Revoke each source to verify that the menu follows effective RBAC.
     const resRevoked = await request("/api/v1/rbac/menus", vendorToken);
     assert.equal(resRevoked.status, 200);
-    const hiddenMenu = resRevoked.body.data.find((m) => m.label === "Reports & Analytics");
+    const hiddenMenu = getByOriginalLabel(resRevoked.body.data, "Reports & Analytics");
     assert.equal(hiddenMenu, undefined, "Reports & Analytics must be hidden when all report grants are revoked");
   } finally {
     await seedReportsMenuAndPermissions();
@@ -457,7 +491,7 @@ test("Permission Revocation & Restoration - Vendor menu follows Access Control",
 
   const resRestored = await request("/api/v1/rbac/menus", vendorToken);
   assert.equal(resRestored.status, 200);
-  const restoredMenu = resRestored.body.data.find((m) => m.label === "Reports & Analytics");
+  const restoredMenu = getByOriginalLabel(resRestored.body.data, "Reports & Analytics");
   assert.ok(restoredMenu, "Reports & Analytics must be visible again after restoring permissions");
   assert.ok(Array.isArray(restoredMenu.children));
 });

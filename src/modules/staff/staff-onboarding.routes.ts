@@ -12,14 +12,24 @@ import {
   staffInvitationDraftSchema,
   staffInvitationDraftSchema as staffOnboardingDraftSchema,
   inviteCodeRequestSchema,
+  staffApplicationApproveSchema,
+  staffApplicationDocumentParamsSchema,
+  staffApplicationListSchema,
+  staffApplicationReviewReasonSchema,
+  staffInvitationResendSchema,
 } from "../../validators/staff-onboarding";
 import { staffOnboardingService } from "./staff-onboarding.service";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 
 const sendError = (res: Response, error: any) => {
   const status = Number(error?.status);
-  if (status >= 400 && status < 500 && typeof error?.code === "string") {
-    return res.status(status).json({ success: false, code: error.code, message: error.message || "Unable to complete staff onboarding." });
+  if (status >= 400 && status < 500) {
+    return res.status(status).json({
+      success: false,
+      code: typeof error?.code === "string" ? error.code : "STAFF_ONBOARDING_REQUEST_REJECTED",
+      message: error.message || "Unable to complete staff onboarding.",
+      data: null,
+    });
   }
   logger.error("staff_onboarding_request_failed", {
     code: error?.code,
@@ -30,6 +40,7 @@ const sendError = (res: Response, error: any) => {
     success: false,
     code: "STAFF_ONBOARDING_FAILED",
     message: "Unable to complete staff onboarding.",
+    data: null,
   });
 };
 
@@ -88,21 +99,200 @@ const validateInviteCodeHandler = async (req: any, res: Response) => {
   try { res.json({ success: true, message: "Invitation code is valid", data: await staffOnboardingService.validateGuestInvitation(req.body.inviteCode) }); } catch (error) { sendError(res, error); }
 };
 const acceptInviteCodeHandler = async (req: any, res: Response) => {
-  try { res.status(201).json({ success: true, message: "Invitation accepted successfully", data: await staffOnboardingService.submitGuestOnboarding(req.body.inviteCode) }); } catch (error) { sendError(res, error); }
+  try { res.status(201).json({ success: true, message: "Staff application submitted successfully and is pending approval", data: await staffOnboardingService.submitGuestOnboarding(req.body.inviteCode) }); } catch (error) { sendError(res, error); }
 };
 const revokeInvitationHandler = async (req: any, res: Response) => {
   try { res.json({ success: true, data: await staffOnboardingService.revokeInvitation(req.user, String(req.params.id)) }); } catch (error) { sendError(res, error); }
 };
 
+/**
+ * @swagger
+ * /api/v1/staff/invitations:
+ *   post:
+ *     summary: Create a staff invitation and generate its link and code
+ *     tags: [Staff Invitations]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               branchId: { type: string, format: uuid }
+ *               staffName: { type: string }
+ *               email: { type: string, format: email }
+ *               phone: { type: string }
+ *               expiresInHours: { type: integer, minimum: 1, maximum: 720 }
+ *               sendEmail: { type: boolean, default: false }
+ *               sendWhatsApp: { type: boolean, default: false }
+ *               whatsAppConnectionId: { type: string, format: uuid }
+ *               whatsAppTemplateId: { type: string, format: uuid }
+ *     responses:
+ *       201: { description: Invitation link, code, copy link, and channel delivery statuses }
+ *       400: { description: Invalid salon or branch details }
+ *       403: { description: Staff invitation permission required }
+ */
 staffInvitationRouter.post("/", authorizeRoles("VENDOR", "STAFF", "ADMIN", "SUPER_ADMIN"), generatePermission(), validate({ body: staffInvitationCreateSchema }), generateInvitationHandler);
 staffInvitationRouter.get("/", invitationManagerRoles(), readPermission(), validate({ query: staffInvitationListSchema }), listInvitationsHandler);
 staffInvitationRouter.get("/:id", invitationManagerRoles(), readPermission(), validate({ params: uuidParam("id") }), async (req: any, res: Response) => {
   try { res.json({ success: true, data: await staffOnboardingService.getInvitation(req.user, String(req.params.id)) }); } catch (error) { sendError(res, error); }
 });
-staffInvitationRouter.post("/:id/resend", invitationManagerRoles(), requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), async (req: any, res: Response) => {
-  try { res.json({ success: true, data: await staffOnboardingService.resendInvitation(req.user, String(req.params.id)) }); } catch (error) { sendError(res, error); }
+staffInvitationRouter.post("/:id/resend", invitationManagerRoles(), requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: staffInvitationResendSchema }), async (req: any, res: Response) => {
+  try { res.json({ success: true, data: await staffOnboardingService.resendInvitation(req.user, String(req.params.id), req.body) }); } catch (error) { sendError(res, error); }
 });
 staffInvitationRouter.delete("/:id", invitationManagerRoles(), revokePermission(), validate({ params: uuidParam("id") }), revokeInvitationHandler);
+
+export const staffApplicationRouter = Router();
+staffApplicationRouter.use(authenticate, authorizeRoles("VENDOR", "ADMIN", "SUPER_ADMIN"));
+const applicationReadPermission = () => requirePermissionOrRoles("staff.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN");
+const applicationEditPermission = () => requirePermissionOrRoles("staff.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN");
+const applicationApprovePermission = () => requirePermissionOrRoles("staff.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN");
+
+/**
+ * @swagger
+ * /api/v1/staff-applications:
+ *   get:
+ *     summary: List staff applications for salons owned by the authenticated user
+ *     tags: [Staff Applications]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: status, schema: { type: string, enum: [DRAFT, SUBMITTED, PENDING_APPROVAL, CHANGES_REQUESTED, APPROVED, REJECTED] } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *     responses:
+ *       200: { description: Staff applications and pagination metadata }
+ *       401: { description: Authentication required }
+ *       403: { description: Staff application review permission required }
+ */
+staffApplicationRouter.get("/", applicationReadPermission(), validate({ query: staffApplicationListSchema }), async (req: any, res: Response) => {
+  try { res.json({ success: true, data: await staffOnboardingService.listApplications(req.user, req.query) }); } catch (error) { sendError(res, error); }
+});
+
+/**
+ * @swagger
+ * /api/v1/staff-applications/{id}:
+ *   get:
+ *     summary: Get a staff application with its submission history and documents
+ *     tags: [Staff Applications]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Complete application details }
+ *       403: { description: Application belongs to another salon }
+ *       404: { description: Application not found }
+ */
+staffApplicationRouter.get("/:id", applicationReadPermission(), validate({ params: uuidParam("id") }), async (req: any, res: Response) => {
+  try { res.json({ success: true, data: await staffOnboardingService.getApplication(req.user, String(req.params.id)) }); } catch (error) { sendError(res, error); }
+});
+
+staffApplicationRouter.get("/:id/documents/:documentId", applicationReadPermission(), validate({ params: staffApplicationDocumentParamsSchema }), async (req: any, res: Response) => {
+  try {
+    const file = await staffOnboardingService.getApplicationDocument(req.user, String(req.params.id), String(req.params.documentId));
+    res.type(file.mimeType).download(file.filePath, file.fileName, (error) => {
+      if (error && !res.headersSent) sendError(res, error);
+    });
+  } catch (error) { sendError(res, error); }
+});
+
+/**
+ * @swagger
+ * /api/v1/staff-applications/{id}/approve:
+ *   post:
+ *     summary: Approve an application and activate the staff member atomically
+ *     tags: [Staff Applications]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               staffRoleId: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Application approved and staff activated }
+ *       400: { description: Invalid application data or staff role }
+ *       409: { description: Application is not awaiting approval }
+ */
+staffApplicationRouter.post("/:id/approve", applicationApprovePermission(), validate({ params: uuidParam("id"), body: staffApplicationApproveSchema }), async (req: any, res: Response) => {
+  try {
+    res.json({
+      success: true,
+      message: "Staff application approved successfully",
+      data: await staffOnboardingService.reviewApplication(req.user, String(req.params.id), "APPROVE", req.body),
+    });
+  } catch (error) { sendError(res, error); }
+});
+
+/**
+ * @swagger
+ * /api/v1/staff-applications/{id}/reject:
+ *   post:
+ *     summary: Reject a staff application with a mandatory reason
+ *     tags: [Staff Applications]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [reason]
+ *             properties:
+ *               reason: { type: string, minLength: 1, maxLength: 2000 }
+ *     responses:
+ *       200: { description: Application rejected }
+ *       400: { description: Rejection reason is required }
+ */
+staffApplicationRouter.post("/:id/reject", applicationEditPermission(), validate({ params: uuidParam("id"), body: staffApplicationReviewReasonSchema }), async (req: any, res: Response) => {
+  try {
+    res.json({
+      success: true,
+      message: "Staff application rejected",
+      data: await staffOnboardingService.reviewApplication(req.user, String(req.params.id), "REJECT", req.body),
+    });
+  } catch (error) { sendError(res, error); }
+});
+
+/**
+ * @swagger
+ * /api/v1/staff-applications/{id}/request-changes:
+ *   post:
+ *     summary: Request changes to a staff application with a mandatory explanation
+ *     tags: [Staff Applications]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [reason]
+ *             properties:
+ *               reason: { type: string, minLength: 1, maxLength: 2000 }
+ *     responses:
+ *       200: { description: Application reopened for corrections }
+ *       400: { description: Explanation is required }
+ */
+staffApplicationRouter.post("/:id/request-changes", applicationEditPermission(), validate({ params: uuidParam("id"), body: staffApplicationReviewReasonSchema }), async (req: any, res: Response) => {
+  try {
+    res.json({
+      success: true,
+      message: "Changes requested from applicant",
+      data: await staffOnboardingService.reviewApplication(req.user, String(req.params.id), "REQUEST_CHANGES", req.body),
+    });
+  } catch (error) { sendError(res, error); }
+});
 
 export const inviteRouter = Router();
 inviteRouter.post("/generate", authenticate, authorizeRoles("VENDOR", "STAFF", "ADMIN", "SUPER_ADMIN"), generatePermission(), validate({ body: staffInvitationCreateSchema }), generateInvitationHandler);
@@ -137,5 +327,5 @@ staffOnboardingPublicRouter.post("/:token/documents", documentUpload.single("fil
   } catch (error) { sendError(res, error); }
 });
 staffOnboardingPublicRouter.post("/:token/submit", async (req, res) => {
-  try { res.status(201).json({ success: true, message: "Staff onboarding completed successfully", data: await staffOnboardingService.submitGuestOnboarding(String(req.params.token)) }); } catch (error) { sendError(res, error); }
+  try { res.status(201).json({ success: true, message: "Staff application submitted successfully and is pending approval", data: await staffOnboardingService.submitGuestOnboarding(String(req.params.token)) }); } catch (error) { sendError(res, error); }
 });

@@ -23,13 +23,16 @@ import {
     updateCombo, 
     createCategory, 
     updateCategory, 
-    getAllCategories 
+    getAllCategories,
+    getCategory,
+    deleteCategory,
 } from "./service.controller";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 import { validate } from "../../common/middleware/validate.middleware";
 import { 
     createCategorySchema, 
     updateCategorySchema, 
+    serviceCategoryListSchema,
     createServiceSchema, 
     updateServiceSchema, 
     createComboSchema, 
@@ -86,10 +89,92 @@ const serviceImageUpload = multer({
 
 router.use(authenticate, rejectCustomerAccount, checkModuleAccess("service_management"));
 
-// --- Categories (Admin Only for mutation) ---
+/**
+ * @swagger
+ * /api/v1/services/categories:
+ *   get:
+ *     summary: List service categories visible to the authenticated user
+ *     tags: [Services]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+ *       - { in: query, name: search, schema: { type: string, maxLength: 120 } }
+ *       - { in: query, name: status, schema: { type: string, enum: [active, inactive] } }
+ *       - { in: query, name: type, schema: { type: string, enum: [global, vendor] } }
+ *       - { in: query, name: sortBy, schema: { type: string, enum: [name, createdAt, updatedAt, isActive], default: name } }
+ *       - { in: query, name: sortOrder, schema: { type: string, enum: [asc, desc], default: asc } }
+ *       - { in: query, name: salonId, schema: { type: string, format: uuid, description: Optional authorized salon scope for staff and vendor users } }
+ *     responses:
+ *       200: { description: Categories with server-side pagination metadata }
+ *       400: { description: Invalid pagination or filter parameters }
+ *       403: { description: Category view permission or service module access required }
+ *   post:
+ *     summary: Create a global category as Admin or a salon-owned custom category with permission
+ *     tags: [Services]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [name]
+ *             properties:
+ *               name: { type: string, minLength: 2, maxLength: 120 }
+ *               description: { type: string, nullable: true, maxLength: 1000 }
+ *               imageUrl: { type: string, format: uri, nullable: true }
+ *               isActive: { type: boolean, default: true }
+ *               salonId: { type: string, format: uuid, description: Required for staff-created categories and validated against salon membership }
+ *     responses:
+ *       201: { description: Category created }
+ *       403: { description: Category creation permission required }
+ *       409: { description: Category name already exists }
+ * /api/v1/services/categories/{id}:
+ *   get:
+ *     summary: Get a service category visible to the authenticated user
+ *     tags: [Services]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses:
+ *       200: { description: Category details }
+ *       404: { description: Category not found }
+ *   patch:
+ *     summary: Update an authorized service category
+ *     tags: [Services]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               name: { type: string, minLength: 2, maxLength: 120 }
+ *               description: { type: string, nullable: true, maxLength: 1000 }
+ *               imageUrl: { type: string, format: uri, nullable: true }
+ *               isActive: { type: boolean }
+ *               salonId: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Category updated }
+ *       403: { description: Category edit permission required }
+ *       404: { description: Category not found }
+ *   delete:
+ *     summary: Deactivate an authorized service category
+ *     description: Deactivation preserves category history and disables associated services.
+ *     tags: [Services]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     responses:
+ *       200: { description: Category deactivated }
+ *       403: { description: Category delete permission required }
+ *       404: { description: Category not found }
+ */
 router.post("/categories", requirePermissionOrRoles("categories.create", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ body: createCategorySchema }), createCategory);
 router.patch("/categories/:id", requirePermissionOrRoles("categories.edit", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id"), body: updateCategorySchema }), updateCategory);
-router.get("/categories", selfScopedReadAccess("categories.view"), getAllCategories);
+router.delete("/categories/:id", requirePermissionOrRoles("categories.delete", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), deleteCategory);
+router.get("/categories", requirePermissionOrRoles("categories.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ query: serviceCategoryListSchema }), getAllCategories);
+router.get("/categories/:id", requirePermissionOrRoles("categories.view", APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), validate({ params: uuidParam("id") }), getCategory);
 
 // --- Services ---
 router.get("/", selfScopedReadAccess("services.view"), getServices);

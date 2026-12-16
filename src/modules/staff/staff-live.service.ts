@@ -303,7 +303,10 @@ export async function setStaffAvailabilityService(
     await notificationService.notify([ownerId], {
       type: "STAFF_INACTIVE",
       title: "Staff member is inactive",
-      body: `${staff.user.firstName} ${staff.user.lastName ?? ""}`.trim() + " is inactive — remaining slots today are hidden from booking",
+      titleKey: "notification.staff_inactive_title",
+      body: `${staff.user.firstName} ${staff.user.lastName ?? ""}`.trim() + " is inactive — remaining slots today are hidden from booking.",
+      bodyKey: "notification.staff_inactive_body",
+      variables: { staff: `${staff.user.firstName} ${staff.user.lastName ?? ""}`.trim() },
       salonId: staff.salon.parentId ? staff.salon.parentId : staff.salon.id,
       data: { staffId: staff.id, date, status: "INACTIVE" },
     });

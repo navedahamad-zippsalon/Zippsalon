@@ -6,6 +6,8 @@ const {
   languageFromDatabase,
   languageToDatabase,
   normalizeSupportedLanguage,
+  isSupportedLanguage,
+  supportedLanguages,
   getMissingTranslations,
   getTranslationReport,
   getTranslationCoverage,
@@ -18,16 +20,25 @@ const { errorHandler } = require("../dist/common/middleware/error.middleware");
 const {
   applyRequestLanguage,
   languageMiddleware,
+  localizeApiResponse,
 } = require("../dist/modules/i18n/i18n.middleware");
 const { languagePreferenceSchema } = require("../dist/modules/i18n/i18n.validation");
+const {
+  getMenuTranslationReport,
+  localizeMenuTree,
+} = require("../dist/modules/i18n/menu/menu-translations.service");
 
 test("supported language values round-trip through the database enum", () => {
   assert.equal(languageToDatabase("hi-Latn"), "hi_en");
   assert.equal(languageFromDatabase("hi_en"), "hi-Latn");
   assert.equal(normalizeSupportedLanguage("HI-Latn-IN"), "hi-Latn");
   assert.equal(normalizeSupportedLanguage("hi-en"), "hi-Latn");
+  assert.equal(normalizeSupportedLanguage("hinglish"), "hi-Latn");
+  assert.equal(isSupportedLanguage("hinglish"), true);
+  assert.deepEqual(supportedLanguages.find(({ code }) => code === "hi-Latn").aliases, ["hinglish", "hi-en"]);
   assert.equal(languagePreferenceSchema.parse({ language: "hi-Latn" }).language, "hi-Latn");
   assert.equal(languagePreferenceSchema.parse({ language: "hi-en" }).language, "hi-Latn");
+  assert.equal(languagePreferenceSchema.parse({ language: "hinglish" }).language, "hi-Latn");
   assert.equal(languageFromDatabase("unknown"), "en");
 });
 
@@ -51,7 +62,64 @@ test("menu metadata keeps its original label and adds translated labels recursiv
   assert.equal(menuTranslationKey("Payment & Wallet"), "navigation.payment_wallet");
 });
 
-test("request language precedence is explicit, saved preference, cookie, Accept-Language", () => {
+test("menu registry translates every registered item and preserves RBAC tree data", () => {
+  const report = getMenuTranslationReport();
+  assert.equal(report.totalMenuItems, 104);
+  for (const language of ["en", "hi", "hi-Latn"]) {
+    assert.equal(report.translatedMenuItems[language], report.totalMenuItems);
+    assert.deepEqual(report.missingKeys[language], []);
+  }
+  const reviewMenu = localizeMenuTree([{ label: "Review Manage", path: "/review-manage" }], "hi")[0];
+  assert.equal(reviewMenu.translationKey, "review.management");
+  assert.equal(reviewMenu.label, "समीक्षा प्रबंधन");
+
+  const source = [{
+    id: "tracking-id",
+    label: "Tracking",
+    path: "/tracking",
+    parentId: null,
+    menuPermissions: [{ permission: { action: "tracking.overview" } }],
+    children: [
+      { id: "tracking-overview-id", label: "Tracking Overview", path: "/tracking", parentId: "tracking-id" },
+      { id: "tracking-activity-id", label: "User Activity", path: "/tracking/activity", parentId: "tracking-id" },
+    ],
+  }, {
+    id: "reports-id",
+    label: "Reports & Analytics",
+    path: "/reports-analytics",
+    children: [
+      { id: "reports-staff-id", label: "Staff", path: "/reports/staff", parentId: "reports-id" },
+      { id: "reports-staff-performance-id", label: "Staff Performance", path: "/reports/staff-performance", parentId: "reports-id" },
+    ],
+  }, {
+    id: "inventory-id",
+    label: "Inventory",
+    path: "/inventory",
+    children: [
+      { id: "inventory-categories-id", label: "Categories", path: "/inventory/categories", parentId: "inventory-id" },
+    ],
+  }];
+  const [tracking, reports, inventory] = localizeMenuTree(source, "hi");
+  assert.equal(tracking.id, "tracking-id");
+  assert.equal(tracking.label, "ट्रैकिंग");
+  assert.equal(tracking.originalLabel, "Tracking");
+  assert.equal(tracking.children[0].translationKey, "tracking.overview");
+  assert.equal(tracking.children[1].label, "यूज़र गतिविधि");
+  assert.equal(tracking.menuPermissions[0].permission.action, "tracking.overview");
+  assert.equal(reports.children[0].translationKey, "reports.staff");
+  assert.equal(reports.children[0].label, "कर्मचारी");
+  assert.equal(reports.children[1].translationKey, "reports.staffPerformance");
+  assert.equal(reports.children[1].label, "कर्मचारी प्रदर्शन");
+  assert.equal(inventory.children[0].translationKey, "inventory.categories");
+  assert.equal(inventory.children[0].label, "श्रेणियाँ");
+
+  const hinglish = localizeMenuTree(source, "hi-Latn");
+  assert.equal(hinglish[1].children[0].label, "Staff");
+  assert.equal(hinglish[1].children[1].label, "Staff Performance");
+  assert.equal(hinglish[2].children[0].label, "Categories");
+});
+
+test("request language precedence is explicit, Accept-Language, saved preference, then cookie", () => {
   const req = {
     headers: { "x-language": "hi-Latn", cookie: "language=hi", "accept-language": "en" },
     query: {},
@@ -61,7 +129,7 @@ test("request language precedence is explicit, saved preference, cookie, Accept-
 
   req.headers["x-language"] = undefined;
   applyRequestLanguage(req, "hi");
-  assert.equal(req.language, "hi");
+  assert.equal(req.language, "en");
 
   const cookieRequest = { headers: { cookie: "language=hi", "accept-language": "en" }, query: {} };
   applyRequestLanguage(cookieRequest, "en");
@@ -69,7 +137,10 @@ test("request language precedence is explicit, saved preference, cookie, Accept-
 
   const guestRequest = { headers: { cookie: "language=hi", "accept-language": "en" }, query: {} };
   applyRequestLanguage(guestRequest);
-  assert.equal(guestRequest.language, "hi");
+  assert.equal(guestRequest.language, "en");
+  const cookieOnlyRequest = { headers: { cookie: "language=hi" }, query: {} };
+  applyRequestLanguage(cookieOnlyRequest);
+  assert.equal(cookieOnlyRequest.language, "hi");
 });
 
 test("Accept-Language regions resolve to supported base languages", () => {
@@ -80,6 +151,18 @@ test("Accept-Language regions resolve to supported base languages", () => {
   const hinglishRequest = { headers: { "accept-language": "hi-Latn-IN, en;q=0.8" }, query: {} };
   applyRequestLanguage(hinglishRequest);
   assert.equal(hinglishRequest.language, "hi-Latn");
+
+  const hinglishAliasRequest = { headers: { "accept-language": "hinglish, en;q=0.8" }, query: {} };
+  applyRequestLanguage(hinglishAliasRequest);
+  assert.equal(hinglishAliasRequest.language, "hi-Latn");
+
+  const queryLocaleRequest = { headers: { "accept-language": "en" }, query: { locale: "hi" } };
+  applyRequestLanguage(queryLocaleRequest);
+  assert.equal(queryLocaleRequest.language, "hi");
+
+  const qualityRequest = { headers: { "accept-language": "hi;q=0, en;q=0.8" }, query: {} };
+  applyRequestLanguage(qualityRequest);
+  assert.equal(qualityRequest.language, "en");
 });
 
 test("unsupported explicit request languages fall back to English", () => {
@@ -180,6 +263,41 @@ test("API error and validation payloads use localized messages and stable messag
   assert.equal(response.statusCode, 400);
   assert.equal(response.body.errors[0].messageKey, "validation.invalid_email");
   assert.equal(response.body.errors[0].message, "Email address sahi nahi hai.");
+});
+
+test("response localization translates keyed success and validation messages without changing response shape", () => {
+  const translate = createTranslator("hi-Latn");
+  const body = {
+    success: false,
+    message: "Unauthorized",
+    messageKey: "errors.unauthorized",
+    errors: [{
+      field: "email",
+      message: "Enter a valid email address.",
+      messageKey: "validation.invalid_email",
+    }],
+    data: null,
+  };
+  assert.deepEqual(localizeApiResponse(body, translate), {
+    success: false,
+    message: "Aapko authorize nahi kiya gaya.",
+    messageKey: "errors.unauthorized",
+    errors: [{
+      field: "email",
+      message: "Email address sahi nahi hai.",
+      messageKey: "validation.invalid_email",
+    }],
+    data: null,
+  });
+  assert.equal(localizeApiResponse({ message: "custom text" }, translate).message, "custom text");
+  assert.equal(
+    localizeApiResponse({ message: "Notifications loaded successfully." }, translate, "hi-Latn").message,
+    "Notifications successfully load ho gayi.",
+  );
+  assert.equal(
+    localizeApiResponse({ message: "Customer Aarav deleted successfully." }, translate, "hi-Latn").message,
+    "Customer Aarav successfully delete ho gaya hai.",
+  );
 });
 
 test("unexpected invoice payment failures expose a stable code", () => {

@@ -4,7 +4,7 @@ import { createStaffRoleSchema, updateStaffRoleSchema, planPermissionSchema, sys
 import { prisma } from "../../infrastructure/database/prisma";
 import { ensureDefaultVendorSubscription, getSubscriptionPermissionActions, subscriptionMenuIds, subscriptionOwnerIdForUser } from "../subscription/subscription.service";
 import type { SubscriptionAccessUserType } from "@prisma/client";
-import { addMenuTranslations } from "../i18n/i18n.translations";
+import { localizeMenuTree } from "../i18n/menu/menu-translations.service";
 import { isVendorUser } from "../../common/utils/role.util";
 import { reportDefinitions, visibleReportMenuItems } from "../reports/reports.access";
 import { isModuleEnabledForActor } from "../subscription/module-access.middleware";
@@ -62,11 +62,7 @@ export const getSidebarMenus = async (req: Request, res: Response, next: NextFun
         const visibleMenus = menus.map((menu) => menu.path === "/reports-analytics"
             ? { ...menu, children: entitledReportChildren }
             : menu);
-        const localizedMenus = visibleMenus.map((menu) => {
-            if (menu.path !== "/reports-analytics") return addMenuTranslations(menu, req.language ?? "en");
-            const children = menu.children;
-            return { ...addMenuTranslations({ ...menu, children: undefined }, req.language ?? "en"), children };
-        });
+        const localizedMenus = localizeMenuTree(visibleMenus, req.language ?? "en");
 
         res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
         res.setHeader("Vary", "Authorization, X-Language, Accept-Language, Cookie");
@@ -388,7 +384,7 @@ export const getMyAccessControl = async (req: Request, res: Response, next: Next
                 salons: scope.salons,
                 branches: scope.branches,
                 permissions,
-                menus,
+                menus: localizeMenuTree(menus, req.language ?? "en"),
                 matrix: permissionMatrix(permissions),
             },
         });
@@ -405,7 +401,10 @@ export const getMyMenu = async (req: Request, res: Response, next: NextFunction)
             user.roles ?? [],
             req.query.salonId as string | undefined,
         );
-        res.status(200).json({ success: true, data: menus });
+        res.status(200).json({
+            success: true,
+            data: localizeMenuTree(menus, req.language ?? "en"),
+        });
     } catch (err) {
         next(err);
     }

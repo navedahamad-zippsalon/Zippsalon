@@ -40,7 +40,7 @@ export const getLanguageConfiguration = async (
         res.status(200).json({
             success: true,
             data: {
-                availableLanguages: supportedLanguages.map(({ code, name, nativeName }) => ({ code, name, nativeName })),
+                availableLanguages: supportedLanguages.map(({ code, name, nativeName, aliases }) => ({ code, name, nativeName, aliases })),
                 defaultLanguage: "en",
                 selectedLanguage: languageFromDatabase(user.preferredLanguage),
             },

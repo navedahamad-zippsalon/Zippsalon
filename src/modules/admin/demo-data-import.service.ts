@@ -345,8 +345,8 @@ async function ensureCustomer(tx: Prisma.TransactionClient, email: string, first
 async function ensureReview(tx: Prisma.TransactionClient, bookingId: string, customerId: string, salonId: string, branchId: string | null, staffId: string | null, rating: number, comment: string) {
   await tx.review.upsert({
     where: { customerId_bookingId: { customerId, bookingId } },
-    update: { rating, comment, status: "PUBLISHED", salonId, branchId, staffId },
-    create: { customerId, bookingId, salonId, branchId, staffId, rating, comment, status: "PUBLISHED" },
+    update: { rating, comment, status: "APPROVED", visibility: "PUBLIC", salonId, branchId, staffId },
+    create: { customerId, bookingId, salonId, branchId, staffId, rating, comment, status: "APPROVED", visibility: "PUBLIC" },
   });
 }
 

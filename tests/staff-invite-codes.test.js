@@ -125,6 +125,7 @@ test("staff invite-code APIs generate, scope, validate, and accept invitations s
     const tokens = new Map([
       [admin.id, jwt.sign({ userId: admin.id }, process.env.JWT_SECRET || "your-jwt-secret")],
       [owner.id, jwt.sign({ userId: owner.id }, process.env.JWT_SECRET || "your-jwt-secret")],
+      [otherOwner.id, jwt.sign({ userId: otherOwner.id }, process.env.JWT_SECRET || "your-jwt-secret")],
       [customer.id, jwt.sign({ userId: customer.id }, process.env.JWT_SECRET || "your-jwt-secret")],
     ]);
     const request = async (path, method = "GET", body, userId) => {
@@ -138,8 +139,8 @@ test("staff invite-code APIs generate, scope, validate, and accept invitations s
       });
       return { status: response.status, body: await response.json() };
     };
-    const generate = async (staffName, userId = admin.id, salonId = salon.id) => {
-      const result = await request("/api/v1/invites/generate", "POST", { salonId, staffName }, userId);
+    const generate = async (staffName, userId = admin.id, salonId = salon.id, details = {}) => {
+      const result = await request("/api/v1/invites/generate", "POST", { salonId, staffName, ...details }, userId);
       assert.equal(result.status, 201, JSON.stringify(result.body));
       created.invitations.push(result.body.data.invitationId);
       return result.body.data;
@@ -238,13 +239,67 @@ test("staff invite-code APIs generate, scope, validate, and accept invitations s
       },
     );
     assert.equal(draftResult.status, 200, JSON.stringify(draftResult.body));
+    assert.equal(draftResult.body.data.applicationStatus, "DRAFT");
     const acceptResults = await Promise.all([
       request("/api/v1/invites/accept", "POST", { inviteCode: accepted.inviteCode }),
       request("/api/v1/invites/accept", "POST", { inviteCode: accepted.inviteCode }),
     ]);
     assert.deepEqual(acceptResults.map(({ status }) => status).sort(), [201, 409]);
     const acceptedResult = acceptResults.find(({ status }) => status === 201);
-    const staffId = acceptedResult.body.data.staffId;
+    const applicationId = acceptedResult.body.data.applicationId;
+    assert.equal(acceptedResult.body.data.status, "PENDING_APPROVAL");
+    assert.equal(await prisma.user.count({ where: { phone: staffPhone } }), 0);
+    assert.equal(await prisma.salonStaff.count({ where: { salonId: salon.id } }), 0);
+    const ownerApplication = await request(`/api/v1/staff-applications/${applicationId}`, "GET", undefined, owner.id);
+    assert.equal(ownerApplication.status, 200, JSON.stringify(ownerApplication.body));
+    assert.equal(ownerApplication.body.data.data.personal.firstName, "Accepted");
+    const ownerApplicationList = await request(
+      "/api/v1/staff-applications?status=PENDING_APPROVAL",
+      "GET",
+      undefined,
+      owner.id,
+    );
+    assert.equal(ownerApplicationList.status, 200, JSON.stringify(ownerApplicationList.body));
+    assert.ok(ownerApplicationList.body.data.items.some(({ id }) => id === applicationId));
+    const crossSalonApplication = await request(`/api/v1/staff-applications/${applicationId}`, "GET", undefined, otherOwner.id);
+    assert.equal(crossSalonApplication.status, 403);
+    const missingReason = await request(
+      `/api/v1/staff-applications/${applicationId}/request-changes`,
+      "POST",
+      {},
+      owner.id,
+    );
+    assert.equal(missingReason.status, 400);
+    const changesRequested = await request(
+      `/api/v1/staff-applications/${applicationId}/request-changes`,
+      "POST",
+      { reason: "Please confirm the staff member's legal name." },
+      owner.id,
+    );
+    assert.equal(changesRequested.status, 200, JSON.stringify(changesRequested.body));
+    assert.equal(changesRequested.body.data.status, "CHANGES_REQUESTED");
+    assert.equal((await validate(accepted.inviteCode)).status, 200);
+    const resavedDraft = await request(
+      `/api/v1/staff/onboarding/${accepted.inviteCode}/draft`,
+      "PUT",
+      {
+        personal: { firstName: "Accepted Updated", phone: staffPhone },
+        completed: ["personal", "employment"],
+      },
+    );
+    assert.equal(resavedDraft.status, 200, JSON.stringify(resavedDraft.body));
+    const resubmitted = await request("/api/v1/invites/accept", "POST", { inviteCode: accepted.inviteCode });
+    assert.equal(resubmitted.status, 201, JSON.stringify(resubmitted.body));
+    assert.equal(resubmitted.body.data.status, "PENDING_APPROVAL");
+    const approved = await request(
+      `/api/v1/staff-applications/${applicationId}/approve`,
+      "POST",
+      {},
+      owner.id,
+    );
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.equal(approved.body.data.status, "APPROVED");
+    const staffId = approved.body.data.staffId;
     const acceptedMember = await prisma.salonStaff.findUnique({
       where: { id: staffId },
       select: { userId: true },
@@ -271,6 +326,97 @@ test("staff invite-code APIs generate, scope, validate, and accept invitations s
     );
     assert.equal(staffAttempt.status, 403);
     assert.equal((await validate(accepted.inviteCode)).status, 409);
+
+    const acceptedUser = await prisma.user.findUnique({
+      where: { id: acceptedMember.userId },
+      select: { firstName: true, lastName: true, email: true, phone: true },
+    });
+    const linkedInvitation = await generate(
+      `Existing Staff ${suffix}`,
+      owner.id,
+      salon.id,
+      { email: acceptedUser.email, phone: acceptedUser.phone, sendWhatsApp: true },
+    );
+    assert.equal(linkedInvitation.delivery.whatsApp.status, "NOT_SENT");
+    assert.equal(linkedInvitation.delivery.whatsApp.reason, "APPROVED_TEMPLATE_REQUIRED");
+    assert.match(linkedInvitation.delivery.whatsAppUrl, /^https:\/\/wa\.me\/91/);
+    const linkedDraft = await request(
+      `/api/v1/staff/onboarding/${linkedInvitation.inviteCode}/draft`,
+      "PUT",
+      {
+        personal: {
+          firstName: acceptedUser.firstName,
+          ...(acceptedUser.lastName ? { lastName: acceptedUser.lastName } : {}),
+          email: acceptedUser.email,
+          phone: acceptedUser.phone,
+        },
+        employment: { joiningDate: "2026-01-15" },
+        completed: ["personal", "employment"],
+      },
+    );
+    assert.equal(linkedDraft.status, 200, JSON.stringify(linkedDraft.body));
+    const linkedSubmission = await request("/api/v1/invites/accept", "POST", { inviteCode: linkedInvitation.inviteCode });
+    assert.equal(linkedSubmission.status, 201, JSON.stringify(linkedSubmission.body));
+    const linkedApproval = await request(
+      `/api/v1/staff-applications/${linkedSubmission.body.data.applicationId}/approve`,
+      "POST",
+      {},
+      owner.id,
+    );
+    assert.equal(linkedApproval.status, 200, JSON.stringify(linkedApproval.body));
+    assert.equal(linkedApproval.body.data.staffId, staffId);
+    assert.equal(await prisma.salonStaff.count({ where: { userId: acceptedMember.userId, salonId: salon.id } }), 1);
+
+    const rejected = await generate(`Rejected Staff ${suffix}`);
+    const rejectedPhone = `7${String(Date.now()).slice(-9)}`;
+    const rejectedDraft = await request(
+      `/api/v1/staff/onboarding/${rejected.inviteCode}/draft`,
+      "PUT",
+      {
+        personal: { firstName: "Rejected", phone: rejectedPhone },
+        employment: { joiningDate: "2026-01-15" },
+        bankDetails: { accountNumber: "123456789012" },
+        bankAccountEncrypted: true,
+        completed: ["personal", "employment"],
+      },
+    );
+    assert.equal(rejectedDraft.status, 200, JSON.stringify(rejectedDraft.body));
+    const storedRejectedDraft = await prisma.staffInvitationDraft.findUnique({
+      where: { invitationId: rejected.invitationId },
+      select: { data: true },
+    });
+    assert.notEqual(storedRejectedDraft.data.bankDetails.accountNumber, "123456789012");
+    const publicRejectedDraft = await request(`/api/v1/staff/onboarding/${rejected.inviteCode}`, "GET");
+    assert.equal(publicRejectedDraft.body.data.draft.bankDetails.accountNumber, "123456789012");
+    const rejectedSubmission = await request("/api/v1/invites/accept", "POST", { inviteCode: rejected.inviteCode });
+    assert.equal(rejectedSubmission.status, 201, JSON.stringify(rejectedSubmission.body));
+    const storedSubmittedDraft = await prisma.staffInvitationDraft.findUnique({
+      where: { invitationId: rejected.invitationId },
+      select: { data: true },
+    });
+    assert.notEqual(storedSubmittedDraft.data.bankDetails.accountNumber, "123456789012");
+    const storedApplication = await prisma.staffApplication.findUnique({
+      where: { id: rejectedSubmission.body.data.applicationId },
+      select: { data: true },
+    });
+    assert.notEqual(storedApplication.data.bankDetails.accountNumber, "123456789012");
+    const ownerRejectedApplication = await request(
+      `/api/v1/staff-applications/${rejectedSubmission.body.data.applicationId}`,
+      "GET",
+      undefined,
+      owner.id,
+    );
+    assert.equal(ownerRejectedApplication.body.data.data.bankDetails.accountNumber, "123456789012");
+    const rejection = await request(
+      `/api/v1/staff-applications/${rejectedSubmission.body.data.applicationId}/reject`,
+      "POST",
+      { reason: "The submitted employment information could not be verified." },
+      owner.id,
+    );
+    assert.equal(rejection.status, 200, JSON.stringify(rejection.body));
+    assert.equal(rejection.body.data.status, "REJECTED");
+    assert.equal(await prisma.user.count({ where: { phone: rejectedPhone } }), 0);
+    assert.equal((await validate(rejected.inviteCode)).status, 409);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     const invitationIds = [...new Set(created.invitations)];

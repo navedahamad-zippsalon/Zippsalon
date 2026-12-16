@@ -323,17 +323,38 @@ function isCouponApplicable(coupon: any, context: { salonId?: string; branchId?:
   return true;
 }
 
-export async function createReview(customerId: string, input: { bookingId: string; rating: number; comment?: string; staffId?: string }) {
-  const booking = await prisma.booking.findFirst({ where: { id: input.bookingId, customerId, status: BookingStatus.DONE as never }, select: { id: true, salonId: true, branchId: true, staffId: true } });
-  if (!booking) throw { status: 403, code: "REVIEW_BOOKING_REQUIRED", message: "Only completed bookings can be reviewed" };
-  if (input.staffId && input.staffId !== booking.staffId) throw { status: 400, message: "Staff member was not part of this booking" };
-  return prisma.review.create({ data: { customerId, bookingId: booking.id, salonId: booking.salonId, branchId: booking.branchId, staffId: input.staffId ?? booking.staffId, rating: input.rating, comment: input.comment, status: ReviewStatus.PUBLISHED } });
+const publicReviewWhere = {
+  status: ReviewStatus.APPROVED,
+  visibility: "PUBLIC" as const,
+};
+
+export async function reviewsForSalon(salonId: string) {
+  const reviews = await prisma.review.findMany({
+    where: { salonId, ...publicReviewWhere },
+    orderBy: { createdAt: "desc" },
+    select: {
+      id: true,
+      rating: true,
+      comment: true,
+      createdAt: true,
+      staff: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
+    },
+  });
+  return reviews.map(({ staff, ...review }) => ({
+    ...review,
+    reviewText: review.comment,
+    staff: staff ? { id: staff.id, name: `${staff.user.firstName} ${staff.user.lastName ?? ""}`.trim() } : null,
+  }));
 }
 
-export async function reviewsForSalon(salonId: string) { return prisma.review.findMany({ where: { salonId, status: ReviewStatus.PUBLISHED }, orderBy: { createdAt: "desc" }, include: { customer: { select: { id: true, firstName: true, lastName: true } }, staff: { include: { user: { select: { firstName: true, lastName: true } } } } } }); }
-export async function reviewsForStaff(staffId: string) { return prisma.review.findMany({ where: { staffId, status: ReviewStatus.PUBLISHED }, orderBy: { createdAt: "desc" }, include: { customer: { select: { id: true, firstName: true, lastName: true } } } }); }
-export async function updateReview(customerId: string, id: string, input: { rating?: number; comment?: string }) { const result = await prisma.review.updateMany({ where: { id, customerId }, data: input }); if (!result.count) throw { status: 404, message: "Review not found" }; return prisma.review.findUnique({ where: { id } }); }
-export async function deleteReview(customerId: string, id: string) { const result = await prisma.review.updateMany({ where: { id, customerId }, data: { status: ReviewStatus.DELETED } }); if (!result.count) throw { status: 404, message: "Review not found" }; return { deleted: true }; }
+export async function reviewsForStaff(staffId: string) {
+  const reviews = await prisma.review.findMany({
+    where: { staffId, ...publicReviewWhere },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, rating: true, comment: true, createdAt: true },
+  });
+  return reviews.map((review) => ({ ...review, reviewText: review.comment }));
+}
 
 export async function wallet(customerId: string) {
   const record = await prisma.$transaction(async (tx) => {

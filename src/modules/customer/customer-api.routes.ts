@@ -304,9 +304,6 @@ router.get("/coupons", c.customerCoupons);
 router.post("/coupons/validate", c.validateCoupon);
 router.get("/salons/:salonId/reviews", c.customerReviews);
 router.get("/staff/:staffId/reviews", c.customerReviews);
-router.post("/reviews", c.createCustomerReview);
-router.put("/reviews/:id", c.updateCustomerReview);
-router.delete("/reviews/:id", c.deleteCustomerReview);
 router.get("/wallet", c.customerWallet);
 router.get("/wallet/transactions", c.customerWalletTransactions);
 /**

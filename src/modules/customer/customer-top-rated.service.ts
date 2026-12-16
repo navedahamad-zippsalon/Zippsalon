@@ -52,7 +52,8 @@ const topRatedSalonsSql = (search: string | undefined, categoryId: string | unde
     WITH review_summary AS MATERIALIZED (
       SELECT review."salonId", AVG(review."rating")::double precision AS rating, COUNT(*)::integer AS review_count
       FROM "Review" review
-      WHERE review."status" = 'PUBLISHED'
+      WHERE review."status" = 'APPROVED'
+        AND review."visibility" = 'PUBLIC'
         AND review."rating" BETWEEN 1 AND 5
       GROUP BY review."salonId"
     ),
@@ -164,7 +165,7 @@ export async function publishedReviewSummaries(salonIds: string[]) {
   if (!salonIds.length) return new Map<string, { rating: number | null; reviewCount: number }>();
   const rows = await prisma.review.groupBy({
     by: ["salonId"],
-    where: { salonId: { in: salonIds }, status: "PUBLISHED", rating: { gte: 1, lte: 5 } },
+    where: { salonId: { in: salonIds }, status: "APPROVED", visibility: "PUBLIC", rating: { gte: 1, lte: 5 } },
     _avg: { rating: true },
     _count: { _all: true },
   });

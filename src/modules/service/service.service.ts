@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import sharp from "sharp";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
@@ -139,44 +140,227 @@ const resolveServiceLocation = async (
     return locationId;
 };
 
-// --- Categories (Admin Only) ---
+// --- Service Categories ---
 
-export const createCategoryService = async (data: any) => {
-    return prisma.serviceCategory.create({
-        data: {
-            name: data.name,
-            isActive: data.isActive ?? true
+const categorySalonOwner = async (salonId: string, userId: string, userRoles: string[]) => {
+    const salon = await prisma.salon.findUnique({
+        where: { id: salonId },
+        select: { id: true, ownerId: true, parentId: true, parent: { select: { ownerId: true } } },
+    });
+    if (!salon) throw { status: 404, code: "SALON_NOT_FOUND", message: "Salon not found." };
+    if (!isAdmin(userRoles) && !await hasSalonPermission(salon.id, userId, userRoles)) {
+        throw { status: 403, code: "SALON_ACCESS_DENIED", message: "You do not have access to this salon." };
+    }
+    if (userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)) {
+        const ownerId = salon.parent?.ownerId ?? salon.ownerId;
+        if (ownerId !== userId) {
+            throw { status: 403, code: "SALON_ACCESS_DENIED", message: "You do not have access to this salon." };
         }
+    }
+    return salon.parent?.ownerId ?? salon.ownerId;
+};
+
+const categoryOwnerScope = async (
+    userId: string,
+    userRoles: string[],
+    salonId?: string,
+): Promise<string[] | undefined> => {
+    if (isAdmin(userRoles)) {
+        if (salonId) {
+            const ownerId = await categorySalonOwner(salonId, userId, userRoles);
+            return [ownerId];
+        }
+        return undefined;
+    }
+    if (userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)) {
+        if (salonId) {
+            const ownerId = await categorySalonOwner(salonId, userId, userRoles);
+            return [ownerId];
+        }
+        return [userId];
+    }
+    if (salonId) return [await categorySalonOwner(salonId, userId, userRoles)];
+
+    const memberships = await prisma.salonStaff.findMany({
+        where: { userId, isActive: true },
+        select: { salon: { select: { ownerId: true, parent: { select: { ownerId: true } } } } },
+    });
+    return [...new Set(memberships.map(({ salon }) => salon.parent?.ownerId ?? salon.ownerId))];
+};
+
+const categoryAccessibleToActor = async (
+    category: { vendorId: string | null },
+    userId: string,
+    userRoles: string[],
+) => {
+    if (isAdmin(userRoles)) return true;
+    if (!category.vendorId) return false;
+    const ownerIds = await categoryOwnerScope(userId, userRoles);
+    return ownerIds?.includes(category.vendorId) ?? false;
+};
+
+const assertCategoryUsableForSalon = async (
+    categoryId: string,
+    salonId: string,
+    userId: string,
+    userRoles: string[],
+) => {
+    const category = await prisma.serviceCategory.findUnique({
+        where: { id: categoryId },
+        select: { id: true, isActive: true, vendorId: true },
+    });
+    if (!category || !category.isActive) {
+        throw { status: 400, code: "SERVICE_CATEGORY_UNAVAILABLE", message: "Select an active service category." };
+    }
+    const salonOwnerId = await categorySalonOwner(salonId, userId, userRoles);
+    if (category.vendorId && category.vendorId !== salonOwnerId) {
+        throw { status: 403, code: "SERVICE_CATEGORY_ACCESS_DENIED", message: "This category is not available to the selected salon." };
+    }
+};
+
+const categoryDuplicateError = (error: unknown): never => {
+    if ((error as { code?: string })?.code === "P2002") {
+        throw { status: 409, code: "SERVICE_CATEGORY_NAME_EXISTS", message: "A service category with this name already exists." };
+    }
+    throw error;
+};
+
+export const createCategoryService = async (data: any, userId: string, userRoles: string[]) => {
+    const vendorId = isAdmin(userRoles)
+        ? null
+        : userRoles.includes(APP_CONSTANTS.ROLES.VENDOR)
+            ? data.salonId ? await categorySalonOwner(data.salonId, userId, userRoles) : userId
+            : data.salonId
+                ? await categorySalonOwner(data.salonId, userId, userRoles)
+                : (() => { throw { status: 400, code: "CATEGORY_SALON_REQUIRED", message: "Select a salon to create a custom category." }; })();
+    try {
+        return await prisma.serviceCategory.create({
+            data: {
+                name: data.name,
+                description: data.description ?? null,
+                imageUrl: data.imageUrl ?? null,
+                isActive: data.isActive ?? true,
+                vendorId,
+                createdById: userId,
+            },
+        });
+    } catch (error) {
+        categoryDuplicateError(error);
+    }
+};
+
+export const updateCategoryService = async (
+    id: string,
+    data: any,
+    userId: string,
+    userRoles: string[],
+) => {
+    const existing = await prisma.serviceCategory.findUnique({
+        where: { id },
+        select: { id: true, vendorId: true },
+    });
+    if (!existing) throw { status: 404, code: "SERVICE_CATEGORY_NOT_FOUND", message: "Service category not found." };
+    if (!await categoryAccessibleToActor(existing, userId, userRoles)) {
+        throw { status: 404, code: "SERVICE_CATEGORY_NOT_FOUND", message: "Service category not found." };
+    }
+    if (data.salonId && !isAdmin(userRoles)) {
+        const ownerId = await categorySalonOwner(data.salonId, userId, userRoles);
+        if (ownerId !== existing.vendorId) {
+            throw { status: 403, code: "SERVICE_CATEGORY_ACCESS_DENIED", message: "This category is not available to the selected salon." };
+        }
+    }
+    const updateData = {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.description !== undefined ? { description: data.description } : {}),
+        ...(data.imageUrl !== undefined ? { imageUrl: data.imageUrl } : {}),
+        ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+        updatedById: userId,
+    };
+    try {
+        return await prisma.$transaction(async (tx) => {
+            const category = await tx.serviceCategory.update({ where: { id }, data: updateData });
+            if (data.isActive === false) {
+                await tx.service.updateMany({ where: { categoryId: id }, data: { isActive: false } });
+            }
+            return category;
+        });
+    } catch (error) {
+        categoryDuplicateError(error);
+    }
+};
+
+export const deleteCategoryService = async (id: string, userId: string, userRoles: string[]) => {
+    const existing = await prisma.serviceCategory.findUnique({
+        where: { id },
+        select: { id: true, vendorId: true },
+    });
+    if (!existing || !await categoryAccessibleToActor(existing, userId, userRoles)) {
+        throw { status: 404, code: "SERVICE_CATEGORY_NOT_FOUND", message: "Service category not found." };
+    }
+    return prisma.$transaction(async (tx) => {
+        const category = await tx.serviceCategory.update({
+            where: { id },
+            data: { isActive: false, updatedById: userId },
+        });
+        await tx.service.updateMany({ where: { categoryId: id }, data: { isActive: false } });
+        return category;
     });
 };
 
-export const updateCategoryService = async (id: string, data: any) => {
-    const category = await prisma.serviceCategory.update({
+export const getCategoryService = async (
+    id: string,
+    userId: string,
+    userRoles: string[],
+) => {
+    const category = await prisma.serviceCategory.findUnique({
         where: { id },
-        data: {
-            name: data.name,
-            isActive: data.isActive
-        }
+        include: { _count: { select: { services: true } } },
     });
-
-    // If deactivated, we might want to handle services? 
-    // The requirement says "those services are deactivted from salons as well".
-    // Since we now have direct ownership, we can deactivate services under this category.
-    if (data.isActive === false) {
-        await prisma.service.updateMany({
-            where: { categoryId: id },
-            data: { isActive: false }
-        });
+    const visibleToNonAdmin = category
+        && (category.vendorId
+            ? await categoryAccessibleToActor(category, userId, userRoles)
+            : category.isActive);
+    if (!category || !isAdmin(userRoles) && !visibleToNonAdmin) {
+        throw { status: 404, code: "SERVICE_CATEGORY_NOT_FOUND", message: "Service category not found." };
     }
-
     return category;
 };
 
-export const getAllCategoriesService = async (isAdmin: boolean = false) => {
-    return prisma.serviceCategory.findMany({
-        where: isAdmin ? {} : { isActive: true },
-        orderBy: { name: 'asc' }
-    });
+export const getAllCategoriesService = async (
+    userId: string,
+    userRoles: string[],
+    query: { page: number; limit: number; search?: string; status?: "ACTIVE" | "INACTIVE"; type?: "global" | "vendor"; sortBy: "name" | "createdAt" | "updatedAt" | "isActive"; sortOrder: "asc" | "desc"; salonId?: string },
+) => {
+    const ownerIds = await categoryOwnerScope(userId, userRoles, query.salonId);
+    const where: Prisma.ServiceCategoryWhereInput = {
+        ...(ownerIds ? { OR: [{ vendorId: null }, { vendorId: { in: ownerIds } }] } : {}),
+        ...(query.type === "global" ? { vendorId: null } : query.type === "vendor" ? { vendorId: { not: null } } : {}),
+        ...(query.search ? { name: { contains: query.search, mode: "insensitive" } } : {}),
+        ...(query.status
+            ? { isActive: query.status === "ACTIVE" }
+            : !isAdmin(userRoles) ? { isActive: true } : {}),
+    };
+    const [categories, totalRecords] = await Promise.all([
+        prisma.serviceCategory.findMany({
+            where,
+            skip: (query.page - 1) * query.limit,
+            take: query.limit,
+            orderBy: [{ [query.sortBy]: query.sortOrder }, { id: "asc" }],
+            include: { _count: { select: { services: true } } },
+        }),
+        prisma.serviceCategory.count({ where }),
+    ]);
+    return {
+        categories,
+        pagination: {
+            currentPage: query.page,
+            limit: query.limit,
+            totalRecords,
+            totalPages: Math.ceil(totalRecords / query.limit),
+            hasNextPage: query.page * query.limit < totalRecords,
+            hasPreviousPage: query.page > 1 && (query.page - 1) * query.limit < totalRecords,
+        },
+    };
 };
 
 // --- Services ---
@@ -184,6 +368,7 @@ export const getAllCategoriesService = async (isAdmin: boolean = false) => {
 export const createServiceService = async (salonId: string, userId: string, userRoles: string[], payload: any, file?: Express.Multer.File) => {
     if (isStaffOnly(userRoles)) throw { status: 403, message: "Forbidden: Staff cannot modify services" };
     const targetSalonId = await resolveServiceLocation(salonId, userId, userRoles, payload.vendorId, payload.branchId);
+    await assertCategoryUsableForSalon(payload.categoryId, targetSalonId, userId, userRoles);
 
     const { images = [], ...data } = payload;
 
@@ -231,6 +416,9 @@ export const updateServiceService = async (serviceId: string, userId: string, us
         : service.salonId;
     if (!hasLocationChange && !await hasSalonPermission(service.salonId, userId, userRoles)) {
         throw { status: 403, message: "Forbidden: Access denied" };
+    }
+    if (payload.categoryId !== undefined) {
+        await assertCategoryUsableForSalon(payload.categoryId, targetSalonId, userId, userRoles);
     }
 
     const { images = [], ...data } = payload;

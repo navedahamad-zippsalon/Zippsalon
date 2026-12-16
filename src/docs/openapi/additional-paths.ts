@@ -40,9 +40,25 @@ const definitions: PathDefinition[] = [
   ["/api/v1/customer/coupons/validate", "post", "Validate a coupon for a booking", "Customer", true],
   ["/api/v1/customer/salons/{salonId}/reviews", "get", "List salon reviews", "Customer"],
   ["/api/v1/customer/staff/{staffId}/reviews", "get", "List staff reviews", "Customer"],
+  ["/api/v1/customer/reviews", "get", "List the authenticated customer's reviews", "Customer"],
   ["/api/v1/customer/reviews", "post", "Create a review for a completed booking", "Customer", true],
+  ["/api/v1/customer/reviews/{id}", "get", "Get an owned customer review", "Customer"],
   ["/api/v1/customer/reviews/{id}", "put", "Update the customer review", "Customer", true],
   ["/api/v1/customer/reviews/{id}", "delete", "Delete the customer review", "Customer"],
+  ["/api/v1/admin/reviews", "get", "Search and filter salon reviews", "Review Management"],
+  ["/api/v1/admin/reviews/{id}", "get", "Get a review and its moderation audit history", "Review Management"],
+  ["/api/v1/admin/reviews/{id}/approve", "patch", "Approve a pending review", "Review Management", true],
+  ["/api/v1/admin/reviews/{id}/hide", "patch", "Hide a review from public listings", "Review Management", true],
+  ["/api/v1/admin/reviews/{id}/reject", "patch", "Reject a review", "Review Management", true],
+  ["/api/v1/admin/reviews/{id}/restore", "patch", "Restore a hidden or rejected review", "Review Management", true],
+  ["/api/v1/admin/reviews/{id}/visibility", "patch", "Update review visibility", "Review Management", true],
+  ["/api/v1/admin/reviews/summary", "get", "Get review and moderation summary metrics", "Review Management"],
+  ["/api/v1/admin/reviews/salons", "get", "List salons with review rating summaries", "Review Management"],
+  ["/api/v1/admin/reviews/moderation-requests", "get", "List salon-owner review moderation requests", "Review Management"],
+  ["/api/v1/admin/reviews/moderation-requests/{requestId}/approve", "patch", "Approve a salon-owner moderation request", "Review Management", true],
+  ["/api/v1/admin/reviews/moderation-requests/{requestId}/reject", "patch", "Reject a salon-owner moderation request", "Review Management", true],
+  ["/api/v1/vendor/reviews/{id}/moderation-request", "post", "Request review moderation for an owned salon", "Vendor", true],
+  ["/api/v1/vendor/reviews/{id}/moderation-requests", "get", "Get moderation request history for an owned review", "Vendor"],
   ["/api/v1/customer/wallet", "get", "Get the customer wallet balance", "Customer"],
   ["/api/v1/customer/wallet/transactions", "get", "List customer wallet transactions", "Customer"],
   ["/api/v1/customer/referral", "get", "Get customer referral records", "Customer"],
@@ -844,6 +860,227 @@ for (const [path, method, summary, tag, body] of definitions) {
   additionalOpenapiPaths[path] ??= {};
   additionalOpenapiPaths[path][method] = operation;
 }
+
+const reviewIdParameter = { in: "path", name: "id", required: true, schema: { type: "string", format: "uuid" } };
+const moderationRequestIdParameter = { in: "path", name: "requestId", required: true, schema: { type: "string", format: "uuid" } };
+const reviewAdminResponses = {
+  "200": { description: "Successful review management operation." },
+  "400": { description: "Invalid filters, rating, or moderation input." },
+  "401": { description: "Authentication required." },
+  "403": { description: "Administrator role and review-management permission required." },
+  "404": { description: "Review not found." },
+  "409": { description: "Review state conflicts with the requested action." },
+  "500": { description: "Unable to process the review request." },
+};
+const reviewDecisionBody = {
+  required: false,
+  content: {
+    "application/json": {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          reason: { type: "string", maxLength: 1000 },
+          notes: { type: "string", maxLength: 5000 },
+        },
+      },
+    },
+  },
+};
+const reviewAdminOperation = (
+  summary: string,
+  options: { parameters?: unknown[]; requestBody?: unknown } = {},
+) => ({
+  summary,
+  tags: ["Review Management"],
+  security: [{ bearerAuth: [] }],
+  ...(options.parameters ? { parameters: options.parameters } : {}),
+  ...(options.requestBody ? { requestBody: options.requestBody } : {}),
+  responses: reviewAdminResponses,
+});
+
+additionalOpenapiPaths["/api/v1/customer/reviews"] = {
+  get: {
+    summary: "List the authenticated customer's reviews",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [
+      { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
+      { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+      { in: "query", name: "salonId", schema: { type: "string", format: "uuid" } },
+    ],
+    responses: { "200": { description: "Paginated reviews owned by the authenticated customer." }, "401": { description: "Authentication required." }, "403": { description: "Customer role required." } },
+  },
+  post: {
+    summary: "Submit a rating for a completed customer booking",
+    description: "A written review is optional; an empty reviewText is accepted. New submissions are pending moderation.",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            required: ["bookingId", "rating"],
+            additionalProperties: false,
+            properties: {
+              bookingId: { type: "string", format: "uuid" },
+              salonId: { type: "string", format: "uuid" },
+              rating: { type: "integer", minimum: 1, maximum: 5 },
+              reviewText: { type: "string", maxLength: 5000 },
+              comment: { type: "string", maxLength: 5000, description: "Backward-compatible alias for reviewText." },
+              staffId: { type: "string", format: "uuid" },
+            },
+          },
+        },
+      },
+    },
+    responses: { "201": { description: "Review submitted for moderation." }, "400": { description: "Invalid rating or booking relationship." }, "401": { description: "Authentication required." }, "403": { description: "Booking ownership required." }, "409": { description: "Booking is incomplete or already reviewed." } },
+  },
+};
+additionalOpenapiPaths["/api/v1/customer/reviews/{id}"] = {
+  get: {
+    summary: "Get an owned customer review",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [reviewIdParameter],
+    responses: { "200": { description: "Customer-owned review, without private moderation notes." }, "401": { description: "Authentication required." }, "404": { description: "Review not found." } },
+  },
+  put: {
+    summary: "Update an owned customer review",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [reviewIdParameter],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            minProperties: 1,
+            additionalProperties: false,
+            properties: {
+              rating: { type: "integer", minimum: 1, maximum: 5 },
+              reviewText: { type: "string", maxLength: 5000 },
+              comment: { type: "string", maxLength: 5000, description: "Backward-compatible alias for reviewText." },
+            },
+          },
+        },
+      },
+    },
+    responses: { "200": { description: "Review updated." }, "400": { description: "Invalid review input." }, "401": { description: "Authentication required." }, "404": { description: "Review not found." } },
+  },
+  delete: {
+    summary: "Soft-delete an owned customer review",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [reviewIdParameter],
+    responses: { "200": { description: "Review removed from public listings." }, "401": { description: "Authentication required." }, "404": { description: "Review not found." } },
+  },
+};
+additionalOpenapiPaths["/api/v1/admin/reviews"] = {
+  get: reviewAdminOperation("Search, paginate, and filter reviews across salons", {
+    parameters: [
+      ...["page", "limit"].map((name) => ({ in: "query", name, schema: { type: "integer", minimum: 1, ...(name === "limit" ? { maximum: 100, default: 20 } : { default: 1 }) } })),
+      ...["search", "salonId", "rating", "status", "visibility", "startDate", "endDate", "sortBy", "sortOrder"].map((name) => ({ in: "query", name, schema: { type: name === "rating" ? "integer" : "string" } })),
+    ],
+  }),
+};
+additionalOpenapiPaths["/api/v1/admin/reviews/{id}"] = {
+  get: reviewAdminOperation("Get review details and immutable moderation audit history", { parameters: [reviewIdParameter] }),
+};
+for (const [action, summary] of [
+  ["approve", "Approve a pending review"],
+  ["hide", "Hide a review from public listings"],
+  ["reject", "Reject a review"],
+  ["restore", "Restore a hidden or rejected review"],
+] as const) {
+  additionalOpenapiPaths[`/api/v1/admin/reviews/{id}/${action}`] = {
+    patch: reviewAdminOperation(summary, { parameters: [reviewIdParameter], requestBody: reviewDecisionBody }),
+  };
+}
+additionalOpenapiPaths["/api/v1/admin/reviews/{id}/visibility"] = {
+  patch: reviewAdminOperation("Update review visibility", {
+    parameters: [reviewIdParameter],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            required: ["visibility"],
+            additionalProperties: false,
+            properties: { visibility: { type: "string", enum: ["PUBLIC", "PRIVATE"] }, reason: { type: "string", maxLength: 1000 } },
+          },
+        },
+      },
+    },
+  }),
+};
+additionalOpenapiPaths["/api/v1/admin/reviews/summary"] = {
+  get: reviewAdminOperation("Get review totals, rating distribution, moderation status, and pending requests", {
+    parameters: [{ in: "query", name: "salonId", schema: { type: "string", format: "uuid" } }],
+  }),
+};
+additionalOpenapiPaths["/api/v1/admin/reviews/salons"] = {
+  get: reviewAdminOperation("Search salons with review totals and public average ratings", {
+    parameters: [
+      { in: "query", name: "search", schema: { type: "string", maxLength: 120 } },
+      { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
+      { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+    ],
+  }),
+};
+additionalOpenapiPaths["/api/v1/admin/reviews/moderation-requests"] = {
+  get: reviewAdminOperation("List salon-owner review moderation requests", {
+    parameters: [
+      { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
+      { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+      { in: "query", name: "status", schema: { type: "string", enum: ["PENDING", "APPROVED", "REJECTED"] } },
+      { in: "query", name: "salonId", schema: { type: "string", format: "uuid" } },
+    ],
+  }),
+};
+for (const [action, summary] of [
+  ["approve", "Approve a salon-owner moderation request and hide its review"],
+  ["reject", "Reject a salon-owner moderation request"],
+] as const) {
+  additionalOpenapiPaths[`/api/v1/admin/reviews/moderation-requests/{requestId}/${action}`] = {
+    patch: reviewAdminOperation(summary, { parameters: [moderationRequestIdParameter], requestBody: reviewDecisionBody }),
+  };
+}
+additionalOpenapiPaths["/api/v1/vendor/reviews/{id}/moderation-request"] = {
+  post: {
+    summary: "Request moderation for a review on an owned salon",
+    tags: ["Vendor"],
+    security: [{ bearerAuth: [] }],
+    parameters: [reviewIdParameter],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            required: ["reason"],
+            additionalProperties: false,
+            properties: { reason: { type: "string", minLength: 3, maxLength: 500 }, description: { type: "string", maxLength: 2000 } },
+          },
+        },
+      },
+    },
+    responses: { "201": { description: "Moderation request submitted for administrator review." }, "401": { description: "Authentication required." }, "403": { description: "Salon owner role required." }, "404": { description: "Review not found for an owned salon." }, "409": { description: "A request is already pending." } },
+  },
+};
+additionalOpenapiPaths["/api/v1/vendor/reviews/{id}/moderation-requests"] = {
+  get: {
+    summary: "Get moderation-request history for an owned review",
+    tags: ["Vendor"],
+    security: [{ bearerAuth: [] }],
+    parameters: [reviewIdParameter],
+    responses: { "200": { description: "Request history for the authenticated salon owner." }, "401": { description: "Authentication required." }, "403": { description: "Salon owner role required." }, "404": { description: "Review not found for an owned salon." } },
+  },
+};
 
 const paymentWalletQueryParameters = [
   ...["page", "limit"].map((name) => ({
