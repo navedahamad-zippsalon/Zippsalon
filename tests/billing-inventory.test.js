@@ -51,7 +51,10 @@ const {
 } = require("../dist/modules/billing/billing.validation");
 const { updateGSTConfigSchema } = require("../dist/validators/gst");
 const { couponManagementSchema } = require("../dist/modules/customer/customer-commerce.validation");
-const { calculateItemizedInvoiceTotals } = require("../dist/modules/billing/billing-calculation");
+const {
+  calculateItemizedInvoiceTotals,
+  resolveConfiguredCategoryGstRates,
+} = require("../dist/modules/billing/billing-calculation");
 const { gstService } = require("../dist/modules/gst/gst.service");
 const {
   bookingInventoryConsumptionAdjustmentSchema,
@@ -259,20 +262,102 @@ test("billing calculates its own discounted CGST and SGST snapshot in cents", ()
   assert.equal(Number(totals.grandTotal), 100.3);
 });
 
-test("GST can be toggled on without salon registration and uses the existing 18% defaults", () => {
+test("GST rates default to zero and are supplied by the salon configuration", () => {
   const rates = resolveInvoiceGstRates(null, true);
-  assert.deepEqual(rates, { cgstRate: 9, sgstRate: 9, igstRate: 18 });
+  assert.deepEqual(rates, { cgstRate: 0, sgstRate: 0, igstRate: 0 });
 
   const totals = calculateInvoiceTotals({
     subtotalCents: 10000,
     discountCents: 0,
     couponDiscountCents: 0,
-    ...rates,
+    cgstRate: 0,
+    sgstRate: 0,
+    igstRate: 0,
     taxType: "CGST_SGST",
   });
-  assert.equal(Number(totals.totalGst), 18);
-  assert.equal(Number(totals.grandTotal), 118);
+  assert.equal(Number(totals.totalGst), 0);
+  assert.equal(Number(totals.grandTotal), 100);
   assert.deepEqual(resolveInvoiceGstRates(null, false), { cgstRate: 0, sgstRate: 0, igstRate: 0 });
+});
+
+test("salon GST percentage and applicability flags determine billing category rates", () => {
+  assert.deepEqual(resolveConfiguredCategoryGstRates({
+    gstPercentage: "18.0000",
+    applyToServices: true,
+    applyToProducts: false,
+  }, true), {
+    serviceGstRate: 18,
+    productGstRate: 0,
+  });
+  assert.deepEqual(resolveConfiguredCategoryGstRates({
+    gstPercentage: 18,
+    applyToServices: true,
+    applyToProducts: true,
+  }, false), {
+    serviceGstRate: 0,
+    productGstRate: 0,
+  });
+  assert.deepEqual(resolveConfiguredCategoryGstRates({
+    gstPercentage: null,
+    rates: [
+      { category: "SERVICE", gstRate: 5, isActive: true },
+      { category: "PRODUCT", gstRate: 18, isActive: true },
+    ],
+  }, true), {
+    serviceGstRate: 5,
+    productGstRate: 18,
+  });
+});
+
+test("configured salon GST rates calculate exact service tax at 5%, 12%, and 18%", () => {
+  for (const percentage of [5, 12, 18]) {
+    const rates = resolveConfiguredCategoryGstRates({
+      gstPercentage: percentage,
+      applyToServices: true,
+      applyToProducts: false,
+    }, true);
+    const totals = calculateItemizedInvoiceTotals({
+      items: [{ itemType: "SERVICE", amountCents: 100000, lineDiscountCents: 0 }],
+      discountCents: 0,
+      couponDiscountCents: 0,
+      ...rates,
+      taxType: "IGST",
+      pricingMode: "EXCLUSIVE",
+    });
+    assert.equal(Number(totals.serviceGst), percentage * 10);
+    assert.equal(Number(totals.productGst), 0);
+    assert.equal(Number(totals.grandTotal), 1000 + percentage * 10);
+  }
+});
+
+test("configured 18% GST remains decimal-safe for inclusive and exclusive billing", () => {
+  const rates = resolveConfiguredCategoryGstRates({
+    gstPercentage: 18,
+    applyToServices: true,
+    applyToProducts: true,
+  }, true);
+  const exclusive = calculateItemizedInvoiceTotals({
+    items: [{ itemType: "SERVICE", amountCents: 100000, lineDiscountCents: 0 }],
+    discountCents: 0,
+    couponDiscountCents: 0,
+    ...rates,
+    taxType: "IGST",
+    pricingMode: "EXCLUSIVE",
+  });
+  assert.equal(Number(exclusive.totalGst), 180);
+  assert.equal(Number(exclusive.grandTotal), 1180);
+
+  const inclusive = calculateItemizedInvoiceTotals({
+    items: [{ itemType: "SERVICE", amountCents: 100000, lineDiscountCents: 0 }],
+    discountCents: 0,
+    couponDiscountCents: 0,
+    ...rates,
+    taxType: "IGST",
+    pricingMode: "INCLUSIVE",
+  });
+  assert.equal(Number(inclusive.taxableAmount), 847.46);
+  assert.equal(Number(inclusive.totalGst), 152.54);
+  assert.equal(Number(inclusive.grandTotal), 1000);
 });
 
 test("billing supports IGST and rejects discounts exceeding the invoice subtotal", () => {
@@ -544,6 +629,19 @@ test("GST configuration validates inclusive/exclusive pricing and place-of-suppl
   });
   assert.equal(config.pricingMode, "INCLUSIVE");
   assert.equal(config.cgstRate, 0);
+  const vendorConfig = updateGSTConfigSchema.parse({
+    gstName: "Salon GST",
+    gstNumber: "27ABCDE1234F1Z5",
+    gstPercentage: 12,
+    gstEnabled: true,
+    gstType: "EXCLUSIVE",
+    applyToServices: true,
+    applyToProducts: false,
+  });
+  assert.equal(vendorConfig.gstPercentage, 12);
+  assert.equal(vendorConfig.gstEnabled, true);
+  assert.equal(vendorConfig.applyToProducts, false);
+  assert.equal(updateGSTConfigSchema.safeParse({ gstPercentage: 100.01 }).success, false);
   assert.equal(updateGSTConfigSchema.safeParse({ placeOfSupplyStateCode: "2A" }).success, false);
   assert.equal(updateGSTConfigSchema.safeParse({ pricingMode: "MIXED" }).success, false);
 });

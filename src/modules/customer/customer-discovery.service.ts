@@ -326,7 +326,8 @@ async function queryRadiusBand(
       LEFT JOIN LATERAL (
         SELECT AVG(review."rating")::double precision AS rating, COUNT(*)::integer AS review_count
         FROM "Review" review
-        WHERE review."status" = 'APPROVED'
+        WHERE review."reviewType" = 'SALON'
+          AND review."status" IN ('APPROVED', 'PUBLISHED')
           AND review."visibility" = 'PUBLIC'
           AND review."rating" BETWEEN 1 AND 5
           AND review."salonId" = COALESCE(s."parentId", s."id")

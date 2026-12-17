@@ -52,17 +52,20 @@ export const createSalonWithVendorRole = async (
         data: {
             salonId: salon.id,
             businessName: salon.name,
-            cgstRate: 9,
-            sgstRate: 9,
-            igstRate: 18,
-            isActive: true,
-            isEnabled: true,
+            gstPercentage: 0,
+            applyToServices: true,
+            applyToProducts: true,
+            cgstRate: 0,
+            sgstRate: 0,
+            igstRate: 0,
+            isActive: false,
+            isEnabled: false,
         },
     });
     await tx.salonGSTRate.createMany({
         data: [
-            { salonId: salon.id, category: "SERVICE", gstRate: 5, isActive: true },
-            { salonId: salon.id, category: "PRODUCT", gstRate: 18, isActive: true },
+            { salonId: salon.id, category: "SERVICE", gstRate: 0, isActive: true },
+            { salonId: salon.id, category: "PRODUCT", gstRate: 0, isActive: true },
         ],
     });
 

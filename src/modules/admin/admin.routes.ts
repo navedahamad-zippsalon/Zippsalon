@@ -779,5 +779,4 @@ router.delete("/salons/:id", authenticate, requirePermissionOrRoles("branch.dele
  *         description: Forbidden
  */
 router.post("/demo-data/import", authenticate, authorizeRoles(APP_CONSTANTS.ROLES.ADMIN, "SUPER_ADMIN"), importDemoData);
-
 export default router;

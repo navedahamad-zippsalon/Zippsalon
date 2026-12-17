@@ -93,7 +93,7 @@ const menuTranslations: Record<MenuTranslationKey, MenuLabels> = {
     "referral.customersAndCodes": { en: "Customers & Referral Codes", hi: "ग्राहक और रेफ़रल कोड", "hi-Latn": "Customers aur Referral Codes" },
     "referral.walletRedemptions": { en: "Wallet Redemptions", hi: "वॉलेट रिडेम्प्शन", "hi-Latn": "Wallet Redemptions" },
     "referral.reports": { en: "Referral Reports", hi: "रेफ़रल रिपोर्ट", "hi-Latn": "Referral Reports" },
-    "review.management": { en: "Review Manage", hi: "समीक्षा प्रबंधन", "hi-Latn": "Review Manage" },
+    "review.management": { en: "Review Management", hi: "समीक्षा प्रबंधन", "hi-Latn": "Review Management" },
     coupons: { en: "Coupons", hi: "कूपन", "hi-Latn": "Coupons" },
     subscription: { en: "Subscription", hi: "सब्सक्रिप्शन", "hi-Latn": "Subscription" },
     "subscription.plans": { en: "Subscription Plans", hi: "सब्सक्रिप्शन प्लान", "hi-Latn": "Subscription Plans" },

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { gstController } from "./gst.controller";
-import { authenticate } from "../../common/middleware/auth.middleware";
+import { gstService } from "./gst.service";
+import { authenticate, AuthRequest, authorizeRoles } from "../../common/middleware/auth.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import {
@@ -13,15 +14,76 @@ import {
   gstRateUpdateSchema,
   gstSalonQuerySchema,
   updateGSTConfigSchema,
+  vendorGSTSettingsCreateSchema,
+  vendorGSTSettingsUpdateSchema,
 } from "../../validators/gst";
 import { uuidParam } from "../../validators/common";
 
 const router = Router();
+export const vendorGSTSettingsRouter = Router();
 const allowBookingView = requirePermissionOrRoles("bookings.view", "ADMIN", "SUPER_ADMIN");
 const allowGSTView = requirePermissionOrRoles("gst.view", "ADMIN", "SUPER_ADMIN");
 const allowGSTSettings = requirePermissionOrRoles("gst.settings.manage", "ADMIN", "SUPER_ADMIN");
+const vendorGSTSettingsQuerySchema = gstSalonQuerySchema.partial();
 
 router.use(authenticate);
+vendorGSTSettingsRouter.use(authenticate, authorizeRoles("VENDOR", "ADMIN", "SUPER_ADMIN"));
+
+/**
+ * @swagger
+ * /api/v1/vendor/gst-settings:
+ *   get:
+ *     summary: Get the authenticated salon's billing GST settings
+ *     tags: [Vendor]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: query, name: salonId, schema: { type: string, format: uuid }, description: Required when the vendor has multiple salons }]
+ *     responses: { 200: { description: GST settings }, 403: { description: Salon ownership or GST settings permission required } }
+ *   post:
+ *     summary: Create or initialize salon billing GST settings
+ *     tags: [Vendor]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: query, name: salonId, schema: { type: string, format: uuid } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/VendorGSTSettingsInput' } } } }
+ *     responses: { 201: { description: GST settings created or updated }, 400: { description: Invalid settings or salon context required } }
+ *   put:
+ *     summary: Update salon billing GST settings
+ *     tags: [Vendor]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: query, name: salonId, schema: { type: string, format: uuid } }]
+ *     requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/VendorGSTSettingsInput' } } } }
+ *     responses: { 200: { description: GST settings updated }, 400: { description: Invalid settings or salon context required } }
+ */
+vendorGSTSettingsRouter.get("/", validate({ query: vendorGSTSettingsQuerySchema }), async (req: AuthRequest, res, next) => {
+  try {
+    const actor = { userId: req.user!.userId, roles: req.user!.roles, salonId: req.user!.salonId };
+    const salonId = await gstService.resolveSettingsSalonId(actor, req.query.salonId as string | undefined);
+    res.json({ success: true, data: await gstService.getOrCreateGSTConfig(salonId, actor) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+vendorGSTSettingsRouter.post("/", validate({ query: vendorGSTSettingsQuerySchema, body: vendorGSTSettingsCreateSchema }), async (req: AuthRequest, res, next) => {
+  try {
+    const actor = { userId: req.user!.userId, roles: req.user!.roles, salonId: req.user!.salonId };
+    const salonId = await gstService.resolveSettingsSalonId(actor, req.query.salonId as string | undefined);
+    const data = await gstService.saveSalonGSTConfig(salonId, req.body, actor);
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+vendorGSTSettingsRouter.put("/", validate({ query: vendorGSTSettingsQuerySchema, body: vendorGSTSettingsUpdateSchema }), async (req: AuthRequest, res, next) => {
+  try {
+    const actor = { userId: req.user!.userId, roles: req.user!.roles, salonId: req.user!.salonId };
+    const salonId = await gstService.resolveSettingsSalonId(actor, req.query.salonId as string | undefined);
+    const data = await gstService.saveSalonGSTConfig(salonId, req.body, actor);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * @swagger
@@ -61,6 +123,13 @@ router.get("/config", allowGSTView, validate({ query: gstSalonQuerySchema }), gs
  *               businessName: { type: string }
  *               businessAddress: { type: string }
  *               businessState: { type: string }
+ *               gstName: { type: string, nullable: true }
+ *               gstNumber: { type: string, nullable: true, pattern: '^\\d{2}[A-Z0-9]{13}$' }
+ *               gstPercentage: { type: number, minimum: 0, maximum: 100, default: 0 }
+ *               gstEnabled: { type: boolean, default: false }
+ *               gstType: { type: string, enum: [INCLUSIVE, EXCLUSIVE], default: EXCLUSIVE }
+ *               applyToServices: { type: boolean, default: true }
+ *               applyToProducts: { type: boolean, default: true }
  *               gstin: { type: string, nullable: true, pattern: '^\\d{2}[A-Z0-9]{13}$' }
  *               placeOfSupplyStateCode: { type: string, nullable: true, pattern: '^\\d{2}$' }
  *               pricingMode: { type: string, enum: [INCLUSIVE, EXCLUSIVE] }
@@ -94,6 +163,13 @@ router.post("/config", allowGSTSettings, validate({ body: gstConfigCreateSchema 
  *               businessName: { type: string, nullable: true }
  *               businessAddress: { type: string, nullable: true }
  *               businessState: { type: string, nullable: true }
+ *               gstName: { type: string, nullable: true }
+ *               gstNumber: { type: string, nullable: true, pattern: '^\\d{2}[A-Z0-9]{13}$' }
+ *               gstPercentage: { type: number, minimum: 0, maximum: 100 }
+ *               gstEnabled: { type: boolean }
+ *               gstType: { type: string, enum: [INCLUSIVE, EXCLUSIVE] }
+ *               applyToServices: { type: boolean }
+ *               applyToProducts: { type: boolean }
  *               gstin: { type: string, nullable: true, pattern: '^\\d{2}[A-Z0-9]{13}$' }
  *               placeOfSupplyStateCode: { type: string, nullable: true, pattern: '^\\d{2}$' }
  *               pricingMode: { type: string, enum: [INCLUSIVE, EXCLUSIVE] }

@@ -19,7 +19,7 @@ import leadRoutes from "../../modules/lead/lead.routes";
 import masterRoutes from "../../modules/master/master.routes";
 import dashboardRoutes from "../../modules/dashboard/dashboard.routes";
 import reportsRoutes from "../../modules/reports/reports.routes";
-import gstRoutes from "../../modules/gst/gst.routes";
+import gstRoutes, { vendorGSTSettingsRouter } from "../../modules/gst/gst.routes";
 import inventoryRoutes from "../../modules/inventory/inventory.routes";
 import billingRoutes from "../../modules/billing/billing.routes";
 import couponManagementRoutes from "../../modules/billing/coupon-management.routes";
@@ -58,7 +58,13 @@ import notificationRoutes from "../../modules/notification/notification.routes";
 import deviceRoutes from "../../modules/notification/device.routes";
 import partnerBookingRoutes from "../../modules/partner-booking/partner-booking.routes";
 import paymentRoutes from "../../modules/payments/payment.routes";
-import { adminReviewRouter, customerReviewRouter, vendorReviewRouter } from "../../modules/reviews/review-management.routes";
+import {
+  adminReviewRouter,
+  customerBookingReviewRouter,
+  customerReviewRouter,
+  publicReviewRouter,
+  vendorReviewRouter,
+} from "../../modules/reviews/review-management.routes";
 
 const router = Router();
 const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunction) => {
@@ -89,6 +95,8 @@ router.use("/customer-invitations", customerInvitationRoutes);
 router.use("/customer/auth", customerAuthRoutes);
 router.use("/customer/referrals", customerReferralPublicRouter);
 router.use("/customer/reviews", customerReviewRouter);
+router.use("/customer/bookings", customerBookingReviewRouter);
+router.use("/public", publicReviewRouter);
 router.use("/", paymentRoutes);
 /**
  * @swagger
@@ -255,6 +263,7 @@ router.use(paymentWalletResourceRouter);
 router.use("/booking/commission", bookingCommissionAdminRouter);
 router.use("/vendor/finance", bookingFinanceVendorRouter);
 router.use("/vendor/wallet", bookingVendorWalletRouter);
+router.use("/vendor/gst-settings", vendorGSTSettingsRouter);
 router.use("/gst", gstRoutes);
 router.use("/inventory", inventoryRoutes);
 router.use("/billing", billingRoutes);

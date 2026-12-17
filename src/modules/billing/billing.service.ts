@@ -20,7 +20,12 @@ import { inventoryService } from "../inventory/inventory.service";
 import { resolveSalonCustomer } from "../customer/customer.service";
 import { whatsappService } from "../whatsapp/whatsapp.service";
 import { normalizePhone } from "../whatsapp/utils/phone";
-import { calculateInvoiceTotals, calculateItemizedInvoiceTotals, resolveInvoiceGstRates } from "./billing-calculation";
+import {
+  calculateInvoiceTotals,
+  calculateItemizedInvoiceTotals,
+  resolveConfiguredCategoryGstRates,
+  resolveInvoiceGstRates,
+} from "./billing-calculation";
 import {
   deleteCoupon as deleteManagedCoupon,
   getOwnedCoupon,
@@ -391,7 +396,7 @@ function assertGstTreatmentAllowed(applyGst: boolean, config: { gstin: string | 
 
 function createTaxCalculationSnapshot(input: {
   applyGst: boolean;
-  config: { gstin: string | null } | null;
+  config: { gstin: string | null; gstName?: string | null; gstPercentage?: number | string | Prisma.Decimal | null } | null;
   taxType: "CGST_SGST" | "IGST";
   pricingMode: "INCLUSIVE" | "EXCLUSIVE";
   placeOfSupplyStateCode: string | null;
@@ -416,6 +421,8 @@ function createTaxCalculationSnapshot(input: {
     gstEnabled: input.applyGst,
     registrationType: input.config?.gstin ? "REGISTERED" : "UNREGISTERED",
     gstin: input.config?.gstin ?? null,
+    gstName: input.config?.gstName ?? null,
+    gstPercentage: input.config?.gstPercentage?.toString() ?? null,
     taxType: input.applyGst ? input.taxType : null,
     pricingMode: input.pricingMode,
     placeOfSupplyStateCode: input.applyGst ? input.placeOfSupplyStateCode : null,
@@ -456,7 +463,7 @@ function createTaxCalculationSnapshot(input: {
 
 function createItemizedTaxCalculationSnapshot(input: {
   applyGst: boolean;
-  config: { gstin: string | null } | null;
+  config: { gstin: string | null; gstName?: string | null; gstPercentage?: number | string | Prisma.Decimal | null } | null;
   taxType: "CGST_SGST" | "IGST";
   pricingMode: "INCLUSIVE" | "EXCLUSIVE";
   placeOfSupplyStateCode: string | null;
@@ -478,6 +485,8 @@ function createItemizedTaxCalculationSnapshot(input: {
     gstEnabled: input.applyGst,
     registrationType: input.config?.gstin ? "REGISTERED" : "UNREGISTERED",
     gstin: input.config?.gstin ?? null,
+    gstName: input.config?.gstName ?? null,
+    gstPercentage: input.config?.gstPercentage?.toString() ?? null,
     taxType: input.applyGst ? input.taxType : null,
     pricingMode: input.pricingMode,
     placeOfSupplyStateCode: input.applyGst ? input.placeOfSupplyStateCode : null,
@@ -2667,6 +2676,10 @@ export async function getCompletedBookingForBilling(bookingId: string, actor: Bi
           gstin: true,
           placeOfSupplyStateCode: true,
           pricingMode: true,
+          gstName: true,
+          gstPercentage: true,
+          applyToServices: true,
+          applyToProducts: true,
           cgstRate: true,
           sgstRate: true,
           igstRate: true,
@@ -3227,6 +3240,10 @@ async function generateIndependentInvoice(
         gstin: true,
         placeOfSupplyStateCode: true,
         pricingMode: true,
+        gstName: true,
+        gstPercentage: true,
+        applyToServices: true,
+        applyToProducts: true,
         cgstRate: true,
         sgstRate: true,
         igstRate: true,
@@ -3391,13 +3408,7 @@ async function generateIndependentInvoice(
   await assertGstOverridePermission(actor, location.branchId ?? location.salonId, input.applyGst, taxEnabled, "billing.invoice.create");
   const applyGst = input.applyGst ?? taxEnabled;
   const taxSettings = resolveInvoiceTaxSettings(effectiveGstConfig, applyGst, input.taxType);
-  const configuredRates = new Map((effectiveGstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
-  const serviceGstRate = applyGst && configuredRates.get("SERVICE")?.isActive
-    ? Number(configuredRates.get("SERVICE")?.gstRate)
-    : 0;
-  const productGstRate = applyGst && configuredRates.get("PRODUCT")?.isActive
-    ? Number(configuredRates.get("PRODUCT")?.gstRate)
-    : 0;
+  const { serviceGstRate, productGstRate } = resolveConfiguredCategoryGstRates(effectiveGstConfig, applyGst);
   const initialPayment = input.payment;
   if (initialPayment?.method === PaymentMethod.RAZORPAY) {
     throw { status: 422, code: "USE_BOOKING_GATEWAY_PAYMENT", message: "Record an independent invoice payment using an available manual payment method." };
@@ -3620,6 +3631,10 @@ async function generateBookingInvoice(
               gstin: true,
               placeOfSupplyStateCode: true,
               pricingMode: true,
+              gstName: true,
+              gstPercentage: true,
+              applyToServices: true,
+              applyToProducts: true,
               cgstRate: true,
               sgstRate: true,
               igstRate: true,
@@ -3877,13 +3892,7 @@ async function generateBookingInvoice(
       await assertGstOverridePermission(actor, booking.branchId ?? booking.salonId, input.applyGst, taxEnabled, "billing.invoice.create");
       const applyGst = input.applyGst ?? taxEnabled;
       const taxSettings = resolveInvoiceTaxSettings(invoiceGstConfig, applyGst, input.taxType);
-      const configuredRates = new Map((invoiceGstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
-      const serviceGstRate = applyGst && configuredRates.get("SERVICE")?.isActive
-        ? Number(configuredRates.get("SERVICE")?.gstRate)
-        : 0;
-      const productGstRate = applyGst && configuredRates.get("PRODUCT")?.isActive
-        ? Number(configuredRates.get("PRODUCT")?.gstRate)
-        : 0;
+      const { serviceGstRate, productGstRate } = resolveConfiguredCategoryGstRates(invoiceGstConfig, applyGst);
       const itemizedTotals = calculateItemizedInvoiceTotals({
         items: invoiceItems.map((item) => ({
           itemType: item.itemType,
@@ -4359,6 +4368,13 @@ export async function getBillingGSTConfiguration(actor: BillingActor, branchId?:
     registrationType: config?.gstin ? "REGISTERED" : "UNREGISTERED",
     config: config ? {
       ...config,
+      gstEnabled: config.isEnabled,
+      gstName: config.gstName,
+      gstNumber: config.gstin,
+      gstPercentage: config.gstPercentage === null ? null : Number(config.gstPercentage),
+      gstType: config.pricingMode,
+      applyToServices: config.applyToServices,
+      applyToProducts: config.applyToProducts,
       rates: rates.map((rate) => ({ ...rate, gstRate: Number(rate.gstRate) })),
     } : null,
   };
@@ -5081,7 +5097,7 @@ async function buildBillingCouponPreview(
   }
   assertGstTreatmentAllowed(applyGst, gstConfig);
   const taxSettings = resolveInvoiceTaxSettings(gstConfig, applyGst, query.taxType);
-  const rates = new Map((gstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
+  const { serviceGstRate, productGstRate } = resolveConfiguredCategoryGstRates(gstConfig, applyGst);
   const previewTotals = calculateItemizedInvoiceTotals({
     items: invoiceItems.map((item) => ({
       itemType: item.itemType,
@@ -5092,8 +5108,8 @@ async function buildBillingCouponPreview(
     couponDiscountCents: result.discountCents,
     couponDiscountByItemCents: result.discountByItemCents,
     couponEligibleByItem: result.eligibleByItem,
-    serviceGstRate: applyGst && rates.get("SERVICE")?.isActive ? Number(rates.get("SERVICE")?.gstRate) : 0,
-    productGstRate: applyGst && rates.get("PRODUCT")?.isActive ? Number(rates.get("PRODUCT")?.gstRate) : 0,
+    serviceGstRate,
+    productGstRate,
     taxType: taxSettings.taxType,
     pricingMode: taxSettings.pricingMode,
   });
@@ -5123,8 +5139,16 @@ async function buildBillingCouponPreview(
     totalDiscount: fromCents(requestedManualDiscountCents + result.discountCents),
     total: fromCents(subtotalCents - requestedManualDiscountCents - result.discountCents),
     taxableAmount: previewTotals.taxableAmount,
+    serviceTaxableAmount: previewTotals.serviceTaxableAmount,
+    productTaxableAmount: previewTotals.productTaxableAmount,
     serviceGst: previewTotals.serviceGst,
     productGst: previewTotals.productGst,
+    cgstRate: previewTotals.cgstRate,
+    sgstRate: previewTotals.sgstRate,
+    igstRate: previewTotals.igstRate,
+    cgst: previewTotals.cgst,
+    sgst: previewTotals.sgst,
+    igst: previewTotals.igst,
     totalGst: previewTotals.totalGst,
     grandTotal: previewTotals.grandTotal,
     finalAmount: previewTotals.grandTotal,
@@ -5197,9 +5221,8 @@ export async function previewBillingTotals(input: {
     ? { gstin: gstConfiguration.config.gstin, isActive: gstConfiguration.config.isActive }
     : null);
   const taxSettings = resolveInvoiceTaxSettings(gstConfiguration.config, applyGst, input.taxType);
-  const rates = new Map((gstConfiguration.config?.rates ?? []).map((rate) => [rate.category, rate]));
-  const serviceGstRate = applyGst && rates.get("SERVICE")?.isActive ? Number(rates.get("SERVICE")?.gstRate) : 0;
-  const productGstRate = applyGst && rates.get("PRODUCT")?.isActive ? Number(rates.get("PRODUCT")?.gstRate) : 0;
+  const { serviceGstRate, productGstRate } =
+    resolveConfiguredCategoryGstRates(gstConfiguration.config, applyGst);
   const totals = calculateItemizedInvoiceTotals({
     items: subtotalItems,
     discountCents: lineDiscountCents + billDiscountCents,
@@ -5224,8 +5247,16 @@ export async function previewBillingTotals(input: {
     discount: fromCents(0),
     totalDiscount: fromCents(lineDiscountCents + billDiscountCents),
     taxableAmount: totals.taxableAmount,
+    serviceTaxableAmount: totals.serviceTaxableAmount,
+    productTaxableAmount: totals.productTaxableAmount,
     serviceGst: totals.serviceGst,
     productGst: totals.productGst,
+    cgstRate: totals.cgstRate,
+    sgstRate: totals.sgstRate,
+    igstRate: totals.igstRate,
+    cgst: totals.cgst,
+    sgst: totals.sgst,
+    igst: totals.igst,
     totalGst: totals.totalGst,
     grandTotal: totals.grandTotal,
     finalAmount: totals.grandTotal,
@@ -5388,6 +5419,11 @@ type InvoiceRevisionInput = {
 
 function invoiceRevisionSnapshot(invoice: {
   invoiceNumber: string;
+  customerGstProfileId: string | null;
+  customerGstin: string | null;
+  customerBusinessName: string | null;
+  customerGstAddress: string | null;
+  customerGstSnapshot: Prisma.JsonValue | null;
   taxMode: string;
   taxType: string | null;
   taxPricingMode: string;
@@ -5437,6 +5473,11 @@ function invoiceRevisionSnapshot(invoice: {
 }>) {
   return {
     invoiceNumber: invoice.invoiceNumber,
+    customerGstProfileId: invoice.customerGstProfileId,
+    customerGstin: invoice.customerGstin,
+    customerBusinessName: invoice.customerBusinessName,
+    customerGstAddress: invoice.customerGstAddress,
+    customerGstSnapshot: invoice.customerGstSnapshot,
     taxMode: invoice.taxMode,
     taxType: invoice.taxType,
     taxPricingMode: invoice.taxPricingMode,
@@ -6003,7 +6044,7 @@ export async function reviseInvoice(
     const applyGst = input.applyGst ?? (current.taxMode === "GST" && configuredGst);
     await assertGstOverridePermission(actor, locationId, input.applyGst, configuredGst);
     const taxSettings = resolveInvoiceTaxSettings(gstConfig, applyGst, input.taxType);
-    const configuredRates = new Map((gstConfig?.rates ?? []).map((rate) => [rate.category, rate]));
+    const { serviceGstRate, productGstRate } = resolveConfiguredCategoryGstRates(gstConfig, applyGst);
     const itemizedTotals = calculateItemizedInvoiceTotals({
       items: activeItems.map((item) => ({
         itemType: item.itemType,
@@ -6014,12 +6055,8 @@ export async function reviseInvoice(
       couponDiscountCents,
       couponDiscountByItemCents,
       couponEligibleByItem,
-      serviceGstRate: applyGst && configuredRates.get("SERVICE")?.isActive
-        ? Number(configuredRates.get("SERVICE")?.gstRate)
-        : 0,
-      productGstRate: applyGst && configuredRates.get("PRODUCT")?.isActive
-        ? Number(configuredRates.get("PRODUCT")?.gstRate)
-        : 0,
+      serviceGstRate,
+      productGstRate,
       taxType: taxSettings.taxType,
       pricingMode: taxSettings.pricingMode,
     });

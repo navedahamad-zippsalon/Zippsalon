@@ -444,10 +444,10 @@ async function main() {
     for (const menu of menus) {
         const existingMenu = await prisma.menu.findFirst({ where: { path: menu.path, parentId: null } });
         const newMenu = existingMenu ?? await prisma.menu.create({
-            data: { label: menu.label, path: menu.path, icon: menu.icon, order: menu.order },
+            data: { label: menu.label, path: menu.path, icon: menu.icon, order: menu.order, audience: (menu as any).audience ?? "ALL" },
         });
         if (existingMenu) {
-            await prisma.menu.update({ where: { id: existingMenu.id }, data: { label: menu.label, icon: menu.icon, order: menu.order } });
+            await prisma.menu.update({ where: { id: existingMenu.id }, data: { label: menu.label, icon: menu.icon, order: menu.order, audience: (menu as any).audience ?? "ALL" } });
         }
 
         for (const permAction of menu.permissions) {

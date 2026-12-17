@@ -708,13 +708,13 @@ function isCouponApplicable(coupon: any, context: { salonId?: string; branchId?:
 }
 
 const publicReviewWhere = {
-  status: ReviewStatus.APPROVED,
+  status: { in: [ReviewStatus.APPROVED, ReviewStatus.PUBLISHED] },
   visibility: "PUBLIC" as const,
 };
 
 export async function reviewsForSalon(salonId: string) {
   const reviews = await prisma.review.findMany({
-    where: { salonId, ...publicReviewWhere },
+    where: { salonId, reviewType: "SALON", ...publicReviewWhere },
     orderBy: { createdAt: "desc" },
     select: {
       id: true,

@@ -343,11 +343,18 @@ async function ensureCustomer(tx: Prisma.TransactionClient, email: string, first
 }
 
 async function ensureReview(tx: Prisma.TransactionClient, bookingId: string, customerId: string, salonId: string, branchId: string | null, staffId: string | null, rating: number, comment: string) {
-  await tx.review.upsert({
-    where: { customerId_bookingId: { customerId, bookingId } },
-    update: { rating, comment, status: "APPROVED", visibility: "PUBLIC", salonId, branchId, staffId },
-    create: { customerId, bookingId, salonId, branchId, staffId, rating, comment, status: "APPROVED", visibility: "PUBLIC" },
+  const existing = await tx.review.findFirst({
+    where: { customerId, bookingId, reviewType: "SALON" },
+    select: { id: true },
   });
+  const data = { rating, comment, status: "APPROVED" as const, visibility: "PUBLIC" as const, salonId, branchId, staffId };
+  if (existing) {
+    await tx.review.update({ where: { id: existing.id }, data });
+  } else {
+    await tx.review.create({
+      data: { customerId, bookingId, reviewType: "SALON", ...data },
+    });
+  }
 }
 
 async function seedZippBeautyDemoData(tx: Prisma.TransactionClient, vendorUser: any, salon: any) {

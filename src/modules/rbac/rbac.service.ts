@@ -42,7 +42,7 @@ export const getMenus = async (userRoles: string[], userPermissions: string[], f
     const permissionKey = [...userPermissions].sort().join(",");
     const subscriptionPermissionKey = subscriptionPermissions ? [...subscriptionPermissions].sort().join(",") : "none";
     const subscriptionMenuKey = subscriptionMenuIds ? [...subscriptionMenuIds].sort().join(",") : "none";
-    const cacheKey = `menus:v16:${[...userRoles].sort().join(",")}:${permissionKey}:${subscriptionPermissionKey}:${subscriptionMenuKey}:${canFetchAll}:${sidebarOnly}`;
+    const cacheKey = `menus:v17:${[...userRoles].sort().join(",")}:${permissionKey}:${subscriptionPermissionKey}:${subscriptionMenuKey}:${canFetchAll}:${sidebarOnly}`;
     const menus = await cacheGetOrSet(cacheKey, async () => {
         const menuRows = await prisma.menu.findMany({
             where: { 

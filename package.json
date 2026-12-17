@@ -33,6 +33,7 @@
     "seed:payment-wallet-demo": "ts-node --files scripts/seed-payment-wallet-demo.ts",
     "reset:payment-wallet-demo": "ts-node --files scripts/reset-payment-wallet-demo.ts",
     "seed:customer-inventory": "ts-node scripts/seed-customer-inventory.ts",
+    "seed:review-demo": "ts-node --files scripts/seed-review-demo.ts",
     "seed:glowstudio-demo": "ts-node scripts/seed-glowstudio-demo.ts",
     "seed:tracking-demo": "ts-node --transpile-only scripts/seed-tracking-demo.ts",
     "repair:vendor-permissions": "ts-node scripts/repair-vendor-permissions.ts",

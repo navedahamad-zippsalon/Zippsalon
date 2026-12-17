@@ -1,0 +1,12 @@
+ALTER TABLE "GSTConfiguration"
+  ADD COLUMN "gstName" TEXT,
+  ADD COLUMN "gstPercentage" DECIMAL(7,4),
+  ADD COLUMN "applyToServices" BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN "applyToProducts" BOOLEAN NOT NULL DEFAULT true;
+
+ALTER TABLE "GSTConfiguration"
+  ALTER COLUMN "isEnabled" SET DEFAULT false,
+  ALTER COLUMN "isActive" SET DEFAULT false,
+  ALTER COLUMN "cgstRate" SET DEFAULT 0,
+  ALTER COLUMN "sgstRate" SET DEFAULT 0,
+  ALTER COLUMN "igstRate" SET DEFAULT 0;

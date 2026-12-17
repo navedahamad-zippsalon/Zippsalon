@@ -4,10 +4,41 @@ const cents = (value: number | string | Prisma.Decimal) => Math.round(Number(val
 const fromCents = (value: number) => new Prisma.Decimal((value / 100).toFixed(2));
 
 export const DEFAULT_INVOICE_GST_RATES = Object.freeze({
-  cgst: 9,
-  sgst: 9,
-  igst: 18,
+  cgst: 0,
+  sgst: 0,
+  igst: 0,
 });
+
+export function resolveConfiguredCategoryGstRates(
+  config: {
+    gstPercentage?: number | string | Prisma.Decimal | null;
+    applyToServices?: boolean;
+    applyToProducts?: boolean;
+    rates?: Array<{ category: string; gstRate: number | string | Prisma.Decimal; isActive: boolean }>;
+  } | null,
+  applyGst: boolean,
+) {
+  if (!applyGst || !config) return { serviceGstRate: 0, productGstRate: 0 };
+  if (config.gstPercentage !== undefined && config.gstPercentage !== null) {
+    const percentage = Number(config.gstPercentage);
+    if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) {
+      throw { status: 400, code: "INVALID_GST_RATE", message: "GST rate must be between 0 and 100." };
+    }
+    return {
+      serviceGstRate: config.applyToServices === false ? 0 : percentage,
+      productGstRate: config.applyToProducts === false ? 0 : percentage,
+    };
+  }
+  const rates = new Map((config.rates ?? []).map((rate) => [rate.category, rate]));
+  return {
+    serviceGstRate: config.applyToServices !== false && rates.get("SERVICE")?.isActive
+      ? Number(rates.get("SERVICE")?.gstRate)
+      : 0,
+    productGstRate: config.applyToProducts !== false && rates.get("PRODUCT")?.isActive
+      ? Number(rates.get("PRODUCT")?.gstRate)
+      : 0,
+  };
+}
 
 export function resolveInvoiceGstRates(
   config: { cgstRate?: number | null; sgstRate?: number | null; igstRate?: number | null } | null,

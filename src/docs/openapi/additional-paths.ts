@@ -47,8 +47,12 @@ const definitions: PathDefinition[] = [
   ["/api/v1/customer/reviews/{id}", "get", "Get an owned customer review", "Customer"],
   ["/api/v1/customer/reviews/{id}", "put", "Update the customer review", "Customer", true],
   ["/api/v1/customer/reviews/{id}", "delete", "Delete the customer review", "Customer"],
+  ["/api/v1/customer/bookings/{bookingId}/review-eligibility", "get", "Check review eligibility after payment or finalized billing", "Customer"],
+  ["/api/v1/customer/bookings/{bookingId}/reviews", "get", "Get booking review status and eligible services", "Customer"],
   ["/api/v1/admin/reviews", "get", "Search and filter salon reviews", "Review Management"],
   ["/api/v1/admin/reviews/{id}", "get", "Get a review and its moderation audit history", "Review Management"],
+  ["/api/v1/admin/reviews/{id}", "delete", "Soft-delete a review with moderation audit history", "Review Management", true],
+  ["/api/v1/admin/reviews/{id}/status", "patch", "Publish, hide, or reject a review", "Review Management", true],
   ["/api/v1/admin/reviews/{id}/approve", "patch", "Approve a pending review", "Review Management", true],
   ["/api/v1/admin/reviews/{id}/hide", "patch", "Hide a review from public listings", "Review Management", true],
   ["/api/v1/admin/reviews/{id}/reject", "patch", "Reject a review", "Review Management", true],
@@ -61,6 +65,8 @@ const definitions: PathDefinition[] = [
   ["/api/v1/admin/reviews/moderation-requests/{requestId}/reject", "patch", "Reject a salon-owner moderation request", "Review Management", true],
   ["/api/v1/vendor/reviews/{id}/moderation-request", "post", "Request review moderation for an owned salon", "Vendor", true],
   ["/api/v1/vendor/reviews/{id}/moderation-requests", "get", "Get moderation request history for an owned review", "Vendor"],
+  ["/api/v1/public/salons/{salonId}/reviews", "get", "List public salon and service reviews with separate ratings", "Public"],
+  ["/api/v1/public/services/{serviceId}/reviews", "get", "List public reviews for a service", "Public"],
   ["/api/v1/customer/wallet", "get", "Get the customer wallet balance", "Customer"],
   ["/api/v1/customer/wallet/transactions", "get", "List customer wallet transactions", "Customer"],
   ["/api/v1/customer/referral", "get", "Get customer referral records", "Customer"],
@@ -910,12 +916,15 @@ additionalOpenapiPaths["/api/v1/customer/reviews"] = {
       { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
       { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
       { in: "query", name: "salonId", schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "serviceId", schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "reviewType", schema: { type: "string", enum: ["SALON", "SERVICE"] } },
+      { in: "query", name: "status", schema: { type: "string", enum: ["PENDING", "APPROVED", "PUBLISHED", "HIDDEN", "REJECTED"] } },
     ],
     responses: { "200": { description: "Paginated reviews owned by the authenticated customer." }, "401": { description: "Authentication required." }, "403": { description: "Customer role required." } },
   },
   post: {
     summary: "Submit a rating for a completed customer booking",
-    description: "A written review is optional; an empty reviewText is accepted. New submissions are pending moderation.",
+    description: "Customers may submit one SALON review per completed booking and one SERVICE review per booking service. New submissions are published immediately. A written review is optional.",
     tags: ["Customer"],
     security: [{ bearerAuth: [] }],
     requestBody: {
@@ -929,6 +938,9 @@ additionalOpenapiPaths["/api/v1/customer/reviews"] = {
             properties: {
               bookingId: { type: "string", format: "uuid" },
               salonId: { type: "string", format: "uuid" },
+              reviewType: { type: "string", enum: ["SALON", "SERVICE"], default: "SALON" },
+              bookingServiceId: { type: "string", format: "uuid", description: "Required for SERVICE reviews." },
+              serviceId: { type: "string", format: "uuid", description: "Must be part of the selected booking service." },
               rating: { type: "integer", minimum: 1, maximum: 5 },
               reviewText: { type: "string", maxLength: 5000 },
               comment: { type: "string", maxLength: 5000, description: "Backward-compatible alias for reviewText." },
@@ -938,7 +950,36 @@ additionalOpenapiPaths["/api/v1/customer/reviews"] = {
         },
       },
     },
-    responses: { "201": { description: "Review submitted for moderation." }, "400": { description: "Invalid rating or booking relationship." }, "401": { description: "Authentication required." }, "403": { description: "Booking ownership required." }, "409": { description: "Booking is incomplete or already reviewed." } },
+    responses: { "201": { description: "Review saved and published immediately." }, "400": { description: "Invalid rating or service is not part of the booking." }, "401": { description: "Authentication required." }, "403": { description: "Booking belongs to another customer." }, "409": { description: "Duplicate review exists." }, "422": { description: "Payment or finalized bill is required, or the booking was cancelled." } },
+  },
+};
+additionalOpenapiPaths["/api/v1/customer/bookings/{bookingId}/reviews"] = {
+  get: {
+    summary: "Check review eligibility and review status for a completed booking",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ in: "path", name: "bookingId", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: {
+      "200": { description: "Payment or finalized-bill eligibility, salon review status, and each eligible booking service." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Booking belongs to another customer." },
+      "404": { description: "Booking not found." },
+    },
+  },
+};
+additionalOpenapiPaths["/api/v1/customer/bookings/{bookingId}/review-eligibility"] = {
+  get: {
+    summary: "Check review eligibility after successful payment or finalized invoice",
+    description: "A completed payment or an ISSUED invoice qualifies the booking. DRAFT and CANCELLED invoices do not. Cancelled bookings are never eligible.",
+    tags: ["Customer"],
+    security: [{ bearerAuth: [] }],
+    parameters: [{ in: "path", name: "bookingId", required: true, schema: { type: "string", format: "uuid" } }],
+    responses: {
+      "200": { description: "Review eligibility reason, salon review submission state, and per-service eligibility and submission state." },
+      "401": { description: "Authentication required." },
+      "403": { description: "Booking belongs to another customer." },
+      "404": { description: "Booking not found." },
+    },
   },
 };
 additionalOpenapiPaths["/api/v1/customer/reviews/{id}"] = {
@@ -985,12 +1026,38 @@ additionalOpenapiPaths["/api/v1/admin/reviews"] = {
   get: reviewAdminOperation("Search, paginate, and filter reviews across salons", {
     parameters: [
       ...["page", "limit"].map((name) => ({ in: "query", name, schema: { type: "integer", minimum: 1, ...(name === "limit" ? { maximum: 100, default: 20 } : { default: 1 }) } })),
-      ...["search", "salonId", "rating", "status", "visibility", "startDate", "endDate", "sortBy", "sortOrder"].map((name) => ({ in: "query", name, schema: { type: name === "rating" ? "integer" : "string" } })),
+      ...["search", "customerName", "customerMobile", "salonName", "serviceName", "salonId", "serviceId", "customerId", "reviewType", "rating", "status", "visibility", "startDate", "endDate", "sortBy", "sortOrder"].map((name) => ({ in: "query", name, schema: { type: name === "rating" ? "integer" : "string" } })),
     ],
   }),
 };
 additionalOpenapiPaths["/api/v1/admin/reviews/{id}"] = {
   get: reviewAdminOperation("Get review details and immutable moderation audit history", { parameters: [reviewIdParameter] }),
+  delete: reviewAdminOperation("Soft-delete a review and retain its moderation audit history", {
+    parameters: [reviewIdParameter],
+    requestBody: reviewDecisionBody,
+  }),
+};
+additionalOpenapiPaths["/api/v1/admin/reviews/{id}/status"] = {
+  patch: reviewAdminOperation("Publish, hide, or reject a review", {
+    parameters: [reviewIdParameter],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            required: ["status"],
+            additionalProperties: false,
+            properties: {
+              status: { type: "string", enum: ["PUBLISHED", "HIDDEN", "REJECTED"] },
+              reason: { type: "string", maxLength: 1000 },
+              notes: { type: "string", maxLength: 5000 },
+            },
+          },
+        },
+      },
+    },
+  }),
 };
 for (const [action, summary] of [
   ["approve", "Approve a pending review"],
@@ -1020,6 +1087,39 @@ additionalOpenapiPaths["/api/v1/admin/reviews/{id}/visibility"] = {
     },
   }),
 };
+additionalOpenapiPaths["/api/v1/public/salons/{salonId}/reviews"] = {
+  get: {
+    summary: "List published salon and service reviews with independent rating summaries",
+    tags: ["Public"],
+    parameters: [
+      { in: "path", name: "salonId", required: true, schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
+      { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+      { in: "query", name: "reviewType", schema: { type: "string", enum: ["SALON", "SERVICE"] } },
+      { in: "query", name: "serviceId", schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "rating", schema: { type: "integer", minimum: 1, maximum: 5 } },
+    ],
+    responses: {
+      "200": { description: "Published reviews, salon rating distribution, and service-wise ratings. Hidden, rejected, and deleted reviews are excluded." },
+      "404": { description: "Salon not found." },
+    },
+  },
+};
+additionalOpenapiPaths["/api/v1/public/services/{serviceId}/reviews"] = {
+  get: {
+    summary: "List published reviews and rating summary for a service",
+    tags: ["Public"],
+    parameters: [
+      { in: "path", name: "serviceId", required: true, schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
+      { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+    ],
+    responses: {
+      "200": { description: "Published service reviews, average rating, total reviews, and rating distribution." },
+      "404": { description: "Service not found." },
+    },
+  },
+};
 additionalOpenapiPaths["/api/v1/admin/reviews/summary"] = {
   get: reviewAdminOperation("Get review totals, rating distribution, moderation status, and pending requests", {
     parameters: [{ in: "query", name: "salonId", schema: { type: "string", format: "uuid" } }],
@@ -1031,6 +1131,25 @@ additionalOpenapiPaths["/api/v1/admin/reviews/salons"] = {
       { in: "query", name: "search", schema: { type: "string", maxLength: 120 } },
       { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
       { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+    ],
+  }),
+};
+additionalOpenapiPaths["/api/v1/admin/reviews/services"] = {
+  get: reviewAdminOperation("Search services for review filtering", {
+    parameters: [
+      { in: "query", name: "search", schema: { type: "string", maxLength: 120 } },
+      { in: "query", name: "salonId", schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "page", schema: { type: "integer", minimum: 1, default: 1 } },
+      { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 100, default: 20 } },
+    ],
+  }),
+};
+additionalOpenapiPaths["/api/v1/admin/reviews/export"] = {
+  get: reviewAdminOperation("Export filtered reviews as CSV or PDF", {
+    parameters: [
+      ...["customerName", "customerMobile", "salonName", "serviceName", "salonId", "serviceId", "reviewType", "status", "visibility", "startDate", "endDate"].map((name) => ({ in: "query", name, schema: { type: "string" } })),
+      { in: "query", name: "rating", schema: { type: "integer", minimum: 1, maximum: 5 } },
+      { in: "query", name: "format", required: true, schema: { type: "string", enum: ["csv", "pdf"] } },
     ],
   }),
 };

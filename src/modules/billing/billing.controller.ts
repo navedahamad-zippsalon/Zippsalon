@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from "express";
+import { Prisma } from "@prisma/client";
 import fs from "node:fs";
 import path from "node:path";
 import PDFDocument from "pdfkit";
@@ -59,6 +60,33 @@ const hideIdempotencyFields = <T extends { idempotencyKey?: string | null; idemp
   return visible;
 };
 
+type InvoiceGSTFieldsInput = Pick<
+  Awaited<ReturnType<typeof billingService.getInvoice>>,
+  "taxCalculationSnapshot" | "taxMode" | "salonGstin" | "taxPricingMode" | "totalGst" | "subtotal" | "discount" | "couponDiscount" | "grandTotal"
+>;
+
+function invoiceGSTFields(invoice: InvoiceGSTFieldsInput) {
+  const rawSnapshot = invoice.taxCalculationSnapshot;
+  const snapshot = rawSnapshot && typeof rawSnapshot === "object" && !Array.isArray(rawSnapshot)
+    ? rawSnapshot as Prisma.JsonObject
+    : null;
+  const snapshotPercentage = snapshot?.gstPercentage;
+  return {
+    gstEnabled: invoice.taxMode === "GST",
+    gstName: typeof snapshot?.gstName === "string" ? snapshot.gstName : null,
+    gstNumber: invoice.salonGstin,
+    gstPercentage: typeof snapshotPercentage === "string" || typeof snapshotPercentage === "number"
+      ? snapshotPercentage
+      : null,
+    gstType: invoice.taxPricingMode,
+    gstAmount: invoice.totalGst,
+    totalAmount: invoice.subtotal,
+    discountAmount: Number(invoice.discount) + Number(invoice.couponDiscount),
+    finalAmount: invoice.grandTotal,
+    gstSnapshot: invoice.taxCalculationSnapshot,
+  };
+}
+
 function localSalonLogoPath(logoUrl: string | null) {
   if (!logoUrl?.startsWith("/public/uploads/")) return null;
   const resolved = path.resolve(process.cwd(), logoUrl.slice(1));
@@ -92,6 +120,9 @@ function writeInvoicePdf(invoice: Awaited<ReturnType<typeof billingService.getSh
   document.text(`Mobile: ${invoice.customerMobile}`);
   if (invoice.customerEmail) document.text(`Email: ${invoice.customerEmail}`);
   if (invoice.customerAddress) document.text(`Address: ${invoice.customerAddress}`);
+  if (invoice.customerGstin) document.text(`Customer GSTIN: ${invoice.customerGstin}`);
+  if (invoice.customerBusinessName) document.text(`Business name: ${invoice.customerBusinessName}`);
+  if (invoice.customerGstAddress) document.text(`Customer GST billing address: ${invoice.customerGstAddress}`);
   if (invoice.branchName) document.text(`Branch: ${invoice.branchName}`);
   if (invoice.salonPhone) document.text(`Salon contact: ${invoice.salonPhone}`);
   if (invoice.salonEmail) document.text(`Salon email: ${invoice.salonEmail}`);
@@ -555,7 +586,7 @@ export const billingController = {
       res.status(201).json({
         success: true,
         message: "Invoice generated successfully",
-        data: hideIdempotencyFields({ ...data, gstEnabled: data.taxMode === "GST" }),
+        data: hideIdempotencyFields({ ...data, ...invoiceGSTFields(data) }),
       });
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "INVOICE_ALREADY_EXISTS"
@@ -567,7 +598,7 @@ export const billingController = {
             existingInvoice: true,
             invoiceId: invoice.id,
             message: "An invoice already exists for this booking.",
-            data: hideIdempotencyFields(invoice),
+            data: hideIdempotencyFields({ ...invoice, ...invoiceGSTFields(invoice) }),
           });
           return;
         } catch (invoiceError) {
@@ -585,6 +616,7 @@ export const billingController = {
       const data = await billingService.listInvoices(actor(req), query);
       const invoices = data.items.map((invoice) => ({
         ...hideIdempotencyFields(invoice),
+        ...invoiceGSTFields(invoice),
         bookingNumber: invoice.booking?.bookingNumber ?? null,
         bookingDate: invoice.booking?.bookingDate ?? null,
         customer: {
@@ -592,6 +624,10 @@ export const billingController = {
           mobile: invoice.customerMobile,
           email: invoice.customerEmail,
           address: invoice.customerAddress,
+          gstin: invoice.customerGstin,
+          businessName: invoice.customerBusinessName,
+          gstAddress: invoice.customerGstAddress,
+          gstProfile: invoice.customerGstSnapshot,
         },
         gst: invoice.totalGst,
         paidAmount: invoice.amountPaid,
@@ -623,12 +659,17 @@ export const billingController = {
       const invoice = await billingService.getInvoice(id, actor(req));
       const data = {
         ...hideIdempotencyFields(invoice),
+        ...invoiceGSTFields(invoice),
         bookingNumber: invoice.booking?.bookingNumber ?? null,
         customer: {
           name: invoice.customerName,
           mobile: invoice.customerMobile,
           email: invoice.customerEmail,
           address: invoice.customerAddress,
+          gstin: invoice.customerGstin,
+          businessName: invoice.customerBusinessName,
+          gstAddress: invoice.customerGstAddress,
+          gstProfile: invoice.customerGstSnapshot,
         },
 
         salon: {
@@ -682,14 +723,15 @@ export const billingController = {
       res.json({
         success: true,
         data: {
+          ...invoiceGSTFields(invoice),
           invoiceId: invoice.id,
           invoiceNumber: invoice.invoiceNumber,
-          gstEnabled: invoice.taxMode === "GST",
           taxMode: invoice.taxMode,
           taxType: invoice.taxType,
           taxPricingMode: invoice.taxPricingMode,
           placeOfSupplyStateCode: invoice.placeOfSupplyStateCode,
           taxCalculationSnapshot: invoice.taxCalculationSnapshot,
+          gstSnapshot: invoice.taxCalculationSnapshot,
           taxableAmount: invoice.taxableAmount,
           cgstRate: invoice.cgstRate,
           sgstRate: invoice.sgstRate,
@@ -717,6 +759,12 @@ export const billingController = {
         data: {
           invoiceId: data.id,
           gstEnabled: data.taxMode === "GST",
+          gstType: data.taxPricingMode,
+          gstAmount: data.totalGst,
+          totalAmount: data.subtotal,
+          discountAmount: Number(data.discount) + Number(data.couponDiscount),
+          finalAmount: data.grandTotal,
+          gstSnapshot: data.taxCalculationSnapshot,
           taxMode: data.taxMode,
           taxType: data.taxType,
           taxableAmount: data.taxableAmount,
@@ -910,6 +958,11 @@ export const billingController = {
       const gstSummary = invoice.taxMode === "GST"
         ? `<p>GSTIN: ${escape(invoice.salonGstin ?? "")} · Prices: GST ${escape(invoice.taxPricingMode.toLowerCase())}${invoice.placeOfSupplyStateCode ? ` · Place of supply state code: ${escape(invoice.placeOfSupplyStateCode)}` : ""}</p>`
         : "";
+      const customerGstDetails = [
+        invoice.customerGstin ? `Customer GSTIN: ${escape(invoice.customerGstin)}` : "",
+        invoice.customerBusinessName ? `Business: ${escape(invoice.customerBusinessName)}` : "",
+        invoice.customerGstAddress ? `GST billing address: ${escape(invoice.customerGstAddress)}` : "",
+      ].filter(Boolean).join(" · ");
       const taxRows = invoice.taxMode === "GST"
         ? [
           ["Taxable amount", invoice.taxableAmount],
@@ -929,7 +982,7 @@ export const billingController = {
       const paymentMethods = [...new Set(invoice.payments
         .filter((payment) => payment.status === "COMPLETED")
         .map((payment) => payment.method))].join(", ") || "Not recorded";
-      res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(invoice.invoiceNumber)}</title><style>body{font:14px Arial;margin:40px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd}.totals{margin-left:auto;width:280px}.totals td:last-child{text-align:right}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print</button>${logo}<h1>${escape(invoice.salonName)}</h1><p>${escape(invoice.salonAddress ?? "")}</p><p>${escape(invoice.salonPhone ?? "")} ${escape(invoice.salonEmail ?? "")}</p>${gstSummary}<h2>${invoiceHeading} ${escape(invoice.invoiceNumber)}</h2><p>Customer: ${escape(invoice.customerName)} · ${escape(invoice.customerMobile)} ${escape(invoice.customerEmail ?? "")}</p><table><thead><tr><th>Item</th><th>Type</th><th>Staff</th><th>Qty</th><th>Rate</th><th>Discount</th><th>GST</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table><table class="totals">${[
+      res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(invoice.invoiceNumber)}</title><style>body{font:14px Arial;margin:40px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd}.totals{margin-left:auto;width:280px}.totals td:last-child{text-align:right}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print</button>${logo}<h1>${escape(invoice.salonName)}</h1><p>${escape(invoice.salonAddress ?? "")}</p><p>${escape(invoice.salonPhone ?? "")} ${escape(invoice.salonEmail ?? "")}</p>${gstSummary}<h2>${invoiceHeading} ${escape(invoice.invoiceNumber)}</h2><p>Customer: ${escape(invoice.customerName)} · ${escape(invoice.customerMobile)} ${escape(invoice.customerEmail ?? "")}</p>${customerGstDetails ? `<p>${customerGstDetails}</p>` : ""}<table><thead><tr><th>Item</th><th>Type</th><th>Staff</th><th>Qty</th><th>Rate</th><th>Discount</th><th>GST</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table><table class="totals">${[
         ["Subtotal", invoice.subtotal], ["Discount", invoice.discount], [`Coupon (${invoice.couponCode ?? "Coupon"})`, invoice.couponDiscount],
         ...taxRows, ["Grand total", invoice.grandTotal],
         ["Paid", invoice.amountPaid], ["Balance due", invoice.balanceDue],

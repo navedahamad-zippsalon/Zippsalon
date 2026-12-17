@@ -768,7 +768,7 @@ export const getAllStaffService = async (adminId: string, adminRoles: string[] =
         }),
         prisma.review.groupBy({
             by: ["staffId"],
-            where: { staffId: { in: staffIds }, status: "APPROVED", visibility: "PUBLIC" },
+            where: { staffId: { in: staffIds }, status: { in: ["APPROVED", "PUBLISHED"] }, visibility: "PUBLIC" },
             _count: { _all: true },
             _avg: { rating: true },
         }),
@@ -1170,7 +1170,7 @@ export const getMyProfileService = async (userId: string) => {
         : null;
     const [reviewSummary, postCount, likeCount] = staffRecord ? await Promise.all([
         prisma.review.aggregate({
-            where: { staffId: staffRecord.id, status: "APPROVED", visibility: "PUBLIC" },
+            where: { staffId: staffRecord.id, status: { in: ["APPROVED", "PUBLISHED"] }, visibility: "PUBLIC" },
             _count: { _all: true },
             _avg: { rating: true },
         }),
@@ -1764,7 +1764,7 @@ export const getMyReviewsService = async (userId: string) => {
     if (!staffIds.length) throw { status: 404, message: "Staff record not found" };
     const [reviews, groupedRatings, summary] = await Promise.all([
         prisma.review.findMany({
-            where: { staffId: { in: staffIds }, status: "APPROVED", visibility: "PUBLIC" },
+            where: { staffId: { in: staffIds }, status: { in: ["APPROVED", "PUBLISHED"] }, visibility: "PUBLIC" },
             include: {
                 customer: { select: { firstName: true, lastName: true } },
                 booking: { include: { services: { select: { name: true } } } },
@@ -1774,11 +1774,11 @@ export const getMyReviewsService = async (userId: string) => {
         }),
         prisma.review.groupBy({
             by: ["rating"],
-            where: { staffId: { in: staffIds }, status: "APPROVED", visibility: "PUBLIC" },
+            where: { staffId: { in: staffIds }, status: { in: ["APPROVED", "PUBLISHED"] }, visibility: "PUBLIC" },
             _count: { _all: true },
         }),
         prisma.review.aggregate({
-            where: { staffId: { in: staffIds }, status: "APPROVED", visibility: "PUBLIC" },
+            where: { staffId: { in: staffIds }, status: { in: ["APPROVED", "PUBLISHED"] }, visibility: "PUBLIC" },
             _count: { _all: true },
             _avg: { rating: true },
         }),
@@ -2856,7 +2856,7 @@ export const getStaffPerformanceService = async (staffId: string, actorId: strin
             _count: { _all: true },
             _sum: { totalPaid: true },
         }),
-        prisma.review.aggregate({ where: { staffId, status: "APPROVED", visibility: "PUBLIC" }, _count: { _all: true }, _avg: { rating: true } }),
+        prisma.review.aggregate({ where: { staffId, status: { in: ["APPROVED", "PUBLISHED"] }, visibility: "PUBLIC" }, _count: { _all: true }, _avg: { rating: true } }),
         prisma.attendance.groupBy({ by: ["status"], where: { staffId }, _count: { _all: true } }),
     ]);
     const done = bookings.find(({ status }) => status === "DONE");

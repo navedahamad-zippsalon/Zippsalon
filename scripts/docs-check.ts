@@ -142,12 +142,12 @@ async function runDocsCheck() {
     { path: '/api/v1/staff/bookings/{bookingId}/complete-service', method: 'post', tag: 'Staff Service Management' },
   ];
   const syntheticNestedRouterPaths = new Set([
-    '/api/v1/admin/posts/export',
-    '/api/v1/admin/stories/export',
+    'GET /api/v1/admin/posts/export',
+    'GET /api/v1/admin/stories/export',
   ]);
 
   for (const ep of apiEndpoints) {
-    if (syntheticNestedRouterPaths.has(ep.path)) continue;
+    if (syntheticNestedRouterPaths.has(`${ep.method} ${ep.path}`)) continue;
     const methodLower = ep.method.toLowerCase();
     const pathItem = swaggerPaths[ep.path];
 

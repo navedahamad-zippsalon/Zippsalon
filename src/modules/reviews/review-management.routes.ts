@@ -6,12 +6,19 @@ import { requireCompletedProfileExceptOnboarding } from "../customer/customer-pr
 import * as controller from "./review-management.controller";
 import {
   adminModerationRequestQuerySchema,
+  adminReviewExportQuerySchema,
   adminReviewListQuerySchema,
   adminReviewSalonQuerySchema,
+  adminReviewServiceQuerySchema,
   adminReviewSummaryQuerySchema,
+  adminReviewStatusSchema,
+  bookingIdParamsSchema,
   customerReviewCreateSchema,
   customerReviewListQuerySchema,
   customerReviewUpdateSchema,
+  publicReviewListQuerySchema,
+  publicReviewSalonParamsSchema,
+  publicReviewServiceParamsSchema,
   reviewIdParamsSchema,
   reviewModerationDecisionSchema,
   reviewModerationRequestDecisionSchema,
@@ -21,8 +28,10 @@ import {
 } from "./review-management.validation";
 
 export const customerReviewRouter = Router();
+export const customerBookingReviewRouter = Router();
 export const adminReviewRouter = Router();
 export const vendorReviewRouter = Router();
+export const publicReviewRouter = Router();
 
 customerReviewRouter.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExceptOnboarding);
 customerReviewRouter.get("/", validate({ query: customerReviewListQuerySchema }), controller.listCustomerReviews);
@@ -35,6 +44,25 @@ customerReviewRouter.put(
 );
 customerReviewRouter.delete("/:id", validate({ params: reviewIdParamsSchema }), controller.deleteCustomerReview);
 
+customerBookingReviewRouter.get(
+  "/:bookingId/review-eligibility",
+  authenticate,
+  authorizeRoles("CUSTOMER"),
+  requireCompletedProfileExceptOnboarding,
+  requirePermission("customer.bookings.view"),
+  validate({ params: bookingIdParamsSchema }),
+  controller.getBookingReviewEligibility,
+);
+customerBookingReviewRouter.get(
+  "/:bookingId/reviews",
+  authenticate,
+  authorizeRoles("CUSTOMER"),
+  requireCompletedProfileExceptOnboarding,
+  requirePermission("customer.bookings.view"),
+  validate({ params: bookingIdParamsSchema }),
+  controller.getBookingReviews,
+);
+
 const adminAccess = (permission: string) => [
   authenticate,
   authorizeRoles("ADMIN", "SUPER_ADMIN"),
@@ -43,6 +71,8 @@ const adminAccess = (permission: string) => [
 
 adminReviewRouter.get("/salons", ...adminAccess("review-manage.view"),
   validate({ query: adminReviewSalonQuerySchema }), controller.listAdminReviewSalons);
+adminReviewRouter.get("/services", ...adminAccess("review-manage.view"),
+  validate({ query: adminReviewServiceQuerySchema }), controller.listAdminReviewServices);
 adminReviewRouter.get("/summary", ...adminAccess("review-manage.view"),
   validate({ query: adminReviewSummaryQuerySchema }), controller.getAdminReviewSummary);
 adminReviewRouter.get("/moderation-requests", ...adminAccess("review-manage.view"),
@@ -61,8 +91,22 @@ adminReviewRouter.patch(
 );
 adminReviewRouter.get("/", ...adminAccess("review-manage.view"),
   validate({ query: adminReviewListQuerySchema }), controller.listAdminReviews);
+adminReviewRouter.get("/export", ...adminAccess("review-manage.view"),
+  validate({ query: adminReviewExportQuerySchema }), controller.exportAdminReviews);
 adminReviewRouter.get("/:id", ...adminAccess("review-manage.view"),
   validate({ params: reviewIdParamsSchema }), controller.getAdminReview);
+adminReviewRouter.patch(
+  "/:id/status",
+  ...adminAccess("review-manage.edit"),
+  validate({ params: reviewIdParamsSchema, body: adminReviewStatusSchema }),
+  controller.updateAdminReviewStatus,
+);
+adminReviewRouter.delete(
+  "/:id",
+  ...adminAccess("review-manage.delete"),
+  validate({ params: reviewIdParamsSchema }),
+  controller.deleteAdminReview,
+);
 adminReviewRouter.patch("/:id/approve", ...adminAccess("review-manage.edit"),
   validate({ params: reviewIdParamsSchema, body: reviewModerationDecisionSchema }), controller.moderateReview("APPROVE"));
 adminReviewRouter.patch("/:id/hide", ...adminAccess("review-manage.edit"),
@@ -73,6 +117,17 @@ adminReviewRouter.patch("/:id/restore", ...adminAccess("review-manage.edit"),
   validate({ params: reviewIdParamsSchema, body: reviewModerationDecisionSchema }), controller.moderateReview("RESTORE"));
 adminReviewRouter.patch("/:id/visibility", ...adminAccess("review-manage.edit"),
   validate({ params: reviewIdParamsSchema, body: reviewVisibilitySchema }), controller.updateReviewVisibility);
+
+publicReviewRouter.get(
+  "/salons/:salonId/reviews",
+  validate({ params: publicReviewSalonParamsSchema, query: publicReviewListQuerySchema }),
+  controller.getPublicSalonReviews,
+);
+publicReviewRouter.get(
+  "/services/:serviceId/reviews",
+  validate({ params: publicReviewServiceParamsSchema, query: publicReviewListQuerySchema }),
+  controller.getPublicServiceReviews,
+);
 
 vendorReviewRouter.use(authenticate, authorizeRoles("VENDOR"));
 vendorReviewRouter.post(

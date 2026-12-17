@@ -173,7 +173,32 @@ router.use("/coupons", couponManagementRouter);
  *         taxMode: { type: string, enum: [GST, NON_GST] }
  *         taxType: { type: string, enum: [CGST_SGST, IGST], nullable: true }
  *         taxPricingMode: { type: string, enum: [INCLUSIVE, EXCLUSIVE] }
+ *         gstEnabled: { type: boolean }
+ *         gstName: { type: string, nullable: true }
+ *         gstNumber: { type: string, nullable: true }
+ *         gstPercentage: { type: number, nullable: true }
+ *         gstAmount: { type: string, example: "90.00" }
+ *         totalAmount: { type: string, example: "1000.00" }
+ *         discountAmount: { type: number, example: 0 }
+ *         finalAmount: { type: string, example: "1090.00" }
+ *         gstSnapshot: { type: object, nullable: true, additionalProperties: true }
  *         placeOfSupplyStateCode: { type: string, nullable: true }
+ *         customerGstProfileId: { type: string, format: uuid, nullable: true }
+ *         customerGstin: { type: string, nullable: true }
+ *         customerBusinessName: { type: string, nullable: true }
+ *         customerGstAddress: { type: string, nullable: true }
+ *         customerGstSnapshot: { $ref: '#/components/schemas/CustomerGSTInvoiceSnapshot' }
+ *         customer:
+ *           type: object
+ *           properties:
+ *             name: { type: string }
+ *             mobile: { type: string }
+ *             email: { type: string, nullable: true }
+ *             address: { type: string, nullable: true }
+ *             gstin: { type: string, nullable: true }
+ *             businessName: { type: string, nullable: true }
+ *             gstAddress: { type: string, nullable: true }
+ *             gstProfile: { $ref: '#/components/schemas/CustomerGSTInvoiceSnapshot' }
  *         grandTotal: { type: string, example: "2000.00" }
  *         originalGrandTotal: { type: string, example: "2000.00" }
  *         revisionNumber: { type: integer, example: 1 }

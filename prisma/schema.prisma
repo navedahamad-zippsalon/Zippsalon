@@ -111,6 +111,20 @@ enum GSTRateCategory {
   PRODUCT
 }
 
+enum CustomerGSTRegistrationType {
+  REGULAR
+  COMPOSITION
+  UNREGISTERED
+  CONSUMER
+  OTHER
+}
+
+enum CustomerGSTVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
 enum BillingPaymentStatus {
   UNPAID
   PARTIALLY_PAID
@@ -297,6 +311,11 @@ enum ReviewStatus {
   DELETED
 }
 
+enum ReviewType {
+  SALON
+  SERVICE
+}
+
 enum ReviewVisibility {
   PUBLIC
   PRIVATE
@@ -313,6 +332,7 @@ enum ReviewModerationAction {
   HIDE
   REJECT
   RESTORE
+  DELETE
   SET_VISIBILITY
   MODERATION_REQUEST_APPROVED
   MODERATION_REQUEST_REJECTED
@@ -825,6 +845,9 @@ model User {
   trackingActivities                   UserTrackingActivity[]
   inventoryReportsUpdated              InventoryDailyReportSetting[]   @relation("InventoryDailyReportSettingUpdater")
   billingInvoices                      BillingInvoice[]                @relation("BillingInvoiceCustomer")
+  customerGSTProfiles                  CustomerGSTProfile[]            @relation("CustomerGSTProfileCustomer")
+  customerGSTProfilesCreated           CustomerGSTProfile[]            @relation("CustomerGSTProfileCreator")
+  customerGSTProfilesUpdated           CustomerGSTProfile[]            @relation("CustomerGSTProfileUpdater")
   paymentsConfirmed                    Payment[]                       @relation("PaymentConfirmedBy")
   paymentRequestsCreated               PaymentRequest[]                @relation("PaymentRequestCreator")
   serviceInventoryMappingsCreated      ServiceInventory[]              @relation("ServiceInventoryCreatedBy")
@@ -2735,6 +2758,7 @@ model Service {
   inventoryMappings           ServiceInventory[]
   inventoryTransactions       InventoryTransaction[]        @relation("InventoryTransactionService")
   extraInventoryConsumptions  InventoryExtraConsumption[]
+  reviews                     Review[]
   upsellRecommendationsFrom   ServiceUpsellRecommendation[] @relation("ServiceUpsellSource")
   upsellRecommendationsTo     ServiceUpsellRecommendation[] @relation("ServiceUpsellRecommended")
   billingInvoiceItems         BillingInvoiceItem[]
@@ -2798,6 +2822,36 @@ model SalonCustomer {
   createdAt DateTime @default(now())
 
   @@unique([salonId, userId])
+}
+
+model CustomerGSTProfile {
+  id                 String                       @id @default(uuid())
+  customerId         String
+  gstin              String?
+  businessName       String
+  address            String
+  state              String
+  stateCode          String
+  city               String
+  pincode            String
+  country            String                       @default("India")
+  registrationType   CustomerGSTRegistrationType
+  verificationStatus CustomerGSTVerificationStatus @default(PENDING)
+  isDefault          Boolean                      @default(false)
+  isActive           Boolean                      @default(true)
+  createdById        String
+  updatedById        String?
+  createdAt          DateTime                     @default(now())
+  updatedAt          DateTime                     @updatedAt
+
+  customer  User            @relation("CustomerGSTProfileCustomer", fields: [customerId], references: [id], onDelete: Restrict)
+  createdBy User            @relation("CustomerGSTProfileCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy User?           @relation("CustomerGSTProfileUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  invoices  BillingInvoice[]
+
+  @@index([customerId, isActive, isDefault])
+  @@index([gstin])
+  @@index([createdAt])
 }
 
 // RBAC Schemas
@@ -2944,17 +2998,21 @@ model Lead {
 model GSTConfiguration {
   id                     String  @id @default(uuid())
   salonId                String
+  gstName                String?
+  gstPercentage          Decimal? @db.Decimal(7, 4)
+  applyToServices        Boolean @default(true)
+  applyToProducts        Boolean @default(true)
   businessName           String?
   businessAddress        String?
   businessState          String?
-  isEnabled              Boolean @default(true)
+  isEnabled              Boolean @default(false)
   gstin                  String?
   placeOfSupplyStateCode String?
   pricingMode            String  @default("EXCLUSIVE")
-  cgstRate               Float   @default(9.0) // Central GST rate in percentage
-  sgstRate               Float   @default(9.0) // State GST rate in percentage
-  igstRate               Float   @default(18.0) // Integrated GST rate in percentage
-  isActive               Boolean @default(true)
+  cgstRate               Float   @default(0.0)
+  sgstRate               Float   @default(0.0)
+  igstRate               Float   @default(0.0)
+  isActive               Boolean @default(false)
 
   salon    Salon     @relation(fields: [salonId], references: [id], onDelete: Cascade)
   bookings Booking[]
@@ -3214,16 +3272,19 @@ model CouponRedemption {
 }
 
 model Review {
-  id         String       @id @default(uuid())
-  customerId String
-  bookingId  String
-  salonId    String
-  branchId   String?
-  staffId    String?
-  rating     Int
-  comment    String?
-  status     ReviewStatus @default(PENDING)
-  visibility ReviewVisibility @default(PUBLIC)
+  id                String       @id @default(uuid())
+  customerId        String
+  bookingId         String
+  bookingServiceId  String?
+  salonId           String
+  branchId          String?
+  staffId           String?
+  serviceId         String?
+  reviewType        ReviewType   @default(SALON)
+  rating            Int
+  comment           String?
+  status            ReviewStatus @default(PUBLISHED)
+  visibility        ReviewVisibility @default(PUBLIC)
   moderationReason       String?
   moderationNotes        String?
   moderationRequestedBy  String?
@@ -3232,6 +3293,8 @@ model Review {
   moderatedAt            DateTime?
   customer   User         @relation(fields: [customerId], references: [id], onDelete: Cascade)
   booking    Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingService BookingService? @relation(fields: [bookingServiceId], references: [id], onDelete: SetNull)
+  service    Service?     @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   salon      Salon        @relation(fields: [salonId], references: [id], onDelete: Cascade)
   branch     Salon?       @relation("ReviewBranch", fields: [branchId], references: [id], onDelete: SetNull)
   staff      SalonStaff?  @relation(fields: [staffId], references: [id], onDelete: SetNull)
@@ -3242,10 +3305,12 @@ model Review {
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
 
-  @@unique([customerId, bookingId])
   @@index([salonId, status])
   @@index([salonId, status, visibility, createdAt])
   @@index([staffId, status])
+  @@index([serviceId, reviewType, status, visibility, createdAt])
+  @@index([bookingId, reviewType])
+  @@index([customerId, reviewType, createdAt])
   @@index([customerId, createdAt])
   @@index([status, createdAt])
 }
@@ -3553,6 +3618,7 @@ model BookingService {
   booking                    Booking                           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   service                    Service?                          @relation(fields: [serviceId], references: [id])
   combo                      Combo?                            @relation(fields: [comboId], references: [id])
+  reviews                    Review[]
   staff                      SalonStaff?                       @relation(fields: [staffId], references: [id], onDelete: SetNull)
   staffCommissionTransaction StaffCommissionTransaction?
   inventoryTransactions      InventoryTransaction[]            @relation("InventoryTransactionBookingService")
@@ -3858,6 +3924,11 @@ model BillingInvoice {
   customerMobile         String
   customerEmail          String?
   customerAddress        String?
+  customerGstProfileId   String?
+  customerGstin          String?
+  customerBusinessName   String?
+  customerGstAddress     String?
+  customerGstSnapshot    Json?
   salonName              String
   salonAddress           String?
   salonPhone             String?
@@ -3907,6 +3978,7 @@ model BillingInvoice {
 
   booking               Booking?                 @relation(fields: [bookingId], references: [id], onDelete: Restrict)
   customer              User?                    @relation("BillingInvoiceCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  customerGstProfile    CustomerGSTProfile?      @relation(fields: [customerGstProfileId], references: [id], onDelete: Restrict)
   salon                 Salon                    @relation("BillingInvoiceSalon", fields: [salonId], references: [id], onDelete: Restrict)
   branch                Salon?                   @relation("BillingInvoiceBranch", fields: [branchId], references: [id], onDelete: SetNull)
   coupon                Coupon?                  @relation(fields: [couponId], references: [id], onDelete: SetNull)
@@ -3924,6 +3996,8 @@ model BillingInvoice {
   @@index([paymentStatus, invoiceDate])
   @@index([status, invoiceDate])
   @@index([customerId, invoiceDate])
+  @@index([customerGstProfileId, invoiceDate])
+  @@index([customerGstin, invoiceDate])
   @@index([couponId, status])
 }
 

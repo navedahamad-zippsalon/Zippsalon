@@ -39,7 +39,8 @@ test("top-rated salon results include only ranked active-paid-plan rows and comp
     });
     assert.match(rankingQuery, /subscription\."status" = 'ACTIVE'/);
     assert.match(rankingQuery, /subscription\."amount" > 0/);
-    assert.match(rankingQuery, /review\."status" = 'APPROVED'/);
+    assert.match(rankingQuery, /review\."reviewType" = 'SALON'/);
+    assert.match(rankingQuery, /review\."status" IN \('APPROVED', 'PUBLISHED'\)/);
     assert.match(rankingQuery, /review\."visibility" = 'PUBLIC'/);
     assert.match(rankingQuery, /ORDER BY rating DESC, review_count DESC/);
   } finally {
@@ -72,7 +73,7 @@ test("top-rated salon search uses the joined address alias and parameterized nam
   }
 });
 
-test("home salon review summaries aggregate only approved public reviews in one grouped query", async () => {
+test("home salon review summaries aggregate only published public salon reviews in one grouped query", async () => {
   const originalGroupBy = prisma.review.groupBy;
   let query;
   prisma.review.groupBy = async (input) => {
@@ -84,7 +85,8 @@ test("home salon review summaries aggregate only approved public reviews in one 
     assert.deepEqual(summaries.get("salon-id"), { rating: 4.5, reviewCount: 4 });
     assert.deepEqual(query.where, {
       salonId: { in: ["salon-id"] },
-      status: "APPROVED",
+      reviewType: "SALON",
+      status: { in: ["APPROVED", "PUBLISHED"] },
       visibility: "PUBLIC",
       rating: { gte: 1, lte: 5 },
     });

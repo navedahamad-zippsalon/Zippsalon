@@ -338,7 +338,7 @@ export const dashboardService = {
     if (!salonIds.length) return emptyStats(query);
     const locationIds = scope.branchId ? [scope.branchId] : selected.all.filter((salon) => !salon.parentId ? salonIds.includes(salon.id) : salonIds.includes(salon.parentId)).map((salon) => salon.id);
 
-    const reviewWhere = { salonId: { in: salonIds }, ...(scope.branchId ? { branchId: scope.branchId } : {}), status: 'APPROVED' as const, visibility: 'PUBLIC' as const, createdAt: { gte: start, lte: end } };
+    const reviewWhere: Prisma.ReviewWhereInput = { salonId: { in: salonIds }, ...(scope.branchId ? { branchId: scope.branchId } : {}), reviewType: 'SALON', status: { in: ['APPROVED', 'PUBLISHED'] }, visibility: 'PUBLIC', createdAt: { gte: start, lte: end } };
     const [bookingCounts, payments, customers, staff, services, reviews, rating, reviewDistribution, upcoming, recentBookings, recentReviews, attendance, bookingTrend, revenueTrend, topServices, topStaff, branchPerformance] = await Promise.all([
       prisma.booking.groupBy({ by: ['status'], where, _count: { _all: true } }),
       paymentTotals(normalized, scope, start, end),
@@ -558,14 +558,78 @@ async function servicesRanking(where: any) {
 async function staffRanking(where: any) {
   const rows = await prisma.booking.groupBy({ by: ['staffId'], where: { ...where, staffId: { not: null } }, _count: { _all: true }, _sum: { finalAmount: true }, orderBy: { _count: { id: 'desc' } }, take: 10 });
   const staff = await prisma.salonStaff.findMany({ where: { id: { in: rows.map((row) => row.staffId as string) } }, select: { id: true, user: { select: { firstName: true, lastName: true } } } });
-  const ratings = await prisma.review.groupBy({ by: ['staffId'], where: { staffId: { in: rows.map((row) => row.staffId as string) }, status: 'APPROVED', visibility: 'PUBLIC' }, _avg: { rating: true } });
+  const ratings = await prisma.review.groupBy({ by: ['staffId'], where: { staffId: { in: rows.map((row) => row.staffId as string) }, status: { in: ['APPROVED', 'PUBLISHED'] }, visibility: 'PUBLIC' }, _avg: { rating: true } });
   const names = new Map(staff.map((member) => [member.id, `${member.user.firstName} ${member.user.lastName ?? ''}`.trim()]));
   const averages = new Map(ratings.map((row) => [row.staffId, row._avg.rating ?? 0]));
   return rows.map((row) => ({ staffId: row.staffId, staffName: names.get(row.staffId as string), bookingCount: row._count._all, revenue: row._sum.finalAmount ?? 0, rating: averages.get(row.staffId) ?? 0 }));
 }
 
 async function branchesRanking(scope: Scope, start: Date, end: Date, query: DashboardQuery) {
-  return prisma.$queryRaw<Array<{ branchId: string; branchName: string; salonId: string; salonName: string; bookings: number; completedBookings: number; revenue: number; customers: number; reviews: number; averageRating: number }>>(Prisma.sql`WITH booking_agg AS (SELECT b."branchId", b."salonId", COUNT(*)::int AS bookings, COUNT(*) FILTER (WHERE b.status = 'DONE')::int AS "completedBookings", COUNT(DISTINCT b."customerId")::int AS customers FROM "Booking" b WHERE b."salonId" IN (${Prisma.join(scope.salonIds)}) AND b."branchId" IS NOT NULL AND b."bookingDate" >= ${start} AND b."bookingDate" <= ${end} ${scope.branchId ? Prisma.sql`AND b."branchId" = ${scope.branchId}` : Prisma.empty} ${bookingSqlFilters(query)} GROUP BY b."branchId", b."salonId"), revenue_agg AS (SELECT b."branchId", b."salonId", COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'COMPLETED'), 0)::float AS revenue FROM "Booking" b LEFT JOIN "Payment" p ON p."bookingId" = b.id WHERE b."salonId" IN (${Prisma.join(scope.salonIds)}) AND b."branchId" IS NOT NULL AND b."bookingDate" >= ${start} AND b."bookingDate" <= ${end} ${scope.branchId ? Prisma.sql`AND b."branchId" = ${scope.branchId}` : Prisma.empty} ${bookingSqlFilters(query)} GROUP BY b."branchId", b."salonId"), review_agg AS (SELECT r."branchId", r."salonId", COUNT(*)::int AS reviews, COALESCE(AVG(r.rating), 0)::float AS "averageRating" FROM "Review" r WHERE r."salonId" IN (${Prisma.join(scope.salonIds)}) AND r."branchId" IS NOT NULL AND r."status" = 'APPROVED' AND r."visibility" = 'PUBLIC' AND r."createdAt" >= ${start} AND r."createdAt" <= ${end} GROUP BY r."branchId", r."salonId") SELECT br.id AS "branchId", br.name AS "branchName", s.id AS "salonId", s.name AS "salonName", COALESCE(ba.bookings, 0)::int AS bookings, COALESCE(ba."completedBookings", 0)::int AS "completedBookings", COALESCE(ra.revenue, 0)::float AS revenue, COALESCE(ba.customers, 0)::int AS customers, COALESCE(rva.reviews, 0)::int AS reviews, COALESCE(rva."averageRating", 0)::float AS "averageRating" FROM "Salon" br JOIN "Salon" s ON s.id = br."parentId" LEFT JOIN booking_agg ba ON ba."branchId" = br.id AND ba."salonId" = s.id LEFT JOIN revenue_agg ra ON ra."branchId" = br.id AND ra."salonId" = s.id LEFT JOIN review_agg rva ON rva."branchId" = br.id AND rva."salonId" = s.id WHERE s.id IN (${Prisma.join(scope.salonIds)}) ${scope.branchId ? Prisma.sql`AND br.id = ${scope.branchId}` : Prisma.empty} ORDER BY bookings DESC`);
+  return prisma.$queryRaw<Array<{
+    branchId: string;
+    branchName: string;
+    salonId: string;
+    salonName: string;
+    bookings: number;
+    completedBookings: number;
+    revenue: number;
+    customers: number;
+    reviews: number;
+    averageRating: number;
+  }>>(Prisma.sql`
+    WITH booking_agg AS (
+      SELECT b."branchId", b."salonId", COUNT(*)::int AS bookings,
+        COUNT(*) FILTER (WHERE b.status = 'DONE')::int AS "completedBookings",
+        COUNT(DISTINCT b."customerId")::int AS customers
+      FROM "Booking" b
+      WHERE b."salonId" IN (${Prisma.join(scope.salonIds)})
+        AND b."branchId" IS NOT NULL
+        AND b."bookingDate" >= ${start} AND b."bookingDate" <= ${end}
+        ${scope.branchId ? Prisma.sql`AND b."branchId" = ${scope.branchId}` : Prisma.empty}
+        ${bookingSqlFilters(query)}
+      GROUP BY b."branchId", b."salonId"
+    ),
+    revenue_agg AS (
+      SELECT b."branchId", b."salonId",
+        COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'COMPLETED'), 0)::float AS revenue
+      FROM "Booking" b
+      LEFT JOIN "Payment" p ON p."bookingId" = b.id
+      WHERE b."salonId" IN (${Prisma.join(scope.salonIds)})
+        AND b."branchId" IS NOT NULL
+        AND b."bookingDate" >= ${start} AND b."bookingDate" <= ${end}
+        ${scope.branchId ? Prisma.sql`AND b."branchId" = ${scope.branchId}` : Prisma.empty}
+        ${bookingSqlFilters(query)}
+      GROUP BY b."branchId", b."salonId"
+    ),
+    review_agg AS (
+      SELECT r."branchId", r."salonId", COUNT(*)::int AS reviews,
+        COALESCE(AVG(r.rating), 0)::float AS "averageRating"
+      FROM "Review" r
+      WHERE r."salonId" IN (${Prisma.join(scope.salonIds)})
+        AND r."branchId" IS NOT NULL
+        AND r."reviewType" = 'SALON'
+        AND r."status" IN ('APPROVED', 'PUBLISHED')
+        AND r."visibility" = 'PUBLIC'
+        AND r."createdAt" >= ${start} AND r."createdAt" <= ${end}
+      GROUP BY r."branchId", r."salonId"
+    )
+    SELECT br.id AS "branchId", br.name AS "branchName",
+      s.id AS "salonId", s.name AS "salonName",
+      COALESCE(ba.bookings, 0)::int AS bookings,
+      COALESCE(ba."completedBookings", 0)::int AS "completedBookings",
+      COALESCE(ra.revenue, 0)::float AS revenue,
+      COALESCE(ba.customers, 0)::int AS customers,
+      COALESCE(rva.reviews, 0)::int AS reviews,
+      COALESCE(rva."averageRating", 0)::float AS "averageRating"
+    FROM "Salon" br
+    JOIN "Salon" s ON s.id = br."parentId"
+    LEFT JOIN booking_agg ba ON ba."branchId" = br.id AND ba."salonId" = s.id
+    LEFT JOIN revenue_agg ra ON ra."branchId" = br.id AND ra."salonId" = s.id
+    LEFT JOIN review_agg rva ON rva."branchId" = br.id AND rva."salonId" = s.id
+    WHERE s.id IN (${Prisma.join(scope.salonIds)})
+      ${scope.branchId ? Prisma.sql`AND br.id = ${scope.branchId}` : Prisma.empty}
+    ORDER BY bookings DESC
+  `);
 }
 
 function localDateParts(reference: Date) {
