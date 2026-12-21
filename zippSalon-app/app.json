@@ -1,0 +1,70 @@
+{
+  "expo": {
+    "name": "zippSalon-app",
+    "slug": "zippSalon-app",
+    "scheme": "zippsalon",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.zippsalon.app",
+      "backgroundColor": "#241220",
+      "softwareKeyboardLayoutMode": "pan",
+      "adaptiveIcon": {
+        "backgroundColor": "#241220",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-font",
+      "expo-secure-store",
+      "expo-image",
+      "expo-splash-screen",
+      "@react-native-community/datetimepicker",
+      "expo-notifications",
+      "expo-location",
+      "expo-video",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow ZippSalon to access your photos to update your profile picture.",
+          "cameraPermission": "Allow ZippSalon to use your camera to take a profile photo."
+        }
+      ],
+      "expo-status-bar",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ce2cd29c-f008-4218-b0e3-dc7c2fd7dd15"
+      }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/ce2cd29c-f008-4218-b0e3-dc7c2fd7dd15"
+    }
+  }
+}
