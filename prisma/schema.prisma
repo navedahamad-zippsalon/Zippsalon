@@ -737,27 +737,27 @@ model User {
   roles             UserRole[]
   directPermissions UserPermission[]
 
-  ownedSalons           Salon[]           @relation("SalonOwner")
-  staffIn               SalonStaff[]
-  staffProfilesAsUser   StaffProfile[]    @relation("StaffProfileUser")
-  staffProfilesAsVendor StaffProfile[]    @relation("StaffProfileVendor")
-  staffInvitationsSent  StaffInvitation[] @relation("StaffInvitationInviter")
-  staffApplicationsReviewed StaffApplication[] @relation("StaffApplicationReviewer")
-  staffApplicationHistory StaffApplicationHistory[] @relation("StaffApplicationHistoryActor")
-  customerInvitationsSent CustomerInvitation[] @relation("CustomerInvitationInviter")
-  customerInvitations    CustomerInvitation[] @relation("CustomerInvitationCustomer")
-  createdExpenses       Expense[]         @relation("ExpenseCreatedBy")
-  updatedExpenses       Expense[]         @relation("ExpenseUpdatedBy")
-  expenseCategories     ExpenseCategory[] @relation("ExpenseCategoryVendor")
+  ownedSalons               Salon[]                   @relation("SalonOwner")
+  staffIn                   SalonStaff[]
+  staffProfilesAsUser       StaffProfile[]            @relation("StaffProfileUser")
+  staffProfilesAsVendor     StaffProfile[]            @relation("StaffProfileVendor")
+  staffInvitationsSent      StaffInvitation[]         @relation("StaffInvitationInviter")
+  staffApplicationsReviewed StaffApplication[]        @relation("StaffApplicationReviewer")
+  staffApplicationHistory   StaffApplicationHistory[] @relation("StaffApplicationHistoryActor")
+  customerInvitationsSent   CustomerInvitation[]      @relation("CustomerInvitationInviter")
+  customerInvitations       CustomerInvitation[]      @relation("CustomerInvitationCustomer")
+  createdExpenses           Expense[]                 @relation("ExpenseCreatedBy")
+  updatedExpenses           Expense[]                 @relation("ExpenseUpdatedBy")
+  expenseCategories         ExpenseCategory[]         @relation("ExpenseCategoryVendor")
 
   staffCreated SalonStaff[] @relation("StaffCreatedBy")
   staffUpdated SalonStaff[] @relation("StaffUpdatedBy")
 
-  serviceCreated Service[] @relation("ServiceCreatedBy")
-  serviceUpdated Service[] @relation("ServiceUpdatedBy")
+  serviceCreated           Service[]         @relation("ServiceCreatedBy")
+  serviceUpdated           Service[]         @relation("ServiceUpdatedBy")
   serviceCategoriesCreated ServiceCategory[] @relation("ServiceCategoryCreatedBy")
   serviceCategoriesUpdated ServiceCategory[] @relation("ServiceCategoryUpdatedBy")
-  ownedServiceCategories ServiceCategory[] @relation("ServiceCategoryVendor")
+  ownedServiceCategories   ServiceCategory[] @relation("ServiceCategoryVendor")
 
   salonCustomers                   SalonCustomer[]
   favoriteSalons                   CustomerFavoriteSalon[]
@@ -767,11 +767,11 @@ model User {
   couponAssignments                CouponVendor[]
   assignedCoupons                  CouponCustomer[]
   reviews                          Review[]
-  moderationRequestedReviews      Review[]                       @relation("ReviewModerationRequestedBy")
-  moderatedReviews                Review[]                       @relation("ReviewModeratedBy")
-  reviewModerationRequests        ReviewModerationRequest[]      @relation("ReviewModerationRequestRequester")
+  moderationRequestedReviews       Review[]                      @relation("ReviewModerationRequestedBy")
+  moderatedReviews                 Review[]                      @relation("ReviewModeratedBy")
+  reviewModerationRequests         ReviewModerationRequest[]     @relation("ReviewModerationRequestRequester")
   reviewModerationRequestsReviewed ReviewModerationRequest[]     @relation("ReviewModerationRequestReviewer")
-  reviewModerationActions         ReviewModerationLog[]          @relation("ReviewModerationLogAdmin")
+  reviewModerationActions          ReviewModerationLog[]         @relation("ReviewModerationLogAdmin")
   wallet                           CustomerWallet?
   walletTransactions               WalletTransaction[]
   vendorWallet                     VendorWallet?
@@ -786,9 +786,9 @@ model User {
   bookingFinanceAudits             BookingFinanceAuditLog[]
   vendorWalletLedgerEntries        VendorWalletLedger[]          @relation("VendorWalletLedgerActor")
   bookingSettlementSettingsUpdated BookingSettlementSettings[]
-  referralSettingsUpdated         ReferralSettings[]             @relation("ReferralSettingsUpdater")
-  walletAdjustmentsMade           WalletAdminAdjustment[]         @relation("WalletAdminAdjustmentActor")
-  walletAdjustmentsReceived       WalletAdminAdjustment[]         @relation("WalletAdminAdjustmentCustomer")
+  referralSettingsUpdated          ReferralSettings[]            @relation("ReferralSettingsUpdater")
+  walletAdjustmentsMade            WalletAdminAdjustment[]       @relation("WalletAdminAdjustmentActor")
+  walletAdjustmentsReceived        WalletAdminAdjustment[]       @relation("WalletAdminAdjustmentCustomer")
   referralsSent                    CustomerReferral[]            @relation("ReferralSender")
   referralsReceived                CustomerReferral[]            @relation("ReferralReceiver")
   referralRedemptionsSent          CustomerReferralRedemption[]  @relation("ReferralRedemptionSender")
@@ -858,8 +858,8 @@ model User {
   inventoryTransactionsAsCustomer      InventoryTransaction[]          @relation("InventoryTransactionCustomer")
   inventoryNotificationSettingsUpdated InventoryNotificationSettings[] @relation("InventoryNotificationSettingsUpdater")
   inventoryExtraConsumptionsAdded      InventoryExtraConsumption[]     @relation("InventoryExtraConsumptionAddedBy")
-  staffAvailabilityChanges              StaffAvailabilityHistory[]       @relation("StaffAvailabilityChangedBy")
-  staffSlotBlocksCreated                StaffSlotBlock[]                 @relation("StaffSlotBlockCreatedBy")
+  staffAvailabilityChanges             StaffAvailabilityHistory[]      @relation("StaffAvailabilityChangedBy")
+  staffSlotBlocksCreated               StaffSlotBlock[]                @relation("StaffSlotBlockCreatedBy")
   notifications                        Notification[]
   devicePushTokens                     DevicePushToken[]
   staffLeaveRequestsDecided            StaffLeaveRequest[]             @relation("StaffLeaveRequestDecider")
@@ -1185,10 +1185,10 @@ model Salon {
   notifications                          Notification[]
   paymentRequests                        PaymentRequest[]
 
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
-  version            Int      @default(1)
-  isProfileCompleted Boolean  @default(false)
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
+  version                       Int      @default(1)
+  isProfileCompleted            Boolean  @default(false)
   attendanceGeofenceMeters      Int?     @default(150)
   lateGraceMinutes              Int      @default(10)
   showLeaderboardRevenueToStaff Boolean  @default(true)
@@ -1292,14 +1292,14 @@ model ProductCategory {
   createdById String?
   status      InventoryEntityStatus @default(ACTIVE)
 
-  parent    ProductCategory?  @relation("ProductCategoryTree", fields: [parentId], references: [id])
-  children  ProductCategory[] @relation("ProductCategoryTree")
-  products  Product[]
+  parent            ProductCategory?        @relation("ProductCategoryTree", fields: [parentId], references: [id])
+  children          ProductCategory[]       @relation("ProductCategoryTree")
+  products          Product[]
   couponAssignments CouponProductCategory[]
-  vendor    User?             @relation("ProductCategoryVendor", fields: [vendorId], references: [id], onDelete: Cascade)
-  salon     Salon?            @relation("ProductCategorySalon", fields: [salonId], references: [id], onDelete: Cascade)
-  branch    Salon?            @relation("ProductCategoryBranch", fields: [branchId], references: [id], onDelete: Cascade)
-  createdBy User?             @relation("ProductCategoryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  vendor            User?                   @relation("ProductCategoryVendor", fields: [vendorId], references: [id], onDelete: Cascade)
+  salon             Salon?                  @relation("ProductCategorySalon", fields: [salonId], references: [id], onDelete: Cascade)
+  branch            Salon?                  @relation("ProductCategoryBranch", fields: [branchId], references: [id], onDelete: Cascade)
+  createdBy         User?                   @relation("ProductCategoryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1982,10 +1982,10 @@ model SalonStaff {
   staffRoleId    String?
   staffProfileId String?
 
-  isActive Boolean @default(true)
-  availabilityStatus          StaffAvailabilityStatus @default(ACTIVE)
+  isActive                     Boolean                  @default(true)
+  availabilityStatus           StaffAvailabilityStatus  @default(ACTIVE)
   availabilityStatusBeforeBusy StaffAvailabilityStatus?
-  availabilityUpdatedAt       DateTime                @default(now())
+  availabilityUpdatedAt        DateTime                 @default(now())
 
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   salon        Salon         @relation(fields: [salonId], references: [id], onDelete: Cascade)
@@ -2118,30 +2118,30 @@ enum StaffApplicationStatus {
 }
 
 model StaffInvitation {
-  id          String                @id @default(uuid())
-  salonId     String
-  branchId    String?
-  invitedById String
-  staffName   String?
-  staffEmail  String?
-  staffPhone  String?
-  designation String?
-  tokenHash   String                @unique
+  id                  String                @id @default(uuid())
+  salonId             String
+  branchId            String?
+  invitedById         String
+  staffName           String?
+  staffEmail          String?
+  staffPhone          String?
+  designation         String?
+  tokenHash           String                @unique
   inviteCodeHash      String?               @unique
   inviteCodeEncrypted String?
-  status      StaffInvitationStatus @default(PENDING)
-  expiresAt   DateTime
-  submittedAt DateTime?
-  staffId     String?
-  revokedAt   DateTime?
-  createdAt   DateTime              @default(now())
-  updatedAt   DateTime              @updatedAt
+  status              StaffInvitationStatus @default(PENDING)
+  expiresAt           DateTime
+  submittedAt         DateTime?
+  staffId             String?
+  revokedAt           DateTime?
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
 
-  salon     Salon                     @relation("StaffInvitationSalon", fields: [salonId], references: [id], onDelete: Cascade)
-  branch    Salon?                    @relation("StaffInvitationBranch", fields: [branchId], references: [id], onDelete: SetNull)
-  invitedBy User                      @relation("StaffInvitationInviter", fields: [invitedById], references: [id], onDelete: Cascade)
-  draft     StaffInvitationDraft?
-  documents StaffInvitationDocument[]
+  salon       Salon                     @relation("StaffInvitationSalon", fields: [salonId], references: [id], onDelete: Cascade)
+  branch      Salon?                    @relation("StaffInvitationBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  invitedBy   User                      @relation("StaffInvitationInviter", fields: [invitedById], references: [id], onDelete: Cascade)
+  draft       StaffInvitationDraft?
+  documents   StaffInvitationDocument[]
   application StaffApplication?
 
   @@index([salonId, status, createdAt])
@@ -2151,28 +2151,28 @@ model StaffInvitation {
 }
 
 model StaffApplication {
-  id                    String                 @id @default(uuid())
-  invitationId          String                 @unique
-  salonId               String
-  branchId              String?
-  status                StaffApplicationStatus @default(DRAFT)
-  data                  Json                   @default("{}")
-  staffId               String?
-  submittedAt           DateTime?
-  reviewedById          String?
-  reviewedAt            DateTime?
-  approvedAt            DateTime?
-  rejectedAt            DateTime?
-  rejectionReason       String?
+  id                     String                 @id @default(uuid())
+  invitationId           String                 @unique
+  salonId                String
+  branchId               String?
+  status                 StaffApplicationStatus @default(DRAFT)
+  data                   Json                   @default("{}")
+  staffId                String?
+  submittedAt            DateTime?
+  reviewedById           String?
+  reviewedAt             DateTime?
+  approvedAt             DateTime?
+  rejectedAt             DateTime?
+  rejectionReason        String?
   changesRequestedReason String?
-  createdAt             DateTime               @default(now())
-  updatedAt             DateTime               @updatedAt
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
 
-  invitation StaffInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
-  salon      Salon           @relation("StaffApplicationSalon", fields: [salonId], references: [id], onDelete: Cascade)
-  branch     Salon?          @relation("StaffApplicationBranch", fields: [branchId], references: [id], onDelete: SetNull)
-  staff      SalonStaff?     @relation(fields: [staffId], references: [id], onDelete: SetNull)
-  reviewedBy User?           @relation("StaffApplicationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  invitation StaffInvitation           @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  salon      Salon                     @relation("StaffApplicationSalon", fields: [salonId], references: [id], onDelete: Cascade)
+  branch     Salon?                    @relation("StaffApplicationBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  staff      SalonStaff?               @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  reviewedBy User?                     @relation("StaffApplicationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
   history    StaffApplicationHistory[]
 
   @@index([salonId, status, submittedAt])
@@ -2181,14 +2181,14 @@ model StaffApplication {
 }
 
 model StaffApplicationHistory {
-  id            String                 @id @default(uuid())
-  applicationId String
-  actorId       String?
+  id             String                  @id @default(uuid())
+  applicationId  String
+  actorId        String?
   previousStatus StaffApplicationStatus?
-  status        StaffApplicationStatus
-  reason        String?
-  data          Json?
-  createdAt     DateTime               @default(now())
+  status         StaffApplicationStatus
+  reason         String?
+  data           Json?
+  createdAt      DateTime                @default(now())
 
   application StaffApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
   actor       User?            @relation("StaffApplicationHistoryActor", fields: [actorId], references: [id], onDelete: SetNull)
@@ -2227,26 +2227,26 @@ model StaffInvitationDocument {
 }
 
 model CustomerInvitation {
-  id                 String                    @id @default(uuid())
-  salonId            String
-  customerId         String?
-  customerName       String?
-  mobile             String?
-  email              String?
-  inviteCodeHash     String                    @unique
-  inviteCodeEncrypted String
-  inviteTokenHash    String                    @unique
+  id                   String                   @id @default(uuid())
+  salonId              String
+  customerId           String?
+  customerName         String?
+  mobile               String?
+  email                String?
+  inviteCodeHash       String                   @unique
+  inviteCodeEncrypted  String
+  inviteTokenHash      String                   @unique
   inviteTokenEncrypted String
-  status             CustomerInvitationStatus  @default(PENDING)
-  invitedById        String
-  expiresAt          DateTime?
-  acceptedAt         DateTime?
-  createdAt          DateTime                  @default(now())
-  updatedAt          DateTime                  @updatedAt
+  status               CustomerInvitationStatus @default(PENDING)
+  invitedById          String
+  expiresAt            DateTime?
+  acceptedAt           DateTime?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
 
-  salon      Salon @relation(fields: [salonId], references: [id], onDelete: Cascade)
-  customer   User? @relation("CustomerInvitationCustomer", fields: [customerId], references: [id], onDelete: SetNull)
-  invitedBy  User  @relation("CustomerInvitationInviter", fields: [invitedById], references: [id], onDelete: Cascade)
+  salon     Salon @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  customer  User? @relation("CustomerInvitationCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  invitedBy User  @relation("CustomerInvitationInviter", fields: [invitedById], references: [id], onDelete: Cascade)
 
   @@index([salonId, status, createdAt])
   @@index([customerId])
@@ -2484,14 +2484,14 @@ model StaffBankDetails {
 }
 
 model Attendance {
-  id         String           @id @default(uuid())
-  staffId    String
-  date       DateTime         @db.Date
-  status     AttendanceStatus
-  markedById String
-  checkInTime          DateTime?
-  checkOutTime         DateTime?
-  totalWorkingMinutes  Int?
+  id                    String           @id @default(uuid())
+  staffId               String
+  date                  DateTime         @db.Date
+  status                AttendanceStatus
+  markedById            String
+  checkInTime           DateTime?
+  checkOutTime          DateTime?
+  totalWorkingMinutes   Int?
   isLate                Boolean          @default(false)
   lateByMinutes         Int?
   checkInLatitude       Float?
@@ -2499,8 +2499,8 @@ model Attendance {
   checkInDistanceMeters Int?
   leaveRequestId        String?
 
-  staff    SalonStaff @relation(fields: [staffId], references: [id], onDelete: Cascade)
-  markedBy User       @relation(fields: [markedById], references: [id])
+  staff        SalonStaff         @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  markedBy     User               @relation(fields: [markedById], references: [id])
   leaveRequest StaffLeaveRequest? @relation(fields: [leaveRequestId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
@@ -2668,13 +2668,13 @@ model SupportTicket {
 }
 
 model StaffAvailabilityHistory {
-  id            String                  @id @default(uuid())
-  staffId       String
+  id             String                   @id @default(uuid())
+  staffId        String
   previousStatus StaffAvailabilityStatus?
-  status        StaffAvailabilityStatus
-  effectiveFrom DateTime                @default(now())
-  changedById   String?
-  createdAt     DateTime                @default(now())
+  status         StaffAvailabilityStatus
+  effectiveFrom  DateTime                 @default(now())
+  changedById    String?
+  createdAt      DateTime                 @default(now())
 
   staff     SalonStaff @relation(fields: [staffId], references: [id], onDelete: Cascade)
   changedBy User?      @relation("StaffAvailabilityChangedBy", fields: [changedById], references: [id], onDelete: SetNull)
@@ -2702,17 +2702,21 @@ model StaffSlotBlock {
 }
 
 model ServiceCategory {
-  id           String   @id @default(uuid())
-  name         String   @unique
-  description  String?
-  imageUrl     String?
-  displayOrder Int      @default(0)
-  isActive     Boolean  @default(true)
-  vendorId     String?
-  createdById  String?
-  updatedById  String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                 String    @id @default(uuid())
+  name               String    @unique
+  slug               String?   @unique
+  description        String?
+  imageUrl           String?
+  displayOrder       Int       @default(0)
+  isActive           Boolean   @default(true)
+  isFeatured         Boolean   @default(false)
+  showOnCustomerHome Boolean   @default(true)
+  deletedAt          DateTime?
+  vendorId           String?
+  createdById        String?
+  updatedById        String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   vendor    User? @relation("ServiceCategoryVendor", fields: [vendorId], references: [id], onDelete: Restrict)
   createdBy User? @relation("ServiceCategoryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
@@ -2724,6 +2728,14 @@ model ServiceCategory {
 
   @@index([vendorId, isActive, name])
   @@index([isActive, name])
+}
+
+model CustomerHomeCategorySettings {
+  id            Int      @id @default(1)
+  enabled       Boolean  @default(true)
+  maxCategories Int      @default(8)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
 
 model Service {
@@ -2827,7 +2839,7 @@ model SalonCustomer {
 }
 
 model CustomerGSTProfile {
-  id                 String                       @id @default(uuid())
+  id                 String                        @id @default(uuid())
   customerId         String
   gstin              String?
   businessName       String
@@ -2836,19 +2848,19 @@ model CustomerGSTProfile {
   stateCode          String
   city               String
   pincode            String
-  country            String                       @default("India")
+  country            String                        @default("India")
   registrationType   CustomerGSTRegistrationType
   verificationStatus CustomerGSTVerificationStatus @default(PENDING)
-  isDefault          Boolean                      @default(false)
-  isActive           Boolean                      @default(true)
+  isDefault          Boolean                       @default(false)
+  isActive           Boolean                       @default(true)
   createdById        String
   updatedById        String?
-  createdAt          DateTime                     @default(now())
-  updatedAt          DateTime                     @updatedAt
+  createdAt          DateTime                      @default(now())
+  updatedAt          DateTime                      @updatedAt
 
-  customer  User            @relation("CustomerGSTProfileCustomer", fields: [customerId], references: [id], onDelete: Restrict)
-  createdBy User            @relation("CustomerGSTProfileCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  updatedBy User?           @relation("CustomerGSTProfileUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  customer  User             @relation("CustomerGSTProfileCustomer", fields: [customerId], references: [id], onDelete: Restrict)
+  createdBy User             @relation("CustomerGSTProfileCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy User?            @relation("CustomerGSTProfileUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
   invoices  BillingInvoice[]
 
   @@index([customerId, isActive, isDefault])
@@ -2998,23 +3010,23 @@ model Lead {
 
 // GST Configuration model
 model GSTConfiguration {
-  id                     String  @id @default(uuid())
+  id                     String   @id @default(uuid())
   salonId                String
   gstName                String?
   gstPercentage          Decimal? @db.Decimal(7, 4)
-  applyToServices        Boolean @default(true)
-  applyToProducts        Boolean @default(true)
+  applyToServices        Boolean  @default(true)
+  applyToProducts        Boolean  @default(true)
   businessName           String?
   businessAddress        String?
   businessState          String?
-  isEnabled              Boolean @default(false)
+  isEnabled              Boolean  @default(false)
   gstin                  String?
   placeOfSupplyStateCode String?
-  pricingMode            String  @default("EXCLUSIVE")
-  cgstRate               Float   @default(0.0)
-  sgstRate               Float   @default(0.0)
-  igstRate               Float   @default(0.0)
-  isActive               Boolean @default(false)
+  pricingMode            String   @default("EXCLUSIVE")
+  cgstRate               Float    @default(0.0)
+  sgstRate               Float    @default(0.0)
+  igstRate               Float    @default(0.0)
+  isActive               Boolean  @default(false)
 
   salon    Salon     @relation(fields: [salonId], references: [id], onDelete: Cascade)
   bookings Booking[]
@@ -3071,8 +3083,8 @@ model Booking {
   finalAmount Float // totalAmount - discount + total tax
   totalPaid   Float @default(0) // Tracks total of completed payments
 
-  notes    String?
-  couponId String?
+  notes         String?
+  couponId      String?
   checkedInAt   DateTime?
   checkedInById String?
 
@@ -3119,52 +3131,52 @@ model Booking {
 }
 
 model Coupon {
-  id                 String             @id @default(uuid())
+  id                         String                    @id @default(uuid())
   code                       String
-  title              String
-  description        String?
-  imageUrl           String?
-  ownerType          CouponOwnerType
-  ownerId            String
-  salonId            String?
-  branchId           String?
-  serviceId          String?
-  discountType       CouponDiscountType
-  discountValue      Float
-  minimumOrderAmount Float              @default(0)
-  maximumDiscount    Float?
-  usageLimit         Int?
-  usagePerCustomer   Int?
-  usagePerSalon      Int?
+  title                      String
+  description                String?
+  imageUrl                   String?
+  ownerType                  CouponOwnerType
+  ownerId                    String
+  salonId                    String?
+  branchId                   String?
+  serviceId                  String?
+  discountType               CouponDiscountType
+  discountValue              Float
+  minimumOrderAmount         Float                     @default(0)
+  maximumDiscount            Float?
+  usageLimit                 Int?
+  usagePerCustomer           Int?
+  usagePerSalon              Int?
   customerEligibility        CouponCustomerEligibility @default(ALL)
   visibility                 CouponVisibility          @default(PUBLIC)
-  firstBookingOnly   Boolean            @default(false)
-  stackable          Boolean            @default(true)
-  bookingTypes       BookingMedium[]    @default([])
-  paymentMethods     PaymentMethod[]    @default([])
-  startAt            DateTime
-  endAt              DateTime
-  isActive           Boolean            @default(false)
-  owner              User               @relation("CouponOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  salon              Salon?             @relation(fields: [salonId], references: [id], onDelete: Cascade)
-  branch             Salon?             @relation("CouponBranch", fields: [branchId], references: [id], onDelete: Cascade)
-  service            Service?           @relation(fields: [serviceId], references: [id], onDelete: Cascade)
-  redemptions        CouponRedemption[]
-  customerAssignments CouponCustomer[]
-  vendorAssignments  CouponVendor[]
-  salonAssignments   CouponSalon[]
-  branchAssignments  CouponBranch[]
-  serviceAssignments CouponService[]
-  productAssignments CouponProduct[]
+  firstBookingOnly           Boolean                   @default(false)
+  stackable                  Boolean                   @default(true)
+  bookingTypes               BookingMedium[]           @default([])
+  paymentMethods             PaymentMethod[]           @default([])
+  startAt                    DateTime
+  endAt                      DateTime
+  isActive                   Boolean                   @default(false)
+  owner                      User                      @relation("CouponOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  salon                      Salon?                    @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  branch                     Salon?                    @relation("CouponBranch", fields: [branchId], references: [id], onDelete: Cascade)
+  service                    Service?                  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  redemptions                CouponRedemption[]
+  customerAssignments        CouponCustomer[]
+  vendorAssignments          CouponVendor[]
+  salonAssignments           CouponSalon[]
+  branchAssignments          CouponBranch[]
+  serviceAssignments         CouponService[]
+  productAssignments         CouponProduct[]
   serviceCategoryAssignments CouponServiceCategory[]
   productCategoryAssignments CouponProductCategory[]
-  bookings           Booking[]
-  billingInvoices    BillingInvoice[]
+  bookings                   Booking[]
+  billingInvoices            BillingInvoice[]
   deletedAt                  DateTime?
   deletedById                String?
   deletedBy                  User?                     @relation("CouponDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  createdAt                  DateTime                  @default(now())
+  updatedAt                  DateTime                  @updatedAt
 
   @@index([code])
   @@index([ownerId, isActive])
@@ -3253,20 +3265,20 @@ model CouponProductCategory {
 }
 
 model CouponRedemption {
-  id         String   @id @default(uuid())
-  couponId   String
-  customerId String
-  bookingId  String?
-  amount     Float
+  id               String                 @id @default(uuid())
+  couponId         String
+  customerId       String
+  bookingId        String?
+  amount           Float
   discountType     CouponDiscountType?
-  discountValue    Decimal?            @db.Decimal(12, 2)
-  eligibleSubtotal Decimal?            @db.Decimal(12, 2)
-  status     CouponRedemptionStatus @default(REDEEMED)
-  appliedAt  DateTime @default(now())
-  redeemedAt DateTime?
-  coupon     Coupon   @relation(fields: [couponId], references: [id], onDelete: Cascade)
-  customer   User     @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  booking    Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  discountValue    Decimal?               @db.Decimal(12, 2)
+  eligibleSubtotal Decimal?               @db.Decimal(12, 2)
+  status           CouponRedemptionStatus @default(REDEEMED)
+  appliedAt        DateTime               @default(now())
+  redeemedAt       DateTime?
+  coupon           Coupon                 @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  customer         User                   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  booking          Booking?               @relation(fields: [bookingId], references: [id], onDelete: SetNull)
 
   @@index([customerId, couponId])
   @@index([couponId, status])
@@ -3274,38 +3286,38 @@ model CouponRedemption {
 }
 
 model Review {
-  id                String       @id @default(uuid())
-  customerId        String
-  bookingId         String
-  bookingServiceId  String?
-  salonId           String
-  branchId          String?
-  staffId           String?
-  serviceId         String?
-  reviewType        ReviewType   @default(SALON)
-  rating            Int
-  comment           String?
-  status            ReviewStatus @default(PUBLISHED)
-  visibility        ReviewVisibility @default(PUBLIC)
-  moderationReason       String?
-  moderationNotes        String?
-  moderationRequestedBy  String?
-  moderationRequestedAt  DateTime?
-  moderatedBy            String?
-  moderatedAt            DateTime?
-  customer   User         @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  booking    Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  bookingService BookingService? @relation(fields: [bookingServiceId], references: [id], onDelete: SetNull)
-  service    Service?     @relation(fields: [serviceId], references: [id], onDelete: SetNull)
-  salon      Salon        @relation(fields: [salonId], references: [id], onDelete: Cascade)
-  branch     Salon?       @relation("ReviewBranch", fields: [branchId], references: [id], onDelete: SetNull)
-  staff      SalonStaff?  @relation(fields: [staffId], references: [id], onDelete: SetNull)
-  moderationRequester User? @relation("ReviewModerationRequestedBy", fields: [moderationRequestedBy], references: [id], onDelete: SetNull)
-  moderator User? @relation("ReviewModeratedBy", fields: [moderatedBy], references: [id], onDelete: SetNull)
-  moderationRequests ReviewModerationRequest[]
-  moderationLogs ReviewModerationLog[]
-  createdAt  DateTime     @default(now())
-  updatedAt  DateTime     @updatedAt
+  id                    String                    @id @default(uuid())
+  customerId            String
+  bookingId             String
+  bookingServiceId      String?
+  salonId               String
+  branchId              String?
+  staffId               String?
+  serviceId             String?
+  reviewType            ReviewType                @default(SALON)
+  rating                Int
+  comment               String?
+  status                ReviewStatus              @default(PUBLISHED)
+  visibility            ReviewVisibility          @default(PUBLIC)
+  moderationReason      String?
+  moderationNotes       String?
+  moderationRequestedBy String?
+  moderationRequestedAt DateTime?
+  moderatedBy           String?
+  moderatedAt           DateTime?
+  customer              User                      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  booking               Booking                   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingService        BookingService?           @relation(fields: [bookingServiceId], references: [id], onDelete: SetNull)
+  service               Service?                  @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  salon                 Salon                     @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  branch                Salon?                    @relation("ReviewBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  staff                 SalonStaff?               @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  moderationRequester   User?                     @relation("ReviewModerationRequestedBy", fields: [moderationRequestedBy], references: [id], onDelete: SetNull)
+  moderator             User?                     @relation("ReviewModeratedBy", fields: [moderatedBy], references: [id], onDelete: SetNull)
+  moderationRequests    ReviewModerationRequest[]
+  moderationLogs        ReviewModerationLog[]
+  createdAt             DateTime                  @default(now())
+  updatedAt             DateTime                  @updatedAt
 
   @@index([salonId, status])
   @@index([salonId, status, visibility, createdAt])
@@ -3318,18 +3330,18 @@ model Review {
 }
 
 model ReviewModerationRequest {
-  id              String                         @id @default(uuid())
-  reviewId        String
-  salonId         String
-  requestedById   String
-  reason          String
-  description     String?
-  status          ReviewModerationRequestStatus   @default(PENDING)
-  decisionReason  String?
-  reviewedById    String?
-  reviewedAt      DateTime?
-  createdAt       DateTime                       @default(now())
-  updatedAt       DateTime                       @updatedAt
+  id             String                        @id @default(uuid())
+  reviewId       String
+  salonId        String
+  requestedById  String
+  reason         String
+  description    String?
+  status         ReviewModerationRequestStatus @default(PENDING)
+  decisionReason String?
+  reviewedById   String?
+  reviewedAt     DateTime?
+  createdAt      DateTime                      @default(now())
+  updatedAt      DateTime                      @updatedAt
 
   review      Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
   salon       Salon  @relation(fields: [salonId], references: [id], onDelete: Cascade)
@@ -3349,7 +3361,7 @@ model ReviewModerationLog {
   previousStatus     ReviewStatus?
   newStatus          ReviewStatus?
   previousVisibility ReviewVisibility?
-  newVisibility     ReviewVisibility?
+  newVisibility      ReviewVisibility?
   reason             String?
   createdAt          DateTime               @default(now())
 
@@ -3372,24 +3384,24 @@ model CustomerWallet {
 }
 
 model WalletTransaction {
-  id            String                  @id @default(uuid())
-  walletId      String
-  customerId    String
-  type          WalletTransactionType
-  amount        Float
-  previousBalance Float                  @default(0)
-  updatedBalance  Float                  @default(0)
-  paymentMethod   String                 @default("WALLET")
-  referenceType String?
-  referenceId   String?
-  description   String?
-  status        WalletTransactionStatus @default(COMPLETED)
+  id                   String                      @id @default(uuid())
+  walletId             String
+  customerId           String
+  type                 WalletTransactionType
+  amount               Float
+  previousBalance      Float                       @default(0)
+  updatedBalance       Float                       @default(0)
+  paymentMethod        String                      @default("WALLET")
+  referenceType        String?
+  referenceId          String?
+  description          String?
+  status               WalletTransactionStatus     @default(COMPLETED)
   referralRedemptionId String?
-  wallet        CustomerWallet          @relation(fields: [walletId], references: [id], onDelete: Cascade)
-  customer      User                    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  wallet               CustomerWallet              @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  customer             User                        @relation(fields: [customerId], references: [id], onDelete: Cascade)
   referralRedemption   CustomerReferralRedemption? @relation(fields: [referralRedemptionId], references: [id], onDelete: SetNull)
   adminAdjustment      WalletAdminAdjustment?
-  createdAt     DateTime                @default(now())
+  createdAt            DateTime                    @default(now())
 
   @@unique([referralRedemptionId, customerId])
   @@index([customerId, createdAt])
@@ -3399,13 +3411,13 @@ model WalletTransaction {
 }
 
 model ReferralConfig {
-  id             String    @id @default(uuid())
+  id                          String                       @id @default(uuid())
   name                        String                       @default("Customer Referral Program")
   description                 String?
   rewardAmount                Float                        @default(25)
   referrerRewardAmount        Float                        @default(0)
   currency                    String                       @default("INR")
-  campaignActive Boolean   @default(false)
+  campaignActive              Boolean                      @default(false)
   eligibilityCondition        ReferralRewardEligibility    @default(REGISTRATION_OTP)
   minimumQualifyingAmount     Float                        @default(0)
   maximumReferralsPerCustomer Int?
@@ -3416,28 +3428,28 @@ model ReferralConfig {
   startAt                     DateTime?
   endAt                       DateTime?
   deletedAt                   DateTime?
-  qualification  Json?
-  expiresAt      DateTime?
+  qualification               Json?
+  expiresAt                   DateTime?
   redemptions                 CustomerReferralRedemption[]
-  updatedAt      DateTime  @updatedAt
-  createdAt      DateTime  @default(now())
+  updatedAt                   DateTime                     @updatedAt
+  createdAt                   DateTime                     @default(now())
 
   @@index([campaignActive, startAt, endAt, deletedAt])
 }
 
 model CustomerReferral {
-  id                 String         @id @default(uuid())
+  id                 String                       @id @default(uuid())
   referrerCustomerId String
   referredCustomerId String?
-  referralCode       String         @unique
+  referralCode       String                       @unique
   isPrimary          Boolean                      @default(true)
-  status             ReferralStatus @default(PENDING)
-  rewardAmount       Float          @default(0)
-  rewardStatus       RewardStatus   @default(PENDING)
+  status             ReferralStatus               @default(PENDING)
+  rewardAmount       Float                        @default(0)
+  rewardStatus       RewardStatus                 @default(PENDING)
   redemptions        CustomerReferralRedemption[]
-  createdAt          DateTime       @default(now())
-  referrer           User           @relation("ReferralSender", fields: [referrerCustomerId], references: [id], onDelete: Cascade)
-  referred           User?          @relation("ReferralReceiver", fields: [referredCustomerId], references: [id], onDelete: SetNull)
+  createdAt          DateTime                     @default(now())
+  referrer           User                         @relation("ReferralSender", fields: [referrerCustomerId], references: [id], onDelete: Cascade)
+  referred           User?                        @relation("ReferralReceiver", fields: [referredCustomerId], references: [id], onDelete: SetNull)
 
   @@index([referrerCustomerId])
   @@index([referredCustomerId])
@@ -3455,7 +3467,7 @@ model CustomerReferralRedemption {
   referrerRewardStatus RewardStatus              @default(PENDING)
   referredRewardStatus RewardStatus              @default(PENDING)
   eligibilityCondition ReferralRewardEligibility
-  acceptedAt          DateTime                  @default(now())
+  acceptedAt           DateTime                  @default(now())
   eligibleAt           DateTime?
   rejectionReason      String?
   createdAt            DateTime                  @default(now())
@@ -3474,9 +3486,9 @@ model CustomerReferralRedemption {
 }
 
 model ReferralSettings {
-  id                             String                     @id @default("default")
-  walletRedemptionEnabled        Boolean                    @default(true)
-  minimumRedemptionAmount        Decimal                    @default(10) @db.Decimal(12, 2)
+  id                              String                    @id @default("default")
+  walletRedemptionEnabled         Boolean                   @default(true)
+  minimumRedemptionAmount         Decimal                   @default(10) @db.Decimal(12, 2)
   maximumRedemptionPerTransaction Decimal                   @default(100) @db.Decimal(12, 2)
   maximumDailyRedemption          Decimal                   @default(300) @db.Decimal(12, 2)
   maximumMonthlyRedemption        Decimal                   @default(2000) @db.Decimal(12, 2)
@@ -3496,18 +3508,18 @@ model ReferralSettings {
 }
 
 model WalletAdminAdjustment {
-  id                  String           @id @default(uuid())
-  walletTransactionId String           @unique
+  id                  String            @id @default(uuid())
+  walletTransactionId String            @unique
   customerId          String
   actorId             String?
   reason              String
   remarks             String?
   referenceId         String?
-  idempotencyKey      String?          @unique
-  createdAt           DateTime         @default(now())
+  idempotencyKey      String?           @unique
+  createdAt           DateTime          @default(now())
   walletTransaction   WalletTransaction @relation(fields: [walletTransactionId], references: [id], onDelete: Cascade)
-  customer            User             @relation("WalletAdminAdjustmentCustomer", fields: [customerId], references: [id], onDelete: Cascade)
-  actor               User?            @relation("WalletAdminAdjustmentActor", fields: [actorId], references: [id], onDelete: SetNull)
+  customer            User              @relation("WalletAdminAdjustmentCustomer", fields: [customerId], references: [id], onDelete: Cascade)
+  actor               User?             @relation("WalletAdminAdjustmentActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([customerId, createdAt])
   @@index([actorId, createdAt])
@@ -3698,8 +3710,8 @@ enum PaymentRequestStatus {
 }
 
 model PaymentGatewayEvent {
-  id          String                   @id @default(uuid())
-  eventId     String                   @unique
+  id          String                    @id @default(uuid())
+  eventId     String                    @unique
   configId    String?
   eventType   String
   entityType  String?
@@ -3709,7 +3721,7 @@ model PaymentGatewayEvent {
   payload     Json
   status      PaymentGatewayEventStatus @default(RECEIVED)
   error       String?
-  receivedAt  DateTime                 @default(now())
+  receivedAt  DateTime                  @default(now())
   processedAt DateTime?
 
   @@index([eventType, receivedAt])
@@ -3717,26 +3729,26 @@ model PaymentGatewayEvent {
 }
 
 model PaymentRequest {
-  id               String              @id @default(uuid())
-  type             PaymentRequestType
-  invoiceId        String?
-  bookingId        String?
-  salonId          String
-  amount           Decimal             @db.Decimal(12, 2)
-  gatewayEntityId  String              @unique
-  shortUrl         String?
-  imageUrl         String?
-  status           PaymentRequestStatus @default(ACTIVE)
-  expiresAt        DateTime
-  sentVia          String?
-  createdById      String
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  id              String               @id @default(uuid())
+  type            PaymentRequestType
+  invoiceId       String?
+  bookingId       String?
+  salonId         String
+  amount          Decimal              @db.Decimal(12, 2)
+  gatewayEntityId String               @unique
+  shortUrl        String?
+  imageUrl        String?
+  status          PaymentRequestStatus @default(ACTIVE)
+  expiresAt       DateTime
+  sentVia         String?
+  createdById     String
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
 
-  salon     Salon          @relation(fields: [salonId], references: [id], onDelete: Cascade)
+  salon     Salon           @relation(fields: [salonId], references: [id], onDelete: Cascade)
   invoice   BillingInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  booking   Booking?       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  createdBy User          @relation("PaymentRequestCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  booking   Booking?        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  createdBy User            @relation("PaymentRequestCreator", fields: [createdById], references: [id], onDelete: Restrict)
 
   @@index([invoiceId, status])
   @@index([bookingId, status])
@@ -3758,41 +3770,41 @@ model PaymentSettlement {
 }
 
 model Payment {
-  id              String              @id @default(uuid())
-  bookingId       String?
-  invoiceId       String?
-  amount          Float
-  method          PaymentMethod
-  paymentMode     BillingPaymentMode?
-  status          PaymentStatus       @default(PENDING)
-  transactionId   String? // For UPI/Card references
-  referenceNumber String?
-  notes           String?
-  confirmedById   String?
-  idempotencyKey  String?             @unique
-  completedAt     DateTime?
-  failureReason   String?
-  gatewayProvider       String?
-  gatewayAccountScope   String?
-  gatewayConfigId       String?
-  gatewayOrderId        String?  @unique
-  gatewayPaymentId      String?  @unique
-  gatewayStatus         String?
-  amountMinor           BigInt?
-  currency              String   @default("INR")
-  methodType            String?
-  methodDetails         Json?
-  gatewayFee            Decimal? @db.Decimal(12, 2)
-  gatewayTax            Decimal? @db.Decimal(12, 2)
-  refundedAmount        Decimal  @default(0) @db.Decimal(12, 2)
-  authorizedAt          DateTime?
-  capturedAt            DateTime?
-  failedAt              DateTime?
-  errorCode             String?
-  errorDescription      String?
-  attemptCount          Int      @default(0)
-  paymentRequestId      String?
-  channel               String?
+  id                  String              @id @default(uuid())
+  bookingId           String?
+  invoiceId           String?
+  amount              Float
+  method              PaymentMethod
+  paymentMode         BillingPaymentMode?
+  status              PaymentStatus       @default(PENDING)
+  transactionId       String? // For UPI/Card references
+  referenceNumber     String?
+  notes               String?
+  confirmedById       String?
+  idempotencyKey      String?             @unique
+  completedAt         DateTime?
+  failureReason       String?
+  gatewayProvider     String?
+  gatewayAccountScope String?
+  gatewayConfigId     String?
+  gatewayOrderId      String?             @unique
+  gatewayPaymentId    String?             @unique
+  gatewayStatus       String?
+  amountMinor         BigInt?
+  currency            String              @default("INR")
+  methodType          String?
+  methodDetails       Json?
+  gatewayFee          Decimal?            @db.Decimal(12, 2)
+  gatewayTax          Decimal?            @db.Decimal(12, 2)
+  refundedAmount      Decimal             @default(0) @db.Decimal(12, 2)
+  authorizedAt        DateTime?
+  capturedAt          DateTime?
+  failedAt            DateTime?
+  errorCode           String?
+  errorDescription    String?
+  attemptCount        Int                 @default(0)
+  paymentRequestId    String?
+  channel             String?
 
   booking     Booking?        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   invoice     BillingInvoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
@@ -4004,37 +4016,37 @@ model BillingInvoice {
 }
 
 model BillingInvoiceItem {
-  id               String   @id @default(uuid())
-  invoiceId        String
-  itemType         String   @default("SERVICE")
-  taxCategory      GSTRateCategory?
-  productId        String?
-  sku              String?
-  serviceName      String
-  serviceCategory  String?
-  serviceId        String?
-  bookingServiceId String?
-  source           String   @default("BASE")
-  status           String   @default("ACTIVE")
-  discountAmount   Decimal  @default(0) @db.Decimal(12, 2)
+  id                   String           @id @default(uuid())
+  invoiceId            String
+  itemType             String           @default("SERVICE")
+  taxCategory          GSTRateCategory?
+  productId            String?
+  sku                  String?
+  serviceName          String
+  serviceCategory      String?
+  serviceId            String?
+  bookingServiceId     String?
+  source               String           @default("BASE")
+  status               String           @default("ACTIVE")
+  discountAmount       Decimal          @default(0) @db.Decimal(12, 2)
   couponDiscountAmount Decimal          @default(0) @db.Decimal(12, 2)
   couponEligible       Boolean          @default(false)
-  gstRate          Decimal  @default(0) @db.Decimal(7, 4)
-  taxableAmount    Decimal  @default(0) @db.Decimal(12, 2)
-  gstAmount        Decimal  @default(0) @db.Decimal(12, 2)
-  cgstAmount       Decimal  @default(0) @db.Decimal(12, 2)
-  sgstAmount       Decimal  @default(0) @db.Decimal(12, 2)
-  igstAmount       Decimal  @default(0) @db.Decimal(12, 2)
-  finalAmount      Decimal  @default(0) @db.Decimal(12, 2)
-  imageUrl         String?
-  barcode          String?
-  unit             String?
-  staffName        String?
-  staffId          String?
-  quantity         Int      @default(1)
-  unitPrice        Decimal  @db.Decimal(12, 2)
-  amount           Decimal  @db.Decimal(12, 2)
-  createdAt        DateTime @default(now())
+  gstRate              Decimal          @default(0) @db.Decimal(7, 4)
+  taxableAmount        Decimal          @default(0) @db.Decimal(12, 2)
+  gstAmount            Decimal          @default(0) @db.Decimal(12, 2)
+  cgstAmount           Decimal          @default(0) @db.Decimal(12, 2)
+  sgstAmount           Decimal          @default(0) @db.Decimal(12, 2)
+  igstAmount           Decimal          @default(0) @db.Decimal(12, 2)
+  finalAmount          Decimal          @default(0) @db.Decimal(12, 2)
+  imageUrl             String?
+  barcode              String?
+  unit                 String?
+  staffName            String?
+  staffId              String?
+  quantity             Int              @default(1)
+  unitPrice            Decimal          @db.Decimal(12, 2)
+  amount               Decimal          @db.Decimal(12, 2)
+  createdAt            DateTime         @default(now())
 
   invoice        BillingInvoice         @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   service        Service?               @relation(fields: [serviceId], references: [id], onDelete: SetNull)
@@ -4072,23 +4084,23 @@ model BillingInvoiceRevision {
 }
 
 model BillingCreditNote {
-  id                 String   @id @default(uuid())
-  invoiceId          String
-  creditNoteNumber   String   @unique
+  id                    String   @id @default(uuid())
+  invoiceId             String
+  creditNoteNumber      String   @unique
   originalInvoiceNumber String
-  reason             String   @db.VarChar(500)
-  taxMode            String
-  amount             Decimal  @db.Decimal(12, 2)
-  taxableAmount      Decimal  @db.Decimal(12, 2)
-  cgst               Decimal  @db.Decimal(12, 2)
-  sgst               Decimal  @db.Decimal(12, 2)
-  igst               Decimal  @db.Decimal(12, 2)
-  totalGst           Decimal  @db.Decimal(12, 2)
-  itemSnapshot       Json?
-  idempotencyKey     String   @unique
-  requestHash        String
-  createdById        String
-  createdAt          DateTime @default(now())
+  reason                String   @db.VarChar(500)
+  taxMode               String
+  amount                Decimal  @db.Decimal(12, 2)
+  taxableAmount         Decimal  @db.Decimal(12, 2)
+  cgst                  Decimal  @db.Decimal(12, 2)
+  sgst                  Decimal  @db.Decimal(12, 2)
+  igst                  Decimal  @db.Decimal(12, 2)
+  totalGst              Decimal  @db.Decimal(12, 2)
+  itemSnapshot          Json?
+  idempotencyKey        String   @unique
+  requestHash           String
+  createdById           String
+  createdAt             DateTime @default(now())
 
   invoice BillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
 
@@ -4257,27 +4269,27 @@ model BillingInvoiceCounter {
 }
 
 model PaymentRefund {
-  id              String       @id @default(uuid())
-  paymentId       String
-  amount          Decimal      @db.Decimal(12, 2)
-  taxableAmount   Decimal      @default(0) @db.Decimal(12, 2)
-  cgstAdjustment  Decimal      @default(0) @db.Decimal(12, 2)
-  sgstAdjustment  Decimal      @default(0) @db.Decimal(12, 2)
-  igstAdjustment  Decimal      @default(0) @db.Decimal(12, 2)
-  totalTaxAdjustment Decimal   @default(0) @db.Decimal(12, 2)
-  currency        String       @default("INR")
-  reason          String
-  status          RefundStatus @default(PENDING)
-  gatewayRefundId String?      @unique
-  idempotencyKey  String       @unique
-  failureReason   String?
-  gatewayStatus   String?
-  speed           String?
-  createdById     String?
-  processedAt     DateTime?
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
-  payment         Payment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  id                 String       @id @default(uuid())
+  paymentId          String
+  amount             Decimal      @db.Decimal(12, 2)
+  taxableAmount      Decimal      @default(0) @db.Decimal(12, 2)
+  cgstAdjustment     Decimal      @default(0) @db.Decimal(12, 2)
+  sgstAdjustment     Decimal      @default(0) @db.Decimal(12, 2)
+  igstAdjustment     Decimal      @default(0) @db.Decimal(12, 2)
+  totalTaxAdjustment Decimal      @default(0) @db.Decimal(12, 2)
+  currency           String       @default("INR")
+  reason             String
+  status             RefundStatus @default(PENDING)
+  gatewayRefundId    String?      @unique
+  idempotencyKey     String       @unique
+  failureReason      String?
+  gatewayStatus      String?
+  speed              String?
+  createdById        String?
+  processedAt        DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  payment            Payment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
 
   @@index([paymentId, createdAt])
   @@index([status, createdAt])
@@ -4896,13 +4908,13 @@ model WhatsAppAutomationSettings {
 }
 
 model GlobalSlotConfiguration {
-  id                         String   @id @default("global")
-  slotIntervalMinutes        Int      @default(30)
-  bufferMinutes              Int      @default(0)
-  maximumAdvanceBookingDays  Int      @default(90)
-  reservationExpiryMinutes   Int      @default(15)
-  realtimeEnabled            Boolean  @default(true)
-  updatedById                String?
-  createdAt                  DateTime @default(now())
-  updatedAt                  DateTime @updatedAt
+  id                        String   @id @default("global")
+  slotIntervalMinutes       Int      @default(30)
+  bufferMinutes             Int      @default(0)
+  maximumAdvanceBookingDays Int      @default(90)
+  reservationExpiryMinutes  Int      @default(15)
+  realtimeEnabled           Boolean  @default(true)
+  updatedById               String?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
 }

@@ -421,6 +421,7 @@ async function main() {
         { label: 'Services', path: '/services', icon: 'Scissors', order: 6, permissions: ["services.view", "services.create", "services.edit", "services.delete"] },
         { label: 'Coupons', path: '/coupons', icon: 'TicketPercent', order: 10, permissions: ["coupons.view"] },
         { label: 'Categories', path: '/categories', icon: 'Tags', order: 7, permissions: ["categories.view"] },
+        { label: 'Main Categories', path: '/main-categories', icon: 'LayoutGrid', order: 8, permissions: ["categories.view", "categories.create", "categories.edit", "categories.delete"] },
         { label: 'Customers', path: '/customers', icon: 'UserGroup', order: 8, permissions: ["customers.view"] },
         { label: 'Bookings', path: '/bookings', icon: 'Calendar', order: 9, permissions: ["bookings.view"] },
         { label: 'Billing', path: '/billing', icon: 'Receipt', order: 10, permissions: [

@@ -65,6 +65,7 @@ import {
   publicReviewRouter,
   vendorReviewRouter,
 } from "../../modules/reviews/review-management.routes";
+import { mainCategoriesAdminRouter, mainCategoriesCustomerRouter } from "../../modules/main-categories/main-categories.routes";
 
 const router = Router();
 const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunction) => {
@@ -125,6 +126,7 @@ router.get(
     validate({ query: customerAvailabilityAliasQuerySchema }),
     customerAvailability,
 );
+router.use("/customer", mainCategoriesCustomerRouter);
 router.use("/customer", customerApiRoutes);
 router.use("/users", userRoutes);
 router.use("/leads", leadRoutes);
@@ -251,6 +253,7 @@ router.get("/me", authenticate, async (req, res) => {
 router.use("/salons", salonRoutes);
 router.use("/branches", branchDirectoryRouter);
 router.use("/admin", adminRoutes);
+router.use("/admin/main-categories", mainCategoriesAdminRouter);
 router.use("/admin/reviews", adminReviewRouter);
 router.use("/staff", staffRoutes);
 router.use("/upload", uploadRoutes);

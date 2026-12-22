@@ -172,13 +172,21 @@ export async function home(req: Request, res: Response, next: NextFunction) {
     const validLocation = latitude !== undefined && longitude !== undefined
       && Number.isFinite(latitude) && Number.isFinite(longitude)
       && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
+    const homeCategorySettings = await (prisma as any).customerHomeCategorySettings.findUnique({ where: { id: 1 } });
     const [customer, nextBooking, categories, salons, topRated, posts, stories, favorites, upcomingBookings, pastBookings, cancelledBookings, advertisements, offers] = await Promise.all([
       prisma.user.findUnique({ where: { id: customerId }, select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true } }),
       prisma.booking.findFirst({ where: { customerId, bookingDate: { gte: new Date() }, status: { notIn: ["CANCELLED", "NO_SHOW"] } }, orderBy: { bookingDate: "asc" }, include: { customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true } }, salon: { include: { images: true } }, branch: true, staff: { include: { user: true } }, services: { include: { service: true, combo: true } }, payments: true, reviews: { where: { customerId, reviewType: "SALON", status: { not: "DELETED" } }, select: { id: true, rating: true, comment: true, createdAt: true }, take: 1 } } }),
-      prisma.serviceCategory.findMany({
-        where: { isActive: true, services: { some: { isActive: true } } },
+      (prisma.serviceCategory as any).findMany({
+        where: {
+          isActive: true,
+          deletedAt: null,
+          vendorId: null,
+          showOnCustomerHome: true,
+          ...(homeCategorySettings?.enabled === false ? { id: "__disabled__" } : {}),
+        },
         orderBy: [{ displayOrder: "asc" }, { name: "asc" }, { id: "asc" }],
-        select: { id: true, name: true, description: true, imageUrl: true, isActive: true, displayOrder: true, createdAt: true, updatedAt: true },
+        take: homeCategorySettings?.enabled === false ? 0 : (homeCategorySettings?.maxCategories ?? 8),
+        select: { id: true, name: true, slug: true, description: true, imageUrl: true, isActive: true, isFeatured: true, showOnCustomerHome: true, displayOrder: true, createdAt: true, updatedAt: true },
       }),
       prisma.salon.findMany({ where: salonWhere, orderBy: { createdAt: "desc" }, skip: (page - 1) * limit, take: limit, select: publicSalonSelect }),
       listTopRatedSalons({ page: 1, limit: 3, includePagination: false, ...(validLocation ? { latitude, longitude } : {}) }),
@@ -194,7 +202,7 @@ export async function home(req: Request, res: Response, next: NextFunction) {
     const homeSalonReviews = await publishedReviewSummaries(salons.map(({ id }) => id));
     const customerWallet = await commerce.wallet(customerId); const referrals = await commerce.referral(customerId);
     const topRatedSalons = topRated.salons.map((salon) => salonView(salon, { rating: salon.rating, reviewCount: salon.reviewCount }));
-    const categoryViews = categories.map((category) => {
+    const categoryViews = (categories as any[]).map((category: any) => {
       const imageUrl = resolvePublicAssetUrl(category.imageUrl);
       return {
         ...category,
