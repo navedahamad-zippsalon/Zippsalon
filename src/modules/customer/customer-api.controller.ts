@@ -36,7 +36,10 @@ import { slugify } from "../../common/utils/slug.util";
 
 const userId = (req: Request) => (req as any).user.userId as string;
 const send = (res: Response, data: unknown) => res.json({ success: true, data });
-const customerGenderSchema = z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]);
+const customerGenderSchema = z.preprocess(
+  (value) => value === "" ? null : value,
+  z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]).nullable(),
+);
 const dateOfBirthSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z)?$/, "Date of birth must use YYYY-MM-DD or an ISO UTC date")
   .refine((value) => {
     const dateOnly = value.slice(0, 10);
@@ -48,7 +51,7 @@ const dateOfBirthSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?:
 const profileUpdateSchema = z.object({
   firstName: z.string().trim().min(2).max(50).optional(),
   lastName: z.string().trim().min(2).max(50).nullable().optional(),
-  gender: customerGenderSchema.nullable().optional(),
+  gender: customerGenderSchema.optional(),
   dob: dateOfBirthSchema.nullable().optional(),
 });
 const customerAddressSchema = z.object({

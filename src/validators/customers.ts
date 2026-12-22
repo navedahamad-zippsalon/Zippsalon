@@ -1,7 +1,10 @@
 import { z } from "zod";
 
 const mobileSchema = z.string().trim().min(8, "Mobile number is required").max(20);
-const genderSchema = z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", "Male", "Female", "Other"]);
+const genderSchema = z.preprocess(
+  (value) => value === "" ? null : value,
+  z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]).nullable(),
+);
 
 export const customerLookupSchema = z.object({
     mobile: mobileSchema,

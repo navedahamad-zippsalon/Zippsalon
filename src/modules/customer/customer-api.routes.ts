@@ -476,6 +476,30 @@ router.patch("/addresses/:id/default", c.defaultCustomerAddress);
  *       403: { description: Forbidden }
  */
 router.get("/me", requirePermission("customer.profile.view"), c.me);
+/**
+ * @swagger
+ * /api/v1/customer/me:
+ *   put:
+ *     summary: Update the authenticated customer's profile
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               firstName: { type: string, minLength: 2, maxLength: 50 }
+ *               lastName: { type: string, nullable: true }
+ *               gender:
+ *                 type: string
+ *                 nullable: true
+ *                 enum: [MALE, FEMALE, OTHER, PREFER_NOT_TO_SAY]
+ *               dob: { type: string, format: date, nullable: true }
+ *     responses:
+ *       200: { description: Updated customer profile including gender }
+ *       400: { description: Invalid gender or profile data }
+ */
 router.put("/me", requirePermission("customer.profile.update"), c.updateMe);
 router.get("/me/permissions", c.permissions);
 router.get("/me/menu", c.menu);

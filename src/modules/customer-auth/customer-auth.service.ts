@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
+import { Gender } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 import { getUserPermissions } from "../rbac/rbac.service";
 import { normalizePhone as normalizeE164Phone } from "../whatsapp/utils/phone";
@@ -98,6 +99,7 @@ export async function register(input: {
   email: string;
   phone: string;
   countryCode: string;
+  gender?: Gender | null;
   vendorId?: string;
   branchId?: string;
   inviteCode?: string;
@@ -125,7 +127,7 @@ export async function register(input: {
   const role = await ensureCustomerRole();
   const password = await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10);
   const user = await prisma.$transaction(async (tx) => {
-    const created = await tx.user.create({ data: { firstName: input.firstName, lastName: input.lastName, email, phone, countryCode: input.countryCode, password, passwordConfigured: false, source: "CUSTOMER", isActive: false } });
+    const created = await tx.user.create({ data: { firstName: input.firstName, lastName: input.lastName, email, phone, countryCode: input.countryCode, gender: input.gender ?? null, password, passwordConfigured: false, source: "CUSTOMER", isActive: false } });
     await tx.userRole.create({ data: { userId: created.id, roleId: role.id } });
     if (input.referralCode) {
       await applyReferralForRegistration(tx, created.id, input.referralCode);

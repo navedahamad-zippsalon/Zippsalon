@@ -175,11 +175,11 @@ export async function findSalonCustomerByMobile(salonId: string, mobile: string,
 
 const customerGender = (gender?: string): Gender | undefined => {
   if (!gender) return undefined;
-  const normalized = gender.toUpperCase();
-  if (normalized === 'MALE') return Gender.MALE;
-  if (normalized === 'FEMALE') return Gender.FEMALE;
-  if (normalized === 'OTHER') return Gender.OTHER;
-  return Gender.PREFER_NOT_TO_SAY;
+  if (gender === 'MALE') return Gender.MALE;
+  if (gender === 'FEMALE') return Gender.FEMALE;
+  if (gender === 'OTHER') return Gender.OTHER;
+  if (gender === 'PREFER_NOT_TO_SAY') return Gender.PREFER_NOT_TO_SAY;
+  throw { status: 400, message: 'Invalid gender.' };
 };
 
 const customerDetails = (input?: CustomerInput) => ({

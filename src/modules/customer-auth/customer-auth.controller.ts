@@ -13,6 +13,10 @@ const registrationSchema = z.object({
   email: z.string().trim().email(),
   phone: z.string().trim().min(5),
   countryCode: z.string().trim().min(1),
+  gender: z.preprocess(
+    (value) => value === "" ? null : value,
+    z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]).nullable(),
+  ).optional(),
   vendorId: z.string().uuid().optional(),
   branchId: z.string().uuid().optional(),
   inviteCode: z.string().trim().toUpperCase().regex(/^CUST-[A-Z0-9]{6}$/).optional(),

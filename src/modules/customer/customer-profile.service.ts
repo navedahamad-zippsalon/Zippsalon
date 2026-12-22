@@ -1,13 +1,6 @@
 import { Gender } from "@prisma/client";
 import { prisma } from "../../infrastructure/database/prisma";
 
-const validGenders = new Set<Gender>([
-  Gender.MALE,
-  Gender.FEMALE,
-  Gender.OTHER,
-  Gender.PREFER_NOT_TO_SAY,
-]);
-
 export type CustomerProfileData = {
   firstName: string;
   lastName: string | null;
@@ -36,7 +29,6 @@ export function getMissingCustomerProfileFields(profile: CustomerProfileData): s
   if (firstName.length < 2 || firstName.length > 50) missing.push("firstName");
   if (lastName.length < 2 || lastName.length > 50) missing.push("lastName");
   if (!dateIsValid) missing.push("dob");
-  if (!profile.gender || !validGenders.has(profile.gender)) missing.push("gender");
   if (!address
     || !address.addressLine1.trim()
     || !address.city.trim()

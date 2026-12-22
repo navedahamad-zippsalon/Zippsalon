@@ -1030,7 +1030,7 @@ export const bookingService = {
         include: {
           salon: { select: { id: true, name: true, parentId: true, owner: { select: { id: true, firstName: true, lastName: true } }, parent: { select: { id: true, name: true, owner: { select: { id: true, firstName: true, lastName: true } } } } } },
           branch: { select: { id: true, name: true, parentId: true } },
-          customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true } },
+          customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true, gender: true } },
           staff: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
           services: {
             include: {
@@ -1399,7 +1399,7 @@ export const bookingService = {
         guestBooking: true,
         createdAt: true,
         updatedAt: true,
-        customer: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true } },
+        customer: { select: { id: true, firstName: true, lastName: true, phone: true, countryCode: true, email: true, gender: true } },
         salon: {
           select: {
             id: true,

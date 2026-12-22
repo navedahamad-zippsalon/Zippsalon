@@ -8,6 +8,7 @@ type CustomerNameSource = {
   mobile?: unknown;
   countryCode?: unknown;
   email?: unknown;
+  gender?: unknown;
 } | null | undefined;
 
 const nonEmptyString = (value: unknown) =>
@@ -34,6 +35,7 @@ export function bookingCustomerView(customer: CustomerNameSource, guestBooking?:
   const phone = nonEmptyString(customer?.phone) ?? nonEmptyString(customer?.mobile) ?? nonEmptyString(guest?.phone) ?? nonEmptyString(guest?.mobile);
   const countryCode = nonEmptyString(customer?.countryCode) ?? nonEmptyString(guest?.countryCode);
   const email = nonEmptyString(customer?.email) ?? nonEmptyString(guest?.email);
+  const gender = nonEmptyString(customer?.gender);
 
   if (!customer && !name && !phone && !countryCode && !email) return null;
 
@@ -60,5 +62,6 @@ export function bookingCustomerView(customer: CustomerNameSource, guestBooking?:
     phone,
     countryCode,
     email,
+    gender,
   };
 }

@@ -25,6 +25,10 @@ test("a persisted complete customer profile has no missing onboarding fields", (
   assert.deepEqual(getMissingCustomerProfileFields(completeProfile), []);
 });
 
+test("gender is optional for customer profile completion", () => {
+  assert.deepEqual(getMissingCustomerProfileFields({ ...completeProfile, gender: null }), []);
+});
+
 test("profile completion rejects invalid dates, names, Indian PINs, and unset passwords", () => {
   const missing = getMissingCustomerProfileFields({
     ...completeProfile,
