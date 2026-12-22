@@ -78,10 +78,16 @@ export function normalizeBooking(b) {
   const amount = (value) => Number(value) || 0;
   const subtotal = amount(b.subtotal ?? b.totalAmount) || price;
   const discount = amount(b.discountAmount ?? b.discount);
-  const cgst = amount(b.cgstAmount ?? b.cgst);
-  const sgst = amount(b.sgstAmount ?? b.sgst);
+  let cgst = amount(b.cgstAmount ?? b.cgst);
+  let sgst = amount(b.sgstAmount ?? b.sgst);
   const igst = amount(b.igstAmount ?? b.igst);
   const gst = amount(b.gstAmount ?? b.totalTaxAmount ?? b.tax) || cgst + sgst + igst;
+  // The server may send only the total tax. A salon sells in its own state, so that tax
+  // is CGST and SGST in equal halves. SGST takes the remainder so the two always add up.
+  if (gst > 0 && cgst === 0 && sgst === 0 && igst === 0) {
+    cgst = Math.round((gst / 2) * 100) / 100;
+    sgst = Math.round((gst - cgst) * 100) / 100;
+  }
   const paid = b.paid !== undefined ? Boolean(b.paid) : b.paymentStatus === "COMPLETED";
   const rating = b.rating ?? b.review?.rating ?? b.reviews?.[0]?.rating ?? null;
 

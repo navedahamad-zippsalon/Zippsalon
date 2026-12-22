@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, Switch, Alert } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable, Switch, Alert, Linking } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useNavigation } from "@react-navigation/native";
 import { useQuery } from "@tanstack/react-query";
@@ -16,6 +16,7 @@ import { useToast } from "../../components/Toast";
 import { colors, radius, shadow } from "../../theme/colors";
 import { fonts } from "../../theme/fonts";
 import { money } from "../../utils/format";
+import { LINKS } from "../../constants/links";
 
 function maskPhone(phone) {
   const digits = String(phone || "").replace(/\D/g, "").slice(-10);
@@ -240,6 +241,22 @@ export function ProfileScreen() {
             onValueChange={(val) =>
               handleTogglePreference("offersPromos", val, setOffersPromos, offersPromos)
             }
+            last
+          />
+        </View>
+
+        {/* LEGAL */}
+        <Text style={styles.sectionLabel}>LEGAL</Text>
+        <View style={styles.sectionGroup}>
+          <MenuRow
+            icon="privacy"
+            title="Privacy Policy"
+            onPress={() => Linking.openURL(LINKS.privacy)}
+          />
+          <MenuRow
+            icon="terms"
+            title="Terms & Conditions"
+            onPress={() => Linking.openURL(LINKS.terms)}
             last
           />
         </View>

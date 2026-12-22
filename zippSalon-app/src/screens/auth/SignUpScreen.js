@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { View, Text, Pressable, StyleSheet } from "react-native";
+import { View, Text, Pressable, Linking, StyleSheet } from "react-native";
 import { AuthLayout } from "../../components/AuthLayout";
 import { TextField } from "../../components/TextField";
 import { Button } from "../../components/Button";
@@ -8,6 +8,7 @@ import { errorMessage } from "../../api/client";
 import { isPhone, isEmail } from "../../utils/validate";
 import { colors } from "../../theme/colors";
 import { fonts } from "../../theme/fonts";
+import { LINKS } from "../../constants/links";
 
 export function SignUpScreen({ navigation }) {
   const [phone, setPhone] = useState("");
@@ -120,7 +121,17 @@ export function SignUpScreen({ navigation }) {
         </View>
       ) : null}
       <Button title="Send OTP" block loading={loading} onPress={submit} />
-      <Text style={styles.terms}>By continuing you agree to our Terms of Service and Privacy Policy.</Text>
+      <Text style={styles.terms}>
+        By continuing you agree to our{" "}
+        <Text style={styles.termsLink} onPress={() => Linking.openURL(LINKS.terms)}>
+          Terms of Service
+        </Text>{" "}
+        and{" "}
+        <Text style={styles.termsLink} onPress={() => Linking.openURL(LINKS.privacy)}>
+          Privacy Policy
+        </Text>
+        .
+      </Text>
       <Pressable onPress={() => navigation.navigate("Login")} style={{ marginTop: 18 }}>
         <Text style={styles.link}>
           Already have an account? <Text style={{ color: colors.primary }}>Log in</Text>
@@ -158,6 +169,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.primary,
   },
+  termsLink: { color: colors.primary, textDecorationLine: "underline" },
   terms: { textAlign: "center", ...fonts.body, fontSize: 11.5, color: colors.muted, marginTop: 14, lineHeight: 17 },
   link: { textAlign: "center", ...fonts.bodyBold, fontSize: 13.5, color: colors.inkSoft },
 });

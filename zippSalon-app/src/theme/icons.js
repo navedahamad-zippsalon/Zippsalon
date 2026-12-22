@@ -19,6 +19,8 @@ import { Wallet } from "phosphor-react-native/src/icons/Wallet";
 import { Gift } from "phosphor-react-native/src/icons/Gift";
 import { Bell } from "phosphor-react-native/src/icons/Bell";
 import { Star } from "phosphor-react-native/src/icons/Star";
+import { ShieldCheck } from "phosphor-react-native/src/icons/ShieldCheck";
+import { FileText } from "phosphor-react-native/src/icons/FileText";
 
 export const ICONS = {
   // Notifications & general
@@ -64,4 +66,6 @@ export const ICONS = {
   reel: { set: "ph", icon: PlayCircle },
   edit: { set: "ph", icon: PencilSimple },
   favorite: { set: "ph", icon: Star },
+  privacy: { set: "ph", icon: ShieldCheck },
+  terms: { set: "ph", icon: FileText },
 };
