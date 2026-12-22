@@ -66,6 +66,8 @@ import {
   vendorReviewRouter,
 } from "../../modules/reviews/review-management.routes";
 import { mainCategoriesAdminRouter, mainCategoriesCustomerRouter } from "../../modules/main-categories/main-categories.routes";
+import { mainCategoriesService } from "../../modules/main-categories/main-categories.service";
+import { uuidParam } from "../../validators/common";
 
 const router = Router();
 const customerAvailabilityAccess = (req: Request, res: Response, next: NextFunction) => {
@@ -126,7 +128,28 @@ router.get(
     validate({ query: customerAvailabilityAliasQuerySchema }),
     customerAvailability,
 );
-router.use("/customer", mainCategoriesCustomerRouter);
+router.get("/customer/main-categories", async (_req, res, next) => {
+    try {
+        res.json({ success: true, message: "Main categories fetched successfully", data: await mainCategoriesService.customerList() });
+    } catch (error) {
+        next(error);
+    }
+});
+router.get("/customer/home/main-categories", async (_req, res, next) => {
+    try {
+        res.json({ success: true, message: "Customer home main categories fetched successfully", data: await mainCategoriesService.customerList() });
+    } catch (error) {
+        next(error);
+    }
+});
+router.get("/customer/main-categories/:id", validate({ params: uuidParam("id") }), async (req, res, next) => {
+    try {
+        res.json({ success: true, data: await mainCategoriesService.customerGet(String(req.params.id)) });
+    } catch (error) {
+        next(error);
+    }
+});
+router.use(mainCategoriesCustomerRouter);
 router.use("/customer", customerApiRoutes);
 router.use("/users", userRoutes);
 router.use("/leads", leadRoutes);

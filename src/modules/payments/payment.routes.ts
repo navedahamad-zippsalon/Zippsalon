@@ -5,7 +5,6 @@ import { validate } from "../../common/middleware/validate.middleware";
 import { paymentRequestService } from "./payment-request.service";
 
 const router = Router();
-router.use(authenticate);
 
 const invoiceParams = z.object({ id: z.string().uuid() });
 const bookingParams = z.object({ id: z.string().uuid() });
@@ -29,24 +28,24 @@ const createSchema = z.object({
  *     tags: [Payments]
  *     security: [{ bearerAuth: [] }]
  */
-router.get("/billing/invoices/:id/payment-requests", validate({ params: invoiceParams }), async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.get("/billing/invoices/:id/payment-requests", authenticate, validate({ params: invoiceParams }), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try { res.json({ success: true, data: await paymentRequestService.listInvoice(String(req.params.id), req.user!) }); } catch (error) { next(error); }
 });
-router.post("/billing/invoices/:id/payment-requests", validate({ params: invoiceParams, body: createSchema }), async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.post("/billing/invoices/:id/payment-requests", authenticate, validate({ params: invoiceParams, body: createSchema }), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try { res.json({ success: true, data: await paymentRequestService.createInvoice(String(req.params.id), req.user!, createSchema.parse(req.body), req.header("idempotency-key") ?? undefined) }); } catch (error) { next(error); }
 });
-router.post("/billing/invoices/:id/payment-requests/:requestId/cancel", validate({ params: requestParams }), async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.post("/billing/invoices/:id/payment-requests/:requestId/cancel", authenticate, validate({ params: requestParams }), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try { res.json({ success: true, data: await paymentRequestService.cancelInvoice(String(req.params.id), String(req.params.requestId), req.user!) }); } catch (error) { next(error); }
 });
 
-router.get("/bookings/:id/payment-requests", validate({ params: bookingParams }), async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.get("/bookings/:id/payment-requests", authenticate, validate({ params: bookingParams }), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try { res.json({ success: true, data: await paymentRequestService.listBooking(String(req.params.id), req.user!) }); } catch (error) { next(error); }
 });
-router.post("/bookings/:id/payment-requests", validate({ params: bookingParams, body: createSchema }), async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.post("/bookings/:id/payment-requests", authenticate, validate({ params: bookingParams, body: createSchema }), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try { res.json({ success: true, data: await paymentRequestService.createBooking(String(req.params.id), req.user!, createSchema.parse(req.body), req.header("idempotency-key") ?? undefined) }); } catch (error) { next(error); }
 });
 
-router.get("/payments/:paymentId/status", async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.get("/payments/:paymentId/status", authenticate, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try { res.json({ success: true, data: await paymentRequestService.status(String(req.params.paymentId), req.user!, req.query.refresh === "true") }); } catch (error) { next(error); }
 });
 

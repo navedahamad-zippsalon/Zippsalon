@@ -4,7 +4,6 @@ import { authenticate, authorizeRoles } from "../../common/middleware/auth.middl
 import { requirePermissionOrRoles } from "../../common/middleware/permission.middleware";
 import { validate } from "../../common/middleware/validate.middleware";
 import { uuidParam } from "../../validators/common";
-import { requireCompletedProfileExceptOnboarding } from "../customer/customer-profile.middleware";
 import { mainCategoriesService } from "./main-categories.service";
 import {
   mainCategoryCreateSchema,
@@ -180,20 +179,17 @@ mainCategoriesAdminRouter.use(...adminAccess);
  *   get:
  *     tags: [Customer]
  *     summary: List customer-visible main categories
- *     security: [{ bearerAuth: [] }]
  *     responses: { 200: { description: Active categories configured for customer home } }
  * /api/v1/customer/main-categories/{id}:
  *   get:
  *     tags: [Customer]
  *     summary: Get a customer-visible main category
- *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
  *     responses: { 200: { description: Main category }, 404: { description: Not found } }
  * /api/v1/customer/home/main-categories:
  *   get:
  *     tags: [Customer]
  *     summary: List categories configured for the customer home page
- *     security: [{ bearerAuth: [] }]
  *     responses: { 200: { description: Limited, ordered customer home categories } }
  */
 mainCategoriesAdminRouter.get("/", requirePermissionOrRoles("categories.view", "ADMIN", "SUPER_ADMIN"), validate({ query: mainCategoryListSchema }), async (req: any, res, next) => {
@@ -234,16 +230,15 @@ mainCategoriesAdminRouter.delete("/:id", requirePermissionOrRoles("categories.de
 });
 
 export const mainCategoriesCustomerRouter = Router();
-mainCategoriesCustomerRouter.use(authenticate, authorizeRoles("CUSTOMER"), requireCompletedProfileExceptOnboarding);
-mainCategoriesCustomerRouter.get("/main-categories", async (_req, res, next) => {
+mainCategoriesCustomerRouter.get("/customer/main-categories", async (_req, res, next) => {
   try { res.json({ success: true, message: "Main categories fetched successfully", data: await mainCategoriesService.customerList() }); }
   catch (error) { next(error); }
 });
-mainCategoriesCustomerRouter.get("/home/main-categories", async (_req, res, next) => {
+mainCategoriesCustomerRouter.get("/customer/home/main-categories", async (_req, res, next) => {
   try { res.json({ success: true, message: "Customer home main categories fetched successfully", data: await mainCategoriesService.customerList() }); }
   catch (error) { next(error); }
 });
-mainCategoriesCustomerRouter.get("/main-categories/:id", validate({ params: uuidParam("id") }), async (req: any, res, next) => {
+mainCategoriesCustomerRouter.get("/customer/main-categories/:id", validate({ params: uuidParam("id") }), async (req: any, res, next) => {
   try { res.json({ success: true, data: await mainCategoriesService.customerGet(req.params.id) }); }
   catch (error) { next(error); }
 });

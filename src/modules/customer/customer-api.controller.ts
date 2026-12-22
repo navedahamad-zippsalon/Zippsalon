@@ -219,6 +219,10 @@ export async function home(req: Request, res: Response, next: NextFunction) {
 export async function salonDetails(req: Request, res: Response, next: NextFunction) {
   try {
     const customerId = userId(req); const salonId = String(req.params.salonId);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const sort = String(req.query.sort || "newest").toLowerCase() === "oldest" ? "oldest" : "newest";
+    const reviewOrder = sort === "oldest" ? "asc" : "desc";
     const salon = await prisma.salon.findFirst({ where: { id: salonId, isActive: true }, select: { ...publicSalonSelect, branches: { where: { isActive: true }, select: publicSalonSelect }, services: { where: { isActive: true }, select: serviceSelect }, combos: { where: { isActive: true }, include: { items: { include: { service: true } } } }, staff: { where: { isActive: true }, select: publicStaffSelect }, feedPosts: { where: { status: "PUBLISHED" }, orderBy: { createdAt: "desc" }, take: 20, include: { media: true } }, feedStories: { where: { status: "PUBLISHED", expiresAt: { gt: new Date() } }, orderBy: { createdAt: "desc" }, include: { media: true } }, favoriteCustomers: { where: { customerId }, select: { id: true } }, bookings: { where: { customerId }, select: { id: true, status: true } }, reviews: { where: { reviewType: "SALON", status: { in: ["APPROVED", "PUBLISHED"] }, visibility: "PUBLIC" }, include: { staff: { include: { user: { select: { firstName: true, lastName: true } } } } }, orderBy: { createdAt: "desc" } } } });
     if (!salon) return res.status(404).json({ success: false, message: "Salon not found" });
     const reviewSummaries = await publishedReviewSummaries([salon.id, ...salon.branches.map(({ id }) => id)]);
@@ -240,7 +244,98 @@ export async function salonDetails(req: Request, res: Response, next: NextFuncti
       createdAt: review.createdAt,
       staff: review.staff ? { name: fullName(review.staff.user) } : null,
     }));
-    return res.json({ success: true, data: { salon: { ...salonView(salon, salonReviewSummary), rating, reviewCount }, branches: branchModuleEnabled ? salon.branches.map((branch) => salonView(branch, reviewSummaries.get(branch.id) ?? { rating: null, reviewCount: 0 })) : [], services: [...salon.services, ...branchCatalog.services], packages: [...salon.combos, ...branchCatalog.combos], staff: salon.staff.map((staff: any) => ({ ...staff, name: fullName(staff.user), avatar: null, designation: staff.role, specialization: null, rating: null, reviewCount: 0, services: [] })), gallery: salon.images, offers: (await commerce.listCoupons(customerId, { salonId })).items, posts: salon.feedPosts, stories: salon.feedStories, reviews: publicReviews, customerState: { isFavorite: salon.favoriteCustomers.length > 0, hasVisited: salon.bookings.some((booking: any) => booking.status === "DONE"), canReview: salon.bookings.some((booking: any) => booking.status === "DONE") } } });
+    const scopedSalonIds = [salon.id, ...salon.branches.map(({ id }: any) => id)];
+    const services = [...salon.services, ...branchCatalog.services];
+    const uniqueServices = Array.from(new Map(services.map((service: any) => [service.id, service])).values());
+    const serviceIds = uniqueServices.map((service: any) => service.id);
+    const publicReviewWhere = {
+      status: { in: ["APPROVED", "PUBLISHED"] as any },
+      visibility: "PUBLIC" as const,
+    } as any;
+    const [salonReviewRows, salonReviewCount, serviceReviewRows, serviceReviewCount] = await Promise.all([
+      prisma.review.findMany({
+        where: { salonId: { in: scopedSalonIds }, reviewType: "SALON", ...publicReviewWhere },
+        orderBy: { createdAt: reviewOrder as "asc" | "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true, customerId: true, salonId: true, rating: true, comment: true, status: true, visibility: true, createdAt: true, updatedAt: true,
+          customer: { select: { firstName: true, lastName: true } },
+          salon: { select: { id: true, name: true } },
+        },
+      }),
+      prisma.review.count({ where: { salonId: { in: scopedSalonIds }, reviewType: "SALON", ...publicReviewWhere } }),
+      prisma.review.findMany({
+        where: { salonId: { in: scopedSalonIds }, reviewType: "SERVICE", serviceId: { in: serviceIds }, ...publicReviewWhere },
+        orderBy: [{ createdAt: reviewOrder as "asc" | "desc" }, { id: "asc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true, customerId: true, salonId: true, serviceId: true, rating: true, comment: true, status: true, visibility: true, createdAt: true, updatedAt: true,
+          customer: { select: { firstName: true, lastName: true } },
+          salon: { select: { id: true, name: true } },
+          service: { select: { id: true, name: true, images: { select: { url: true }, take: 1 } } },
+        },
+      }),
+      prisma.review.count({ where: { salonId: { in: scopedSalonIds }, reviewType: "SERVICE", serviceId: { in: serviceIds }, ...publicReviewWhere } }),
+    ]);
+    const ratingDistribution = (reviews: Array<{ rating: number }>) => {
+      const distribution = { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 };
+      reviews.forEach((review) => {
+        if (review.rating >= 1 && review.rating <= 5) distribution[String(review.rating) as keyof typeof distribution] += 1;
+      });
+      return distribution;
+    };
+    const averageRating = (reviews: Array<{ rating: number }>) => reviews.length
+      ? Number((reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length).toFixed(2))
+      : null;
+    const fullCustomerName = (customer: { firstName: string; lastName: string | null }) => `${customer.firstName} ${customer.lastName ?? ""}`.trim();
+    const publicReviewView = (review: any) => ({
+      id: review.id,
+      customerId: review.customerId,
+      customerName: fullCustomerName(review.customer),
+      customerProfileImage: null,
+      salonId: review.salonId,
+      salonName: review.salon?.name ?? null,
+      serviceId: review.serviceId ?? null,
+      serviceName: review.service?.name ?? null,
+      serviceImage: review.service?.images?.[0]?.url ?? null,
+      rating: review.rating,
+      comment: review.comment,
+      reviewText: review.comment,
+      images: [],
+      status: review.status,
+      visibility: review.visibility,
+      createdAt: review.createdAt,
+      updatedAt: review.updatedAt,
+    });
+    const [allSalonRatings, allServiceRatings] = await Promise.all([
+      prisma.review.findMany({ where: { salonId: { in: scopedSalonIds }, reviewType: "SALON", ...publicReviewWhere }, select: { rating: true } }),
+      prisma.review.findMany({ where: { salonId: { in: scopedSalonIds }, reviewType: "SERVICE", serviceId: { in: serviceIds }, ...publicReviewWhere }, select: { rating: true, serviceId: true } }),
+    ]);
+    const salonReviews = salonReviewRows.map(publicReviewView);
+    const serviceReviews = serviceReviewRows.map(publicReviewView);
+    const servicesWithReviews = uniqueServices.map((service: any) => {
+      const ratings = allServiceRatings.filter((review: any) => review.serviceId === service.id);
+      const reviews = serviceReviews.filter((review: any) => review.serviceId === service.id);
+      return {
+        ...service,
+        image: service.images?.[0]?.url ?? null,
+        averageRating: averageRating(ratings),
+        totalReviews: ratings.length,
+        ratingDistribution: ratingDistribution(ratings),
+        reviews,
+      };
+    });
+    const reviewPagination = {
+      page,
+      limit,
+      total: salonReviewCount,
+      totalPages: Math.ceil(salonReviewCount / limit),
+      hasNextPage: page * limit < salonReviewCount,
+      hasPreviousPage: page > 1,
+    };
+    return res.json({ success: true, data: { salon: { ...salonView(salon, salonReviewSummary), rating, reviewCount }, branches: branchModuleEnabled ? salon.branches.map((branch) => salonView(branch, reviewSummaries.get(branch.id) ?? { rating: null, reviewCount: 0 })) : [], services: servicesWithReviews, packages: [...salon.combos, ...branchCatalog.combos], staff: salon.staff.map((staff: any) => ({ ...staff, name: fullName(staff.user), avatar: null, designation: staff.role, specialization: null, rating: null, reviewCount: 0, services: [] })), gallery: salon.images, offers: (await commerce.listCoupons(customerId, { salonId })).items, posts: salon.feedPosts, stories: salon.feedStories, reviews: publicReviews, salonReviews: { averageRating: averageRating(allSalonRatings), totalReviews: allSalonRatings.length, ratingDistribution: ratingDistribution(allSalonRatings), reviews: salonReviews, pagination: reviewPagination }, serviceReviews: { totalReviews: serviceReviewCount, reviews: serviceReviews, pagination: { ...reviewPagination, total: serviceReviewCount, totalPages: Math.ceil(serviceReviewCount / limit), hasNextPage: page * limit < serviceReviewCount } }, customerState: { isFavorite: salon.favoriteCustomers.length > 0, hasVisited: salon.bookings.some((booking: any) => booking.status === "DONE"), canReview: salon.bookings.some((booking: any) => booking.status === "DONE") } } });
   } catch (error) { next(error); }
 }
 

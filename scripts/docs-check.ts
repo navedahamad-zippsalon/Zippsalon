@@ -76,7 +76,7 @@ function getAllAppEndpoints(): Endpoint[] {
     { prefix: '/api/v1/auth', router: authRoutes },
     { prefix: '/api/v1/customer/auth', router: customerAuthRoutes },
     { prefix: '/api/v1/customer', router: customerApiRoutes },
-    { prefix: '/api/v1/customer', router: mainCategoriesCustomerRouter },
+    { prefix: '/api/v1', router: mainCategoriesCustomerRouter },
     { prefix: '/api/v1/customer/reviews', router: customerReviewRouter },
     { prefix: '/api/v1/users', router: userRoutes },
     { prefix: '/api/v1/leads', router: leadRoutes },

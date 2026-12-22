@@ -289,8 +289,28 @@ router.get("/salons/top-rated", validate({ query: topRatedSalonQuerySchema }), c
  *     summary: Get salon details for a customer
  *     tags: [Customer]
  *     security: [{ bearerAuth: [] }]
- *     parameters: [{ in: path, name: salonId, required: true, schema: { type: string, format: uuid } }]
- *     responses: { 200: { description: Existing salon, services, staff, feed and customer state } }
+ *     parameters:
+ *       - { in: path, name: salonId, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+ *       - { in: query, name: sort, schema: { type: string, enum: [newest, oldest], default: newest } }
+ *     responses:
+ *       200:
+ *         description: Existing salon payload extended with public salon/service review summaries and paginated reviews
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 salonReviews:
+ *                   averageRating: 4.5
+ *                   totalReviews: 120
+ *                   ratingDistribution: { "1": 2, "2": 5, "3": 10, "4": 35, "5": 68 }
+ *                   reviews: []
+ *                 serviceReviews:
+ *                   totalReviews: 45
+ *                   reviews: []
+ *       404: { description: Salon not found }
  */
 router.get("/salons/:salonId", c.salonDetails);
 /** @swagger
