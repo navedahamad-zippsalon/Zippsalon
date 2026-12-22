@@ -136,11 +136,26 @@ test("service categories are paginated, searchable, and isolated by owner permis
     const global = await createCategory(`Global ${suffix}`, admin.id, {
       description: "Global category description",
       imageUrl: "https://example.test/category.png",
+      displayOrder: 20,
     });
     assert.equal(global.description, "Global category description");
     assert.equal(global.imageUrl, "https://example.test/category.png");
-    const vendorCategory = await createCategory(`Vendor A ${suffix}`, vendorA.id, { vendorId: vendorB.id });
+    assert.equal(global.image, "https://example.test/category.png");
+    assert.equal(global.status, "ACTIVE");
+    assert.equal(global.displayOrder, 20);
+    const vendorCategory = await createCategory(`Vendor A ${suffix}`, vendorA.id, { vendorId: vendorB.id, displayOrder: 1 });
     assert.equal(vendorCategory.vendorId, vendorA.id, "vendor ownership must come from authentication context");
+    assert.equal(vendorCategory.imageUrl, null);
+    assert.equal(vendorCategory.image, null);
+    const legacyImageCategory = await prisma.serviceCategory.create({
+      data: {
+        name: `Legacy Image ${suffix}`,
+        imageUrl: "/public/uploads/categories/hair.jpg",
+        displayOrder: 4,
+      },
+      select: { id: true },
+    });
+    created.categories.push(legacyImageCategory.id);
     const otherVendorCategory = await prisma.serviceCategory.create({
       data: { name: `Vendor B ${suffix}`, vendorId: vendorB.id, createdById: vendorB.id },
     });
@@ -171,6 +186,27 @@ test("service categories are paginated, searchable, and isolated by owner permis
       vendorA.id,
     );
     assert.deepEqual(globalSearch.body.data.categories.map(({ id }) => id), [global.id]);
+    assert.equal(globalSearch.body.data.categories[0].imageUrl, "https://example.test/category.png");
+    assert.equal(globalSearch.body.data.categories[0].image, "https://example.test/category.png");
+    const legacyImageSearch = await request(
+      `/api/v1/services/categories?search=${encodeURIComponent(`Legacy Image ${suffix}`)}`,
+      "GET",
+      undefined,
+      vendorA.id,
+    );
+    assert.equal(legacyImageSearch.body.data.categories[0].imageUrl, new URL(
+      "/public/uploads/categories/hair.jpg",
+      process.env.APP_BASE_URL || process.env.APP_PUBLIC_URL || "http://localhost:4000",
+    ).toString());
+    const displayOrder = await request(
+      "/api/v1/services/categories?sortBy=displayOrder&sortOrder=asc&limit=100",
+      "GET",
+      undefined,
+      vendorA.id,
+    );
+    assert.equal(displayOrder.status, 200, JSON.stringify(displayOrder.body));
+    const displayOrders = displayOrder.body.data.categories.map(({ displayOrder: order }) => order);
+    assert.deepEqual(displayOrders, [...displayOrders].sort((a, b) => a - b));
     const globalType = await request(
       `/api/v1/services/categories?type=global&search=${encodeURIComponent(`Global ${suffix}`)}`,
       "GET",
@@ -264,12 +300,14 @@ test("service categories are paginated, searchable, and isolated by owner permis
         name: `Updated Category ${suffix}`,
         description: "Updated category details",
         imageUrl: "https://example.test/updated-category.png",
+        displayOrder: 3,
       },
       vendorA.id,
     );
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
     assert.equal(updated.body.data.description, "Updated category details");
     assert.equal(updated.body.data.imageUrl, "https://example.test/updated-category.png");
+    assert.equal(updated.body.data.displayOrder, 3);
     const forbiddenUpdate = await request(
       `/api/v1/services/categories/${vendorCategory.id}`,
       "PATCH",

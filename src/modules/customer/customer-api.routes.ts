@@ -214,12 +214,23 @@ router.get("/salons/nearby", validate({ query: nearbySalonQuerySchema }), nearby
  *       - { in: query, name: limit, schema: { type: integer, default: 20 } }
  *     responses:
  *       200:
- *         description: Existing customer home payload with actual salon ratings and up to three active paid-plan top-rated salons.
+ *         description: Existing customer home payload, including active service categories with descriptions, accessible image URLs, display order, and timestamps.
  *         content:
  *           application/json:
  *             example:
  *               success: true
  *               data:
+ *                 categories:
+ *                   - id: "CATEGORY_ID"
+ *                     name: "Hair"
+ *                     slug: "hair"
+ *                     description: "Hair care and styling services"
+ *                     imageUrl: "https://example.com/public/uploads/categories/hair.jpg"
+ *                     image: "https://example.com/public/uploads/categories/hair.jpg"
+ *                     status: "ACTIVE"
+ *                     displayOrder: 1
+ *                     createdAt: "2026-12-22T10:00:00.000Z"
+ *                     updatedAt: "2026-12-22T10:00:00.000Z"
  *                 topRatedSalons:
  *                   - id: "SALON_ID"
  *                     name: "Premium Beauty Salon"

@@ -64,7 +64,16 @@ export const serviceInventoryMappingParamsSchema = z.object({
 export const createCategorySchema = z.object({
     name: z.string().trim().min(2, "Category name must be at least 2 characters").max(120),
     description: z.string().trim().max(1000).nullable().optional(),
-    imageUrl: z.string().url().nullable().optional(),
+    imageUrl: z.string().trim().min(1).max(2048).refine((value) => {
+        if (value.startsWith("/public/")) return true;
+        try {
+            const url = new URL(value);
+            return url.protocol === "http:" || url.protocol === "https:";
+        } catch {
+            return false;
+        }
+    }, "Image URL must be an HTTP(S) URL or a path under /public/.").nullable().optional(),
+    displayOrder: z.number().int().min(0).optional(),
     isActive: z.boolean().optional(),
     salonId: z.string().uuid().optional(),
 });
@@ -84,7 +93,7 @@ export const serviceCategoryListSchema = z.object({
         (type) => typeof type === "string" ? type.toLowerCase() : type,
         z.enum(["global", "vendor"]),
     ).optional(),
-    sortBy: z.enum(["name", "createdAt", "updatedAt", "isActive"]).default("name"),
+    sortBy: z.enum(["name", "createdAt", "updatedAt", "isActive", "displayOrder"]).default("name"),
     sortOrder: z.enum(["asc", "desc"]).default("asc"),
     salonId: z.string().uuid().optional(),
 });

@@ -12680,7 +12680,7 @@ export const openapiPaths: Record<string, any> = {
         "Services"
       ],
       "summary": "GET /api/v1/services/categories",
-      "description": "Handles GET request for endpoint /api/v1/services/categories",
+      "description": "Paginated service category listing with accessible absolute image URLs, status, display order, and service counts. Non-admin users see only categories allowed by their salon/vendor scope.",
       "parameters": [
         {
           "name": "page",
@@ -12710,6 +12710,37 @@ export const openapiPaths: Record<string, any> = {
             "type": "string"
           },
           "description": "Search term"
+        },
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "schema": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] }
+        },
+        {
+          "name": "type",
+          "in": "query",
+          "required": false,
+          "schema": { "type": "string", "enum": ["global", "vendor"] }
+        },
+        {
+          "name": "sortBy",
+          "in": "query",
+          "required": false,
+          "schema": { "type": "string", "enum": ["name", "createdAt", "updatedAt", "isActive", "displayOrder"], "default": "name" }
+        },
+        {
+          "name": "sortOrder",
+          "in": "query",
+          "required": false,
+          "schema": { "type": "string", "enum": ["asc", "desc"], "default": "asc" }
+        },
+        {
+          "name": "salonId",
+          "in": "query",
+          "required": false,
+          "schema": { "type": "string", "format": "uuid" },
+          "description": "Optional authorized salon scope"
         }
       ],
       "responses": {
@@ -12724,12 +12755,69 @@ export const openapiPaths: Record<string, any> = {
                     "type": "boolean",
                     "example": true
                   },
-                  "message": {
-                    "type": "string",
-                    "example": "Operation completed successfully"
-                  },
                   "data": {
-                    "type": "object"
+                    "type": "object",
+                    "properties": {
+                      "categories": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": { "type": "string", "format": "uuid" },
+                            "name": { "type": "string" },
+                            "slug": { "type": "string" },
+                            "description": { "type": "string", "nullable": true },
+                            "imageUrl": { "type": "string", "format": "uri", "nullable": true },
+                            "image": { "type": "string", "format": "uri", "nullable": true },
+                            "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+                            "displayOrder": { "type": "integer" },
+                            "isActive": { "type": "boolean" },
+                            "createdAt": { "type": "string", "format": "date-time" },
+                            "updatedAt": { "type": "string", "format": "date-time" },
+                            "_count": { "type": "object", "properties": { "services": { "type": "integer" } } }
+                          }
+                        }
+                      },
+                      "pagination": {
+                        "type": "object",
+                        "properties": {
+                          "currentPage": { "type": "integer" },
+                          "limit": { "type": "integer" },
+                          "totalRecords": { "type": "integer" },
+                          "totalPages": { "type": "integer" },
+                          "hasNextPage": { "type": "boolean" },
+                          "hasPreviousPage": { "type": "boolean" }
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "message": "Categories fetched successfully",
+                  "data": {
+                    "categories": [{
+                      "id": "CATEGORY_ID",
+                      "name": "Hair",
+                      "slug": "hair",
+                      "description": "Hair care and styling services",
+                      "imageUrl": "https://example.com/public/uploads/categories/hair.jpg",
+                      "image": "https://example.com/public/uploads/categories/hair.jpg",
+                      "status": "ACTIVE",
+                      "isActive": true,
+                      "displayOrder": 1,
+                      "createdAt": "2026-12-22T10:00:00.000Z",
+                      "updatedAt": "2026-12-22T10:00:00.000Z",
+                      "_count": { "services": 5 }
+                    }],
+                    "pagination": {
+                      "currentPage": 1,
+                      "limit": 10,
+                      "totalRecords": 1,
+                      "totalPages": 1,
+                      "hasNextPage": false,
+                      "hasPreviousPage": false
+                    }
                   }
                 }
               }
@@ -12841,7 +12929,16 @@ export const openapiPaths: Record<string, any> = {
           "application/json": {
             "schema": {
               "type": "object",
-              "description": "Payload for POST /api/v1/services/categories"
+              "description": "Category payload; imageUrl accepts an absolute HTTP(S) URL or a /public/ path.",
+              "required": ["name"],
+              "properties": {
+                "name": { "type": "string" },
+                "description": { "type": "string", "nullable": true },
+                "imageUrl": { "type": "string", "nullable": true },
+                "displayOrder": { "type": "integer", "minimum": 0 },
+                "isActive": { "type": "boolean" },
+                "salonId": { "type": "string", "format": "uuid" }
+              }
             }
           }
         }

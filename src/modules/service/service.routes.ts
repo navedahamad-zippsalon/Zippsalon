@@ -102,11 +102,37 @@ router.use(authenticate, rejectCustomerAccount, checkModuleAccess("service_manag
  *       - { in: query, name: search, schema: { type: string, maxLength: 120 } }
  *       - { in: query, name: status, schema: { type: string, enum: [active, inactive] } }
  *       - { in: query, name: type, schema: { type: string, enum: [global, vendor] } }
- *       - { in: query, name: sortBy, schema: { type: string, enum: [name, createdAt, updatedAt, isActive], default: name } }
+ *       - { in: query, name: sortBy, schema: { type: string, enum: [name, createdAt, updatedAt, isActive, displayOrder], default: name } }
  *       - { in: query, name: sortOrder, schema: { type: string, enum: [asc, desc], default: asc } }
  *       - { in: query, name: salonId, schema: { type: string, format: uuid, description: Optional authorized salon scope for staff and vendor users } }
  *     responses:
- *       200: { description: Categories with server-side pagination metadata }
+ *       200:
+ *         description: Categories with descriptions, absolute imageUrl and image fields, display order, service counts, and server-side pagination metadata
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               message: Categories fetched successfully
+ *               data:
+ *                 categories:
+ *                   - id: "CATEGORY_ID"
+ *                     name: Hair
+ *                     slug: hair
+ *                     description: Hair care and styling services
+ *                     imageUrl: https://example.com/public/uploads/categories/hair.jpg
+ *                     image: https://example.com/public/uploads/categories/hair.jpg
+ *                     status: ACTIVE
+ *                     isActive: true
+ *                     displayOrder: 1
+ *                     createdAt: "2026-12-22T10:00:00.000Z"
+ *                     updatedAt: "2026-12-22T10:00:00.000Z"
+ *                 pagination:
+ *                   currentPage: 1
+ *                   limit: 10
+ *                   totalRecords: 1
+ *                   totalPages: 1
+ *                   hasNextPage: false
+ *                   hasPreviousPage: false
  *       400: { description: Invalid pagination or filter parameters }
  *       403: { description: Category view permission or service module access required }
  *   post:
@@ -123,7 +149,8 @@ router.use(authenticate, rejectCustomerAccount, checkModuleAccess("service_manag
  *             properties:
  *               name: { type: string, minLength: 2, maxLength: 120 }
  *               description: { type: string, nullable: true, maxLength: 1000 }
- *               imageUrl: { type: string, format: uri, nullable: true }
+ *               imageUrl: { type: string, description: "Absolute HTTP(S) URL or a path under /public/", nullable: true }
+ *               displayOrder: { type: integer, minimum: 0 }
  *               isActive: { type: boolean, default: true }
  *               salonId: { type: string, format: uuid, description: Required for staff-created categories and validated against salon membership }
  *     responses:
@@ -152,7 +179,8 @@ router.use(authenticate, rejectCustomerAccount, checkModuleAccess("service_manag
  *             properties:
  *               name: { type: string, minLength: 2, maxLength: 120 }
  *               description: { type: string, nullable: true, maxLength: 1000 }
- *               imageUrl: { type: string, format: uri, nullable: true }
+ *               imageUrl: { type: string, description: "Absolute HTTP(S) URL or a path under /public/", nullable: true }
+ *               displayOrder: { type: integer, minimum: 0 }
  *               isActive: { type: boolean }
  *               salonId: { type: string, format: uuid }
  *     responses:

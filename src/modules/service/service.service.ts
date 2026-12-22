@@ -7,6 +7,8 @@ import { prisma } from "../../infrastructure/database/prisma";
 import { hasSalonPermission } from "../../common/utils/permission.util";
 import { APP_CONSTANTS } from "../../common/constants/app.constants";
 import { saveBase64Image } from "../../common/utils/file.util";
+import { resolvePublicAssetUrl } from "../../common/utils/public-asset.util";
+import { slugify } from "../../common/utils/slug.util";
 import { isBranchModuleEnabledForSalon, resolveBranchSelection } from "../salon/branch-access.service";
 
 const isAdmin = (roles: string[]) => roles.includes(APP_CONSTANTS.ROLES.ADMIN) || roles.includes("SUPER_ADMIN");
@@ -225,6 +227,17 @@ const categoryDuplicateError = (error: unknown): never => {
     throw error;
 };
 
+const presentServiceCategory = <T extends { id: string; name: string; imageUrl: string | null; isActive: boolean }>(category: T) => {
+    const imageUrl = resolvePublicAssetUrl(category.imageUrl);
+    return {
+        ...category,
+        slug: slugify(category.name) || `category-${category.id}`,
+        imageUrl,
+        image: imageUrl,
+        status: category.isActive ? "ACTIVE" : "INACTIVE",
+    };
+};
+
 export const createCategoryService = async (data: any, userId: string, userRoles: string[]) => {
     const vendorId = isAdmin(userRoles)
         ? null
@@ -234,16 +247,19 @@ export const createCategoryService = async (data: any, userId: string, userRoles
                 ? await categorySalonOwner(data.salonId, userId, userRoles)
                 : (() => { throw { status: 400, code: "CATEGORY_SALON_REQUIRED", message: "Select a salon to create a custom category." }; })();
     try {
-        return await prisma.serviceCategory.create({
+        const maxDisplayOrder = await prisma.serviceCategory.aggregate({ _max: { displayOrder: true } });
+        const category = await prisma.serviceCategory.create({
             data: {
                 name: data.name,
                 description: data.description ?? null,
-                imageUrl: data.imageUrl ?? null,
+                imageUrl: resolvePublicAssetUrl(data.imageUrl),
+                displayOrder: data.displayOrder ?? (maxDisplayOrder._max.displayOrder ?? -1) + 1,
                 isActive: data.isActive ?? true,
                 vendorId,
                 createdById: userId,
             },
         });
+        return presentServiceCategory(category);
     } catch (error) {
         categoryDuplicateError(error);
     }
@@ -272,7 +288,8 @@ export const updateCategoryService = async (
     const updateData = {
         ...(data.name !== undefined ? { name: data.name } : {}),
         ...(data.description !== undefined ? { description: data.description } : {}),
-        ...(data.imageUrl !== undefined ? { imageUrl: data.imageUrl } : {}),
+        ...(data.imageUrl !== undefined ? { imageUrl: resolvePublicAssetUrl(data.imageUrl) } : {}),
+        ...(data.displayOrder !== undefined ? { displayOrder: data.displayOrder } : {}),
         ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
         updatedById: userId,
     };
@@ -282,7 +299,7 @@ export const updateCategoryService = async (
             if (data.isActive === false) {
                 await tx.service.updateMany({ where: { categoryId: id }, data: { isActive: false } });
             }
-            return category;
+            return presentServiceCategory(category);
         });
     } catch (error) {
         categoryDuplicateError(error);
@@ -303,7 +320,7 @@ export const deleteCategoryService = async (id: string, userId: string, userRole
             data: { isActive: false, updatedById: userId },
         });
         await tx.service.updateMany({ where: { categoryId: id }, data: { isActive: false } });
-        return category;
+        return presentServiceCategory(category);
     });
 };
 
@@ -323,13 +340,13 @@ export const getCategoryService = async (
     if (!category || !isAdmin(userRoles) && !visibleToNonAdmin) {
         throw { status: 404, code: "SERVICE_CATEGORY_NOT_FOUND", message: "Service category not found." };
     }
-    return category;
+    return presentServiceCategory(category);
 };
 
 export const getAllCategoriesService = async (
     userId: string,
     userRoles: string[],
-    query: { page: number; limit: number; search?: string; status?: "ACTIVE" | "INACTIVE"; type?: "global" | "vendor"; sortBy: "name" | "createdAt" | "updatedAt" | "isActive"; sortOrder: "asc" | "desc"; salonId?: string },
+    query: { page: number; limit: number; search?: string; status?: "ACTIVE" | "INACTIVE"; type?: "global" | "vendor"; sortBy: "name" | "createdAt" | "updatedAt" | "isActive" | "displayOrder"; sortOrder: "asc" | "desc"; salonId?: string },
 ) => {
     const ownerIds = await categoryOwnerScope(userId, userRoles, query.salonId);
     const where: Prisma.ServiceCategoryWhereInput = {
@@ -351,7 +368,7 @@ export const getAllCategoriesService = async (
         prisma.serviceCategory.count({ where }),
     ]);
     return {
-        categories,
+        categories: categories.map(presentServiceCategory),
         pagination: {
             currentPage: query.page,
             limit: query.limit,

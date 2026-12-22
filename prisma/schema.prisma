@@ -2702,16 +2702,17 @@ model StaffSlotBlock {
 }
 
 model ServiceCategory {
-  id          String   @id @default(uuid())
-  name        String   @unique
-  description String?
-  imageUrl    String?
-  isActive    Boolean  @default(true)
-  vendorId    String?
-  createdById String?
-  updatedById String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String   @id @default(uuid())
+  name         String   @unique
+  description  String?
+  imageUrl     String?
+  displayOrder Int      @default(0)
+  isActive     Boolean  @default(true)
+  vendorId     String?
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   vendor    User? @relation("ServiceCategoryVendor", fields: [vendorId], references: [id], onDelete: Restrict)
   createdBy User? @relation("ServiceCategoryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)

@@ -31,6 +31,8 @@ import {
 import { getBookingAppointmentTimeFields } from "../booking/booking-time";
 import * as referrals from "./referral.service";
 import { customerWalletRedeemSchema } from "./referral.validation";
+import { resolvePublicAssetUrl } from "../../common/utils/public-asset.util";
+import { slugify } from "../../common/utils/slug.util";
 
 const userId = (req: Request) => (req as any).user.userId as string;
 const send = (res: Response, data: unknown) => res.json({ success: true, data });
@@ -173,7 +175,11 @@ export async function home(req: Request, res: Response, next: NextFunction) {
     const [customer, nextBooking, categories, salons, topRated, posts, stories, favorites, upcomingBookings, pastBookings, cancelledBookings, advertisements, offers] = await Promise.all([
       prisma.user.findUnique({ where: { id: customerId }, select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true } }),
       prisma.booking.findFirst({ where: { customerId, bookingDate: { gte: new Date() }, status: { notIn: ["CANCELLED", "NO_SHOW"] } }, orderBy: { bookingDate: "asc" }, include: { customer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, countryCode: true } }, salon: { include: { images: true } }, branch: true, staff: { include: { user: true } }, services: { include: { service: true, combo: true } }, payments: true, reviews: { where: { customerId, reviewType: "SALON", status: { not: "DELETED" } }, select: { id: true, rating: true, comment: true, createdAt: true }, take: 1 } } }),
-      prisma.serviceCategory.findMany({ where: { isActive: true, services: { some: { isActive: true } } }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+      prisma.serviceCategory.findMany({
+        where: { isActive: true, services: { some: { isActive: true } } },
+        orderBy: [{ displayOrder: "asc" }, { name: "asc" }, { id: "asc" }],
+        select: { id: true, name: true, description: true, imageUrl: true, isActive: true, displayOrder: true, createdAt: true, updatedAt: true },
+      }),
       prisma.salon.findMany({ where: salonWhere, orderBy: { createdAt: "desc" }, skip: (page - 1) * limit, take: limit, select: publicSalonSelect }),
       listTopRatedSalons({ page: 1, limit: 3, includePagination: false, ...(validLocation ? { latitude, longitude } : {}) }),
       prisma.feedPost.findMany({ where: { status: "PUBLISHED", ...(search ? { caption: { contains: search, mode: "insensitive" } } : {}) }, orderBy: { createdAt: "desc" }, take: limit, include: { media: true, vendor: { select: { id: true, firstName: true, lastName: true } }, staff: { include: { user: { select: { id: true, firstName: true, lastName: true } } } }, salon: { select: { id: true, name: true } }, branch: { select: { id: true, name: true } }, likes: { where: { userId: customerId }, select: { id: true } }, _count: { select: { likes: true, comments: true, shares: true } } } }),
@@ -188,7 +194,17 @@ export async function home(req: Request, res: Response, next: NextFunction) {
     const homeSalonReviews = await publishedReviewSummaries(salons.map(({ id }) => id));
     const customerWallet = await commerce.wallet(customerId); const referrals = await commerce.referral(customerId);
     const topRatedSalons = topRated.salons.map((salon) => salonView(salon, { rating: salon.rating, reviewCount: salon.reviewCount }));
-    return res.json({ success: true, data: { customer, location: { city: city ?? null, latitude: req.query.lat ? Number(req.query.lat) : null, longitude: req.query.lng ? Number(req.query.lng) : null, radius: req.query.radius ? Number(req.query.radius) : null }, nextBooking: nextBooking ? bookingView(nextBooking) : null, categories, advertisements, offers: offers.items, vendorStories: stories.filter((story: any) => !story.staffId), staffStories: stories.filter((story: any) => Boolean(story.staffId)), nearbySalons: salons.map((salon) => salonView(salon, homeSalonReviews.get(salon.id))), topRatedSalons, vendorPosts: posts.filter((post: any) => !post.staffId), staffPosts: posts.filter((post: any) => Boolean(post.staffId)), trendingStyles: [], counts: { upcomingBookings, pastBookings, cancelledBookings, favorites, walletBalance: Number(customerWallet?.balance ?? 0), referrals: referrals.length } } });
+    const categoryViews = categories.map((category) => {
+      const imageUrl = resolvePublicAssetUrl(category.imageUrl);
+      return {
+        ...category,
+        slug: slugify(category.name) || `category-${category.id}`,
+        imageUrl,
+        image: imageUrl,
+        status: "ACTIVE",
+      };
+    });
+    return res.json({ success: true, data: { customer, location: { city: city ?? null, latitude: req.query.lat ? Number(req.query.lat) : null, longitude: req.query.lng ? Number(req.query.lng) : null, radius: req.query.radius ? Number(req.query.radius) : null }, nextBooking: nextBooking ? bookingView(nextBooking) : null, categories: categoryViews, advertisements, offers: offers.items, vendorStories: stories.filter((story: any) => !story.staffId), staffStories: stories.filter((story: any) => Boolean(story.staffId)), nearbySalons: salons.map((salon) => salonView(salon, homeSalonReviews.get(salon.id))), topRatedSalons, vendorPosts: posts.filter((post: any) => !post.staffId), staffPosts: posts.filter((post: any) => Boolean(post.staffId)), trendingStyles: [], counts: { upcomingBookings, pastBookings, cancelledBookings, favorites, walletBalance: Number(customerWallet?.balance ?? 0), referrals: referrals.length } } });
   } catch (error) { next(error); }
 }
 
