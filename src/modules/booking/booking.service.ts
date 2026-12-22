@@ -18,6 +18,7 @@ import {
 } from '../direct-booking/public-booking-scheduling';
 import { createRazorpayRefund } from './payment-refund.service';
 import { getBookingAppointmentTimeFields } from './booking-time';
+import { calculateItemizedInvoiceTotals, resolveConfiguredCategoryGstRates } from '../billing/billing-calculation';
 import { bookingCustomerView } from './booking-customer';
 import { publishBookingSlotChange } from '../../infrastructure/realtime/booking-slot-events';
 import { publishSlotAvailabilityUpdated } from '../../infrastructure/realtime/slot-socket';
@@ -1723,7 +1724,47 @@ export const bookingService = {
 
     const manualDiscountAmount = roundCurrency(totalAmount * discountPercent / 100);
     const discountAmount = roundCurrency(Math.min(totalAmount, manualDiscountAmount + couponDiscount));
-    const finalAmount = roundCurrency(totalAmount - discountAmount);
+    const gstVenue = await prisma.salon.findUnique({
+      where: { id: effectiveBranchId ?? effectiveSalonId },
+      select: { id: true, parentId: true },
+    });
+    const gstSalonId = gstVenue?.parentId ?? gstVenue?.id ?? effectiveSalonId;
+    const gstConfig = await prisma.gSTConfiguration.findUnique({
+      where: { salonId: gstSalonId },
+      include: { salon: { include: { gstRates: { orderBy: { category: "asc" } } } } },
+    });
+    const gstEnabled = Boolean(gstConfig?.isEnabled);
+    const gstRates = resolveConfiguredCategoryGstRates(gstConfig ? {
+      gstPercentage: gstConfig.gstPercentage,
+      applyToServices: gstConfig.applyToServices,
+      applyToProducts: gstConfig.applyToProducts,
+      rates: gstConfig.salon.gstRates,
+    } : null, gstEnabled);
+    const registeredState = gstConfig?.gstin?.slice(0, 2);
+    const supplyState = gstConfig?.placeOfSupplyStateCode ?? registeredState;
+    const taxType = registeredState && supplyState
+      ? registeredState === supplyState ? "CGST_SGST" : "IGST"
+      : "CGST_SGST";
+    const gstTotals = calculateItemizedInvoiceTotals({
+      items: (items as Array<{ price: number | string; quantity?: number }>).map((item) => ({
+        itemType: "SERVICE",
+        amountCents: Math.round(Number(item.price) * Number(item.quantity ?? 1) * 100),
+        lineDiscountCents: 0,
+      })),
+      discountCents: Math.round(Math.min(totalAmount, manualDiscountAmount + couponDiscount) * 100),
+      couponDiscountCents: Math.round(couponDiscount * 100),
+      couponEligibleByItem: (items as unknown[]).map(() => true),
+      serviceGstRate: gstRates.serviceGstRate,
+      productGstRate: gstRates.productGstRate,
+      taxType,
+      pricingMode: gstConfig?.pricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE",
+    });
+    const taxableAmount = roundCurrency(Number(gstTotals.taxableAmount));
+    const cgstAmount = roundCurrency(Number(gstTotals.cgst));
+    const sgstAmount = roundCurrency(Number(gstTotals.sgst));
+    const igstAmount = roundCurrency(Number(gstTotals.igst));
+    const totalTaxAmount = roundCurrency(Number(gstTotals.totalGst));
+    const finalAmount = roundCurrency(Number(gstTotals.grandTotal));
     if (amountPaid > finalAmount) throw { status: 400, message: "Payment amount cannot exceed the final booking amount" };
 
     let staff: StaffBookingCandidate | undefined;
@@ -1979,14 +2020,15 @@ export const bookingService = {
             customerId: finalCustomerId,
             staffId: staff?.id ?? null,
             bookingDate: new Date(bookingDate),
+            gstConfigurationId: gstEnabled ? gstConfig?.id ?? null : null,
             totalAmount,
             discount: discountPercent,
             discountAmount,
-            taxableAmount: finalAmount,
-            cgstAmount: 0,
-            sgstAmount: 0,
-            igstAmount: 0,
-            totalTaxAmount: 0,
+            taxableAmount,
+            cgstAmount,
+            sgstAmount,
+            igstAmount,
+            totalTaxAmount,
             finalAmount,
             totalPaid: amountPaid,
             notes,

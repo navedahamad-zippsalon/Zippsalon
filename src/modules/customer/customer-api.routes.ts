@@ -538,6 +538,59 @@ router.get("/products", requirePermission("customer.products.view"), c.products)
 router.get("/bookings", requirePermission("customer.bookings.view"), c.bookings);
 /**
  * @swagger
+ * /api/v1/customer/bookings/billing-preview:
+ *   post:
+ *     summary: Preview customer booking billing and authoritative GST totals
+ *     tags: [Customer]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [salonId, items]
+ *             properties:
+ *               salonId: { type: string, format: uuid }
+ *               branchId: { type: string, format: uuid, nullable: true }
+ *               couponCode: { type: string }
+ *               items:
+ *                 type: array
+ *                 minItems: 1
+ *                 items:
+ *                   type: object
+ *                   properties:
+ *                     serviceId: { type: string, format: uuid }
+ *                     comboId: { type: string, format: uuid }
+ *                     quantity: { type: integer, minimum: 1 }
+ *     responses:
+ *       200:
+ *         description: Billing preview
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 gst:
+ *                   enabled: true
+ *                   gstPercentage: 5
+ *                   gstType: CGST_SGST
+ *                   taxableAmount: 1000
+ *                   cgstAmount: 25
+ *                   sgstAmount: 25
+ *                   totalGstAmount: 50
+ *                 billing:
+ *                   subtotal: 1000
+ *                   couponDiscount: 0
+ *                   gstAmount: 50
+ *                   grandTotal: 1050
+ *                   finalPayableAmount: 1050
+ *       400: { description: Invalid salon, branch, items, or coupon }
+ *       401: { description: Authentication required }
+ */
+router.post("/bookings/billing-preview", requirePermission("customer.bookings.view"), c.bookingBillingPreview);
+/**
+ * @swagger
  * /api/v1/customer/bookings:
  *   post:
  *     summary: Create a booking from the customer app

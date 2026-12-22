@@ -33,6 +33,7 @@ import * as referrals from "./referral.service";
 import { customerWalletRedeemSchema } from "./referral.validation";
 import { resolvePublicAssetUrl } from "../../common/utils/public-asset.util";
 import { slugify } from "../../common/utils/slug.util";
+import { calculateItemizedInvoiceTotals, resolveConfiguredCategoryGstRates } from "../billing/billing-calculation";
 
 const userId = (req: Request) => (req as any).user.userId as string;
 const send = (res: Response, data: unknown) => res.json({ success: true, data });
@@ -834,6 +835,152 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
       requestId || undefined,
     );
     return res.status(201).json({ success: true, data: result });
+  } catch (e) { next(e); }
+}
+export async function bookingBillingPreview(req: Request, res: Response, next: NextFunction) {
+  try {
+    const customerId = userId(req);
+    const salonId = String(req.body.salonId ?? "");
+    const branchId = req.body.branchId ? String(req.body.branchId) : undefined;
+    if (!salonId) return res.status(400).json({ success: false, message: "Salon is required" });
+    const itemsInput = Array.isArray(req.body.items) ? req.body.items : [];
+    if (!itemsInput.length) return res.status(400).json({ success: false, message: "At least one service is required" });
+    const context = await branchContextForSalon(salonId, branchId);
+    const rootSalonId = context.rootSalon.id;
+    const serviceIds = itemsInput.map((item: any) => item.serviceId).filter(Boolean);
+    const comboIds = itemsInput.map((item: any) => item.comboId).filter(Boolean);
+    if (itemsInput.some((item: any) =>
+      Boolean(item.serviceId) === Boolean(item.comboId)
+      || (!Number.isInteger(Number(item.quantity ?? 1)) || Number(item.quantity ?? 1) < 1))) {
+      return res.status(400).json({ success: false, message: "Choose exactly one service or package per item with a positive quantity" });
+    }
+    const [services, combos, gstConfig, rootSalon] = await Promise.all([
+      prisma.service.findMany({
+        where: { id: { in: serviceIds }, salonId: { in: context.salonIds }, isActive: true },
+        select: { id: true, salonId: true, name: true, basePrice: true },
+      }),
+      prisma.combo.findMany({
+        where: { id: { in: comboIds }, salonId: { in: context.salonIds }, isActive: true },
+        select: { id: true, salonId: true, name: true, price: true },
+      }),
+      prisma.gSTConfiguration.findUnique({
+        where: { salonId: rootSalonId },
+        include: { salon: { include: { gstRates: { orderBy: { category: "asc" } } } } },
+      }),
+      prisma.salon.findUnique({ where: { id: rootSalonId }, select: { id: true, name: true } }),
+    ]);
+    const serviceById = new Map(services.map((service) => [service.id, service]));
+    const comboById = new Map(combos.map((combo) => [combo.id, combo]));
+    if (itemsInput.some((item: any) => item.serviceId ? !serviceById.has(item.serviceId) : !comboById.has(item.comboId))) {
+      return res.status(400).json({ success: false, message: "One or more selected services are unavailable at this salon" });
+    }
+    const selectedItems = itemsInput.map((item: any) => {
+      const catalogItem: any = item.serviceId ? serviceById.get(item.serviceId) : comboById.get(item.comboId);
+      const quantity = Number(item.quantity ?? 1);
+      const unitPrice = Number(item.serviceId ? catalogItem.basePrice : catalogItem.price);
+      return {
+        serviceId: item.serviceId ?? null,
+        comboId: item.comboId ?? null,
+        name: catalogItem.name,
+        quantity,
+        unitPrice,
+        amount: unitPrice * quantity,
+        itemType: "SERVICE" as const,
+      };
+    });
+    const subtotal = (selectedItems as any[]).reduce((sum: number, item: any) => sum + item.amount, 0);
+    const couponCode = typeof req.body.couponCode === "string" && req.body.couponCode.trim()
+      ? req.body.couponCode.trim()
+      : undefined;
+    const coupon = couponCode
+      ? await commerce.validateCoupon(customerId, {
+        code: couponCode,
+        vendorId: context.rootSalon.ownerId,
+        salonId: rootSalonId,
+        branchId: context.branchId,
+        serviceIds,
+        amount: subtotal,
+        bookingAmount: subtotal,
+        bookingType: BookingMedium.APP,
+      })
+      : undefined;
+    const couponDiscount = Number(coupon?.discountAmount ?? 0);
+    const configForRates = gstConfig
+      ? {
+        gstPercentage: gstConfig.gstPercentage,
+        applyToServices: gstConfig.applyToServices,
+        applyToProducts: gstConfig.applyToProducts,
+        rates: gstConfig.salon.gstRates,
+      }
+      : null;
+    const gstEnabled = Boolean(gstConfig?.isEnabled);
+    const { serviceGstRate, productGstRate } = resolveConfiguredCategoryGstRates(configForRates, gstEnabled);
+    const registeredState = gstConfig?.gstin?.slice(0, 2);
+    const supplyState = gstConfig?.placeOfSupplyStateCode ?? registeredState;
+    const taxType = registeredState && supplyState
+      ? registeredState === supplyState ? "CGST_SGST" : "IGST"
+      : "CGST_SGST";
+    const totals = calculateItemizedInvoiceTotals({
+      items: (selectedItems as any[]).map((item: any) => ({
+        itemType: "SERVICE",
+        amountCents: Math.round(item.amount * 100),
+        lineDiscountCents: 0,
+      })),
+      discountCents: 0,
+      couponDiscountCents: Math.round(couponDiscount * 100),
+      couponEligibleByItem: selectedItems.map(() => true),
+      serviceGstRate,
+      productGstRate,
+      taxType,
+      pricingMode: gstConfig?.pricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE",
+    });
+    const grandTotal = Number(totals.grandTotal);
+    const gstPercentage = taxType === "CGST_SGST"
+      ? Number(totals.cgstRate) + Number(totals.sgstRate)
+      : Number(totals.igstRate);
+    return res.json({
+      success: true,
+      message: "Booking billing preview fetched successfully",
+      data: {
+        salonId: rootSalonId,
+        salonName: rootSalon?.name ?? null,
+        branchId: context.branchId ?? null,
+        customer: { id: customerId },
+        items: (selectedItems as any[]).map((item: any, index: number) => ({
+          serviceId: item.serviceId,
+          comboId: item.comboId,
+          name: item.name,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          subtotal: item.amount,
+          gst: totals.items[index],
+        })),
+        gst: {
+          enabled: gstEnabled,
+          gstPercentage,
+          gstType: gstEnabled ? taxType : null,
+          taxableAmount: Number(totals.taxableAmount),
+          cgstPercentage: taxType === "CGST_SGST" ? Number(totals.cgstRate) : 0,
+          cgstAmount: Number(totals.cgst),
+          sgstPercentage: taxType === "CGST_SGST" ? Number(totals.sgstRate) : 0,
+          sgstAmount: Number(totals.sgst),
+          igstPercentage: taxType === "IGST" ? Number(totals.igstRate) : 0,
+          igstAmount: Number(totals.igst),
+          totalGstAmount: Number(totals.totalGst),
+        },
+        billing: {
+          subtotal,
+          discount: 0,
+          couponDiscount,
+          taxableAmount: Number(totals.taxableAmount),
+          gstAmount: Number(totals.totalGst),
+          grandTotal,
+          finalPayableAmount: grandTotal,
+          currency: "INR",
+        },
+        walletDiscount: 0,
+      },
+    });
   } catch (e) { next(e); }
 }
 export async function initiateBookingPayment(req: Request, res: Response, next: NextFunction) {
