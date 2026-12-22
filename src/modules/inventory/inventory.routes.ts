@@ -25,6 +25,7 @@ import {
   serviceInventoryMappingUpdateSchema,
   stockPurchaseSchema,
   stockConsumptionSettingsSchema,
+  categoryListQuerySchema,
 } from './inventory.validation';
 import inventoryReportRoutes from './inventory-report.routes';
 import multer from 'multer';
@@ -679,11 +680,52 @@ router.post('/consumption', requirePermissionOrRoles('inventory.edit', APP_CONST
  *       - { in: query, name: salonId, schema: { type: string, format: uuid } }
  *       - { in: query, name: branchId, schema: { type: string, format: uuid } }
  *       - { in: query, name: status, schema: { type: string, enum: [ACTIVE, INACTIVE, ARCHIVED] } }
- *       - { in: query, name: sortBy, schema: { type: string, enum: [name, createdAt, updatedAt] } }
+ *       - { in: query, name: parentId, description: "Parent category UUID, or root for top-level categories only", schema: { type: string, example: root } }
+ *       - { in: query, name: sortBy, description: "Sort alphabetically by name or by creation/update date (newest: desc, oldest: asc)", schema: { type: string, enum: [name, createdAt, updatedAt] } }
  *       - { in: query, name: sortOrder, schema: { type: string, enum: [asc, desc] } }
  *       - { in: query, name: page, schema: { type: integer, default: 1 } }
  *       - { in: query, name: limit, schema: { type: integer, default: 20, maximum: 100 } }
- *     responses: { 200: { description: Category tree } }
+ *     description: Requires authentication, the inventory_management feature, and inventory.view permission. Results are restricted to categories visible to the authenticated admin/vendor and salon/branch scope.
+ *     responses:
+ *       200:
+ *         description: Paginated categories including description, absolute imageUrl or null, status, parent, timestamps, and existing scope/product-count fields.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean, example: true }
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     items:
+ *                       type: array
+ *                       items:
+ *                         type: object
+ *                         properties:
+ *                           id: { type: string, format: uuid }
+ *                           name: { type: string }
+ *                           slug: { type: string }
+ *                           description: { type: string, nullable: true }
+ *                           imageUrl: { type: string, format: uri, nullable: true }
+ *                           status: { type: string, enum: [ACTIVE, INACTIVE, ARCHIVED] }
+ *                           parentId: { type: string, format: uuid, nullable: true }
+ *                           parent: { type: object, nullable: true, properties: { id: { type: string, format: uuid }, name: { type: string } } }
+ *                           createdAt: { type: string, format: date-time }
+ *                           updatedAt: { type: string, format: date-time }
+ *                     pagination:
+ *                       type: object
+ *                       properties:
+ *                         page: { type: integer }
+ *                         limit: { type: integer }
+ *                         total: { type: integer }
+ *                         totalPages: { type: integer }
+ *                         hasNextPage: { type: boolean }
+ *                         hasPreviousPage: { type: boolean }
+ *       400: { description: Invalid pagination, filter, or sort parameters }
+ *       401: { description: Authentication required }
+ *       403: { description: Missing permission or inventory feature }
+ *       500: { description: Database or server error }
  *   post:
  *     tags: [Inventory - Catalog]
  *     summary: Create a product category (admin)
@@ -703,7 +745,7 @@ router.post('/consumption', requirePermissionOrRoles('inventory.edit', APP_CONST
  *     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string }, slug: { type: string }, description: { type: string } } } } } }
  *     responses: { 201: { description: Brand created } }
  */
-router.get('/categories', inventoryController.categories);
+router.get('/categories', validate({ query: categoryListQuerySchema }), inventoryController.categories);
 router.get('/categories/:id', inventoryController.categoryGet);
 router.post('/categories', catalogManager, requirePermissionOrRoles('inventory.create', APP_CONSTANTS.ROLES.ADMIN, 'SUPER_ADMIN'), inventoryController.createCategory);
 router.put('/categories/:id', catalogManager, requirePermissionOrRoles('inventory.edit', APP_CONSTANTS.ROLES.ADMIN, 'SUPER_ADMIN'), inventoryController.updateCategory);

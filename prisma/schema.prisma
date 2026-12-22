@@ -1284,6 +1284,7 @@ model ProductCategory {
   name        String
   slug        String                @unique
   description String?
+  imageUrl    String?
   parentId    String?
   vendorId    String?
   salonId     String?

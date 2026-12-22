@@ -1,10 +1,11 @@
 import { InventoryConsumptionUnit, InventoryTransactionType, Prisma, ListingStatus, ProductStatus } from '@prisma/client';
 import { prisma } from '../../infrastructure/database/prisma';
-import { createProductSchema, updateProductSchema, categorySchema, brandSchema, stockSchema, stockPurchaseSchema } from './inventory.validation';
+import { createProductSchema, updateProductSchema, categorySchema, categoryListQuerySchema, brandSchema, stockSchema, stockPurchaseSchema } from './inventory.validation';
 import { InventoryQuery, InventoryUser, isAdmin } from './inventory.types';
 import { isBranchModuleEnabledForSalon, resolveBranchSelection } from '../salon/branch-access.service';
 import { convertPurchaseQuantityToStockUnits, validateProductUnitConfiguration } from './inventory-units';
 import { evaluateInventoryLowStock } from './inventory-notification.service';
+import { resolveCategoryImageUrl } from './category-image.util';
 
 const pageParams = (query: InventoryQuery) => {
   const page = query.page === undefined ? 1 : Number(query.page);
@@ -757,6 +758,7 @@ export const inventoryService = {
   async approveListing(id: string, status: 'APPROVED' | 'REJECTED') { ensureUuid(id, 'product listing ID'); if (!['APPROVED', 'REJECTED'].includes(status)) throw { status: 400, message: 'Status must be APPROVED or REJECTED.' }; const listing = await prisma.vendorProduct.findUnique({ where: { id } }); if (!listing) throw { status: 404, message: 'Product listing not found' }; return prisma.vendorProduct.update({ where: { id }, data: { listingStatus: status === 'APPROVED' ? ListingStatus.ACTIVE : ListingStatus.REJECTED, isListed: status === 'APPROVED' } }); },
 
   async listCategories(userId: string, query: InventoryQuery, admin: boolean) {
+    query = categoryListQuerySchema.parse(query);
     const { page, limit, skip } = pageParams(query);
     const createdAt = dateRange(query);
     if (query.status && !['ACTIVE', 'INACTIVE', 'ARCHIVED'].includes(query.status)) throw { status: 400, message: 'Invalid category status.' };
@@ -765,6 +767,7 @@ export const inventoryService = {
       ...(query.status && { status: query.status }),
       ...(createdAt && { createdAt }),
       ...(query.vendorId && { vendorId: query.vendorId }),
+      ...(query.parentId && { parentId: query.parentId === 'root' ? null : query.parentId }),
     };
     let permittedProductWhere: any;
     if (!admin) {
@@ -794,14 +797,14 @@ export const inventoryService = {
     if (!['name', 'createdAt', 'updatedAt'].includes(sortBy)) throw { status: 400, message: 'sortBy must be name, createdAt, or updatedAt.' };
     const orderBy = { [sortBy]: direction };
     const [items, total] = await Promise.all([
-      prisma.productCategory.findMany({ where, include: { _count: { select: { products: true } }, vendor: { select: { id: true, firstName: true, lastName: true } }, salon: { select: { id: true, name: true } }, branch: { select: { id: true, name: true } } }, skip, take: limit, orderBy: [orderBy, { id: 'asc' }] }),
+      prisma.productCategory.findMany({ where, include: { parent: { select: { id: true, name: true } }, _count: { select: { products: true } }, vendor: { select: { id: true, firstName: true, lastName: true } }, salon: { select: { id: true, name: true } }, branch: { select: { id: true, name: true } } }, skip, take: limit, orderBy: [orderBy, { id: 'asc' }] }),
       prisma.productCategory.count({ where }),
     ]);
     const productCounts = !admin && items.length
       ? await prisma.product.groupBy({ by: ['categoryId'], where: { categoryId: { in: items.map(({ id }) => id) }, ...permittedProductWhere }, _count: { _all: true } })
       : [];
     const productCountByCategory = new Map(productCounts.map(({ categoryId, _count }) => [categoryId, _count._all]));
-    return { items: items.map((item: any) => ({ ...item, productCount: admin ? item._count.products : productCountByCategory.get(item.id) ?? 0 })), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPreviousPage: page > 1 && total > 0 } };
+    return { items: items.map((item: any) => ({ ...item, imageUrl: resolveCategoryImageUrl(item.imageUrl), productCount: admin ? item._count.products : productCountByCategory.get(item.id) ?? 0 })), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPreviousPage: page > 1 && total > 0 } };
   },
   async getCategory(userId: string, id: string, admin: boolean) {
     ensureUuid(id, 'category ID');
@@ -810,17 +813,18 @@ export const inventoryService = {
       { listings: { some: { vendorId: userId } } },
       ...((scope?.stockScope.length ?? 0) ? [{ listings: { some: { OR: scope!.stockScope } } }] : []),
     ] };
-    const item = await prisma.productCategory.findUnique({ where: { id }, include: { products: admin ? true : { where: productAccess }, vendor: true, salon: true, branch: true } });
+    const item = await prisma.productCategory.findUnique({ where: { id }, include: { parent: { select: { id: true, name: true } }, products: admin ? true : { where: productAccess }, vendor: true, salon: true, branch: true } });
     if (!item || (!admin && item.vendorId && item.vendorId !== userId)) throw { status: 404, message: 'Category not found' };
     if (!admin && item.salonId) await assertInventorySalonAccess(userId, item.salonId, item.branchId);
-    return item;
+    return { ...item, imageUrl: resolveCategoryImageUrl(item.imageUrl) };
   },
-  async createCategory(userId: string, input: unknown, admin: boolean) { const data: any = categorySchema.parse(input); if (data.branchId && !data.salonId) throw { status: 400, message: 'A branch must belong to a selected salon.' }; if (data.salonId) { await assertSalonBranch(data.salonId, data.branchId); if (!admin) await assertVendorLocation(userId, data.salonId, data.branchId); } if (data.parentId) await assertCategoryParentAccess(userId, data.parentId, admin); if (!admin) data.vendorId = userId; else if (data.vendorId === undefined) data.vendorId = null; data.createdById = userId; const duplicate = await prisma.productCategory.findFirst({ where: { name: { equals: data.name, mode: 'insensitive' }, vendorId: data.vendorId ?? null, salonId: data.salonId ?? null, branchId: data.branchId ?? null } }); if (duplicate) throw { status: 409, message: 'Category already exists in this scope.' }; delete data.slug; data.slug = await uniqueSlug('category', data.name); return prisma.productCategory.create({ data }); },
+  async createCategory(userId: string, input: unknown, admin: boolean) { const data: any = categorySchema.parse(input); if (data.imageUrl !== undefined) data.imageUrl = resolveCategoryImageUrl(data.imageUrl); if (data.branchId && !data.salonId) throw { status: 400, message: 'A branch must belong to a selected salon.' }; if (data.salonId) { await assertSalonBranch(data.salonId, data.branchId); if (!admin) await assertVendorLocation(userId, data.salonId, data.branchId); } if (data.parentId) await assertCategoryParentAccess(userId, data.parentId, admin); if (!admin) data.vendorId = userId; else if (data.vendorId === undefined) data.vendorId = null; data.createdById = userId; const duplicate = await prisma.productCategory.findFirst({ where: { name: { equals: data.name, mode: 'insensitive' }, vendorId: data.vendorId ?? null, salonId: data.salonId ?? null, branchId: data.branchId ?? null } }); if (duplicate) throw { status: 409, message: 'Category already exists in this scope.' }; delete data.slug; data.slug = await uniqueSlug('category', data.name); const category = await prisma.productCategory.create({ data }); return { ...category, imageUrl: resolveCategoryImageUrl(category.imageUrl) }; },
   async updateCategory(userId: string, id: string, input: unknown, admin: boolean) {
     ensureUuid(id, 'category ID');
     const item = await prisma.productCategory.findUnique({ where: { id } });
     if (!item || (!admin && item.vendorId !== userId)) throw { status: 404, message: 'Category not found' };
     const data: any = categorySchema.partial().omit({ vendorId: true }).parse(input);
+    if (data.imageUrl !== undefined) data.imageUrl = resolveCategoryImageUrl(data.imageUrl);
     if (data.parentId) await assertCategoryParentAccess(userId, data.parentId, admin);
     const salonId = data.salonId === undefined ? item.salonId : data.salonId;
     const branchId = data.salonId === null && data.branchId === undefined ? null : data.branchId === undefined ? item.branchId : data.branchId;
@@ -830,7 +834,8 @@ export const inventoryService = {
       if (!admin) await assertVendorLocation(userId, salonId, branchId);
     }
     if (data.salonId === null && data.branchId === undefined) data.branchId = null;
-    return prisma.productCategory.update({ where: { id }, data });
+    const updated = await prisma.productCategory.update({ where: { id }, data });
+    return { ...updated, imageUrl: resolveCategoryImageUrl(updated.imageUrl) };
   },
   async deleteCategory(userId: string, id: string, admin: boolean) { ensureUuid(id, 'category ID'); const item = await prisma.productCategory.findUnique({ where: { id } }); if (!item || (!admin && item.vendorId !== userId)) throw { status: 404, message: 'Category not found' }; return prisma.productCategory.update({ where: { id }, data: { status: 'ARCHIVED' } }); },
   async listBrands(userId: string, query: InventoryQuery, admin: boolean) {

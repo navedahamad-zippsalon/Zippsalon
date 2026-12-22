@@ -8356,7 +8356,7 @@ export const openapiPaths: Record<string, any> = {
         "Inventory - Catalog"
       ],
       "summary": "GET /api/v1/inventory/categories",
-      "description": "Handles GET request for endpoint /api/v1/inventory/categories",
+      "description": "Lists categories visible to the authenticated user. Requires inventory_management and inventory.view. Vendor and salon/branch visibility restrictions are applied from the authenticated identity.",
       "parameters": [
         {
           "name": "page",
@@ -8374,7 +8374,8 @@ export const openapiPaths: Record<string, any> = {
           "required": false,
           "schema": {
             "type": "integer",
-            "default": 10
+            "default": 20,
+            "maximum": 100
           },
           "description": "Items per page"
         },
@@ -8386,6 +8387,91 @@ export const openapiPaths: Record<string, any> = {
             "type": "string"
           },
           "description": "Search term"
+        },
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": ["ACTIVE", "INACTIVE", "ARCHIVED"]
+          },
+          "description": "Filter by category status"
+        },
+        {
+          "name": "parentId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "description": "Filter by parent category UUID; use root for top-level categories"
+        },
+        {
+          "name": "vendorId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "salonId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "branchId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "sortBy",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": ["name", "createdAt", "updatedAt"]
+          },
+          "description": "Sort alphabetically by name or by creation/update date"
+        },
+        {
+          "name": "sortOrder",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": ["asc", "desc"]
+          },
+          "description": "Use desc for newest first or asc for oldest first when sorting by date"
+        },
+        {
+          "name": "startDate",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        {
+          "name": "endDate",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       ],
       "responses": {
@@ -8400,12 +8486,47 @@ export const openapiPaths: Record<string, any> = {
                     "type": "boolean",
                     "example": true
                   },
-                  "message": {
-                    "type": "string",
-                    "example": "Operation completed successfully"
-                  },
                   "data": {
-                    "type": "object"
+                    "type": "object",
+                    "properties": {
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": { "type": "string", "format": "uuid" },
+                            "name": { "type": "string" },
+                            "slug": { "type": "string" },
+                            "description": { "type": "string", "nullable": true },
+                            "imageUrl": { "type": "string", "format": "uri", "nullable": true, "description": "Absolute accessible image URL, or null when no image is set" },
+                            "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "ARCHIVED"] },
+                            "parentId": { "type": "string", "format": "uuid", "nullable": true },
+                            "parent": {
+                              "type": "object",
+                              "nullable": true,
+                              "properties": {
+                                "id": { "type": "string", "format": "uuid" },
+                                "name": { "type": "string" }
+                              }
+                            },
+                            "createdAt": { "type": "string", "format": "date-time" },
+                            "updatedAt": { "type": "string", "format": "date-time" },
+                            "productCount": { "type": "integer" }
+                          }
+                        }
+                      },
+                      "pagination": {
+                        "type": "object",
+                        "properties": {
+                          "page": { "type": "integer" },
+                          "limit": { "type": "integer" },
+                          "total": { "type": "integer" },
+                          "totalPages": { "type": "integer" },
+                          "hasNextPage": { "type": "boolean" },
+                          "hasPreviousPage": { "type": "boolean" }
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -8517,7 +8638,16 @@ export const openapiPaths: Record<string, any> = {
           "application/json": {
             "schema": {
               "type": "object",
-              "description": "Payload for POST /api/v1/inventory/categories"
+              "description": "Category payload. imageUrl accepts an HTTP(S) URL or an uploaded /public/ path.",
+              "required": ["name"],
+              "properties": {
+                "name": { "type": "string" },
+                "slug": { "type": "string" },
+                "description": { "type": "string" },
+                "imageUrl": { "type": "string", "nullable": true, "description": "URL returned by POST /api/v1/upload?folder=categories, or a /public/ path" },
+                "parentId": { "type": "string", "format": "uuid", "nullable": true },
+                "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "ARCHIVED"] }
+              }
             }
           }
         }

@@ -97,12 +97,36 @@ export const categorySchema = z.object({
   name: z.string().trim().min(1),
   slug: z.string().trim().min(1).optional(),
   description: z.string().trim().optional(),
+  imageUrl: z.string().trim().min(1).max(2048).refine((value) => {
+    if (value.startsWith('/public/')) return true;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'http:' || url.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Image URL must be an HTTP(S) URL or a path under /public/.').nullable().optional(),
   parentId: z.string().uuid().optional().nullable(),
   salonId: z.string().uuid().optional().nullable(),
   branchId: z.string().uuid().optional().nullable(),
   vendorId: z.string().uuid().optional().nullable(),
   status: z.enum(['ACTIVE', 'INACTIVE', 'ARCHIVED']).optional(),
 });
+
+export const categoryListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  search: z.string().trim().max(200).optional(),
+  status: z.enum(['ACTIVE', 'INACTIVE', 'ARCHIVED']).optional(),
+  parentId: z.union([z.string().uuid(), z.literal('root')]).optional(),
+  vendorId: z.string().uuid().optional(),
+  salonId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
+  sortBy: z.enum(['name', 'createdAt', 'updatedAt']).optional(),
+  sortOrder: z.enum(['asc', 'desc']).optional(),
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
+}).passthrough();
 
 export const brandSchema = z.object({
   name: z.string().trim().min(1),

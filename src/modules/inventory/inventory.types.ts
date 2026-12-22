@@ -13,6 +13,7 @@ export type InventoryQuery = {
   salonId?: string;
   branchId?: string;
   categoryId?: string;
+  parentId?: string;
   brandId?: string;
   status?: string;
   listingStatus?: string;

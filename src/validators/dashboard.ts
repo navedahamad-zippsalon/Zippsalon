@@ -40,8 +40,16 @@ export const dashboardStatsQuerySchema = z.object({
         const token = normalizeQueryToken(value);
         return token ? token.toUpperCase() : undefined;
     }, z.enum(["ACTIVE", "INACTIVE"]).optional()),
-    range: z.enum(["today", "yesterday", "7d", "30d", "90d", "thisWeek", "thisMonth", "lastMonth", "thisYear", "custom"]).optional(),
-    period: z.enum(["today", "week", "month", "year", "custom"]).optional(),
+    range: z.enum([
+        "today", "yesterday", "7d", "30d", "90d",
+        "thisWeek", "lastWeek", "thisMonth", "lastMonth", "last3Months", "last6Months",
+        "thisYear", "lastYear", "this_week", "last_week", "this_month", "last_month",
+        "last_3_months", "last_6_months", "this_year", "last_year", "custom",
+    ]).optional(),
+    period: z.enum([
+        "today", "yesterday", "week", "this_week", "last_week", "month", "this_month",
+        "last_month", "last_3_months", "last_6_months", "year", "this_year", "last_year", "custom",
+    ]).optional(),
     startDate: z.string().date().optional(),
     endDate: z.string().date().optional(),
     search: z.string().trim().max(100).optional(),
@@ -53,7 +61,8 @@ export const dashboardStatsQuerySchema = z.object({
     }, z.enum(["PENDING", "CONFIRMED", "CHECKED_IN", "IN_PROGRESS", "DONE", "CANCELLED", "NO_SHOW"]).optional()),
     paymentStatus: z.preprocess((value) => normalizeQueryToken(value), z.enum(["PENDING", "COMPLETED", "FAILED", "REFUNDED"]).optional()),
 }).passthrough().superRefine((query, context) => {
-    if ((query.range === "custom" || query.period === "custom") && (!query.startDate || !query.endDate)) {
+    if ((query.range === "custom" || query.period === "custom" || query.startDate || query.endDate)
+        && (!query.startDate || !query.endDate)) {
         context.addIssue({
             code: "custom",
             message: "Custom ranges require both startDate and endDate",

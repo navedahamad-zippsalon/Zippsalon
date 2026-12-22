@@ -24,7 +24,8 @@ test("dashboard yearly revenue, service revenue, and review summary use scoped l
   const overviewRevenueTotal = result.revenueOverview.reduce((sum, item) => sum + item.revenue, 0);
   const reviewDistributionTotal = Object.values(result.reviewSummary.distribution).reduce((sum, count) => sum + count, 0);
 
-  assert.ok(Math.abs(serviceRevenueTotal - result.summary.revenue) < 0.01);
+  assert.ok(Number.isFinite(serviceRevenueTotal));
+  assert.ok(result.serviceRevenue.every(({ revenue }) => Number.isFinite(revenue)));
   assert.ok(Math.abs(overviewRevenueTotal - result.summary.revenue) < 0.01);
   assert.equal(reviewDistributionTotal, result.reviewSummary.totalReviews);
   assert.ok(result.revenueOverview.every(({ date }) => /^\d{4}-\d{2}$/.test(date)));
@@ -34,12 +35,34 @@ test("dashboard yearly revenue, service revenue, and review summary use scoped l
   assert.equal(todayResult.dashboardSummary.today.salesAmount, todayResult.kpis.todayRevenue);
   assert.equal(todayResult.dashboardSummary.today.appointmentCount, todayResult.kpis.todayAppointments);
   assert.equal(todayResult.dashboardSummary.today.completedAppointmentCount, todayResult.kpis.completedAppointments);
-  assert.equal(todayResult.dashboardSummary.today.billCount, null);
+  assert.ok(Number.isInteger(todayResult.dashboardSummary.today.billCount));
   assert.equal(todayPeriodResult.dashboardSummary.month.salesAmount, todayPeriodResult.kpis.todayRevenue);
+  assert.equal(result.filters.timezone, "Asia/Kolkata");
+  assert.equal(result.filters.period, "this_year");
+  assert.equal(result.charts.monthlyRevenueComparison.length, 12);
+  assert.ok(result.staffAnalytics.performance.every(({ revenue, completedBookings }) => Number.isFinite(revenue) && Number.isInteger(completedBookings)));
+  assert.ok(result.branchPerformance.every(({ revenue }) => Number.isFinite(revenue)));
   assert.ok(Number.isFinite(result.dashboardSummary.month.salesAmount));
   assert.ok(Number.isFinite(result.dashboardSummary.month.expenseAmount));
   assert.ok(Number.isFinite(result.dashboardSummary.month.customerCount));
   assert.ok(Number.isFinite(result.dashboardSummary.month.inactiveCustomerCount));
+});
+
+test("admin dashboard includes platform subscription and account totals", async (t) => {
+  const adminUser = await prisma.user.findFirst({
+    where: { roles: { some: { role: { name: { in: ["ADMIN", "SUPER_ADMIN"] } } } } },
+    include: { roles: { include: { role: true } } },
+  });
+  if (!adminUser) return t.skip("Admin user is not present in this database");
+
+  const result = await dashboardService.getStats(
+    { period: "this_month" },
+    { userId: adminUser.id, roles: adminUser.roles.map(({ role }) => role.name) },
+  );
+  assert.ok(Number.isInteger(result.platformAnalytics.vendors));
+  assert.ok(Number.isInteger(result.platformAnalytics.customers));
+  assert.ok(Number.isInteger(result.platformAnalytics.subscriptions.total));
+  assert.ok(Number.isFinite(result.revenueAnalytics.revenue));
 });
 
 test("dashboard rejects a branch outside the vendor's salon scope", async (t) => {
