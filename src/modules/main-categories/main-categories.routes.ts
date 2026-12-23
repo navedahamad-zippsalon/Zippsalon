@@ -230,8 +230,8 @@ mainCategoriesAdminRouter.delete("/:id", requirePermissionOrRoles("categories.de
 });
 
 export const mainCategoriesCustomerRouter = Router();
-mainCategoriesCustomerRouter.get("/customer/main-categories", async (_req, res, next) => {
-  try { res.json({ success: true, message: "Main categories fetched successfully", data: await mainCategoriesService.customerList() }); }
+mainCategoriesCustomerRouter.get("/customer/main-categories", async (req: any, res, next) => {
+  try { res.json({ success: true, message: "Main categories fetched successfully", data: await mainCategoriesService.customerList(undefined, String(req.query.all).toLowerCase() === "true") }); }
   catch (error) { next(error); }
 });
 mainCategoriesCustomerRouter.get("/customer/home/main-categories", async (_req, res, next) => {

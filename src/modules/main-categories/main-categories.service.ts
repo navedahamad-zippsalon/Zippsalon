@@ -199,7 +199,19 @@ export const mainCategoriesService = {
     return settings;
   },
 
-  async customerList(limitOverride?: number) {
+  async customerList(limitOverride?: number, includeAll = false) {
+    if (includeAll) {
+      const [totalCategories, categories] = await Promise.all([
+        (prisma.serviceCategory as any).count({ where: { deletedAt: null, vendorId: null, isActive: true } }),
+        (prisma.serviceCategory as any).findMany({
+          where: { deletedAt: null, vendorId: null, isActive: true },
+          select: categorySelect,
+          orderBy: [{ displayOrder: "asc" }, { name: "asc" }, { id: "asc" }],
+        }),
+      ]);
+      const settings = await this.getHomeSettings();
+      return { settings, totalCategories, displayedCategories: categories.length, categories: categories.map(presentCategory) };
+    }
     const settings = await this.getHomeSettings();
     if (!settings.enabled) return { settings, totalCategories: 0, displayedCategories: 0, categories: [] };
     const [totalCategories, categories] = await Promise.all([

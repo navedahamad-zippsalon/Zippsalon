@@ -128,9 +128,9 @@ router.get(
     validate({ query: customerAvailabilityAliasQuerySchema }),
     customerAvailability,
 );
-router.get("/customer/main-categories", async (_req, res, next) => {
+router.get("/customer/main-categories", async (req, res, next) => {
     try {
-        res.json({ success: true, message: "Main categories fetched successfully", data: await mainCategoriesService.customerList() });
+        res.json({ success: true, message: "Main categories fetched successfully", data: await mainCategoriesService.customerList(undefined, String(req.query.all).toLowerCase() === "true") });
     } catch (error) {
         next(error);
     }
