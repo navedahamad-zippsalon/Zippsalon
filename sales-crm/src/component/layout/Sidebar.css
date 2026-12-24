@@ -1,0 +1,122 @@
+/* Keep the same priority as the original Tailwind utilities. */
+@layer utilities {
+  /* Full-height sidebar with its own vertical scrolling. */
+  .sidebar {
+    @apply fixed inset-y-0 left-0 z-50 flex h-dvh w-[min(288px,85vw)] overflow-y-auto shrink-0 flex-col bg-[#101828] shadow-2xl lg:static lg:z-auto lg:w-[248px] lg:shadow-none;
+  }
+
+  .sidebar[hidden] { display: none; }
+  .sidebar-backdrop { @apply fixed inset-0 z-40 bg-slate-900/50; }
+  .sidebar-close { @apply ml-auto flex size-10 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-300 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white; }
+
+  /* Logo row with a bottom divider. */
+  .sidebar-brand {
+    @apply flex h-[78px] shrink-0 items-center gap-2 border-b border-white/10 px-4;
+  }
+
+  /* Gradient square with a centred initial. */
+  .sidebar-logo {
+    @apply flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#6F8EFF] to-[#5B4BD5] text-2xl font-extrabold text-white;
+  }
+
+  /* Bright bold brand name. */
+  .sidebar-brand-name {
+    @apply text-[15px] font-extrabold text-white;
+  }
+
+  /* Small uppercase brand subtitle. */
+  .sidebar-brand-caption {
+    @apply mt-1 text-[8px] font-bold tracking-widest text-[#738099] uppercase;
+  }
+
+  /* Translucent workspace card. */
+  .sidebar-workspace {
+    @apply mx-3 mt-4 flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 p-3;
+  }
+
+  /* Centre the building icon. */
+  .sidebar-workspace-icon {
+    @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2A3C5A] text-[#9DB8FF];
+  }
+
+  /* Let workspace text fill the row. */
+  .sidebar-workspace-details {
+    @apply flex-1;
+  }
+
+  /* Bright workspace name. */
+  .sidebar-workspace-name {
+    @apply text-[12px] font-bold text-[#EDF1FA];
+  }
+
+  /* Small muted workspace subtitle. */
+  .sidebar-workspace-caption {
+    @apply mt-1 text-[10px] text-[#79869C];
+  }
+
+  /* Space around menu groups. */
+  .sidebar-navigation {
+    @apply px-3 pt-4;
+  }
+
+  /* Small uppercase menu heading. */
+  .sidebar-group-title {
+    @apply px-3 pb-2 text-[10px] font-bold tracking-widest text-[#596780] uppercase;
+  }
+
+  /* Menu heading with extra space above. */
+  .sidebar-later-group-title {
+    @apply mt-5 px-3 pb-2 text-[10px] font-bold tracking-widest text-[#596780] uppercase;
+  }
+
+  /* Push the footer down and add a divider. */
+  .sidebar-footer {
+    @apply mt-auto border-t border-white/10 p-3;
+  }
+
+  /* Translucent help card. */
+  .sidebar-tip {
+    @apply rounded-xl border border-white/10 bg-white/5 p-3;
+  }
+
+  /* Bold help heading. */
+  .sidebar-tip-title {
+    @apply text-[11px] font-bold text-[#E5EAFF];
+  }
+
+  /* Muted help text with relaxed line spacing. */
+  .sidebar-tip-text {
+    @apply mt-1 text-[10px] leading-relaxed text-[#8493B0];
+  }
+
+  /* Highlight the AI link on hover. */
+  .sidebar-tip-button {
+    @apply mt-2 cursor-pointer text-[10px] font-bold text-[#A8BCFF] hover:text-white;
+  }
+
+  /* Full-width profile row with a hover background. */
+  .sidebar-profile {
+    @apply mt-3 flex w-full cursor-pointer items-center gap-3 rounded-lg p-2 text-left hover:bg-[#172337];
+  }
+
+  /* Coloured square with a centred user initial. */
+  .sidebar-avatar {
+    @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E98575] text-[10px] font-bold text-white;
+  }
+
+  /* Bright bold user name. */
+  .sidebar-user-name {
+    @apply block text-[12px] font-bold text-white;
+  }
+
+  /* Muted role below the name. */
+  .sidebar-user-role {
+    @apply mt-1 block text-[10px] text-[#7F8BA3];
+  }
+
+  /* Logout button; dim and show a wait cursor while busy. */
+  .sidebar-logout {
+    @apply mt-3 w-full cursor-pointer rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#FCA5A5] hover:bg-white/5 disabled:cursor-wait disabled:opacity-50;
+  }
+
+}

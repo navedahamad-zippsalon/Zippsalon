@@ -1,0 +1,41 @@
+@reference "tailwindcss";
+
+/* Page layout follows the existing dashboard modules. */
+.integrations-page { @apply mx-auto w-full max-w-[1676px] px-4 py-5 sm:px-7 sm:py-7; }
+.integrations-header { @apply mb-6 flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center; }
+.integrations-header h1 { @apply m-0 text-[25px] font-extrabold tracking-tight text-slate-800; }
+.integrations-header p { @apply mt-2 mb-0 text-xs leading-5 text-slate-500; }
+.integrations-page-badge { @apply rounded-full border border-blue-100 bg-blue-50 px-3 py-1.5 text-[11px] font-semibold text-blue-700; }
+
+/* Availability message. */
+.integrations-banner { @apply mb-5 flex items-start gap-4 rounded-xl border border-blue-100 bg-gradient-to-r from-blue-50 to-violet-50 p-5; }
+.integrations-banner-icon { @apply flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-blue-600 shadow-sm; }
+.integrations-banner h2 { @apply m-0 text-sm font-bold text-slate-800; }
+.integrations-banner p { @apply mt-2 mb-0 text-xs leading-5 text-slate-500; }
+
+/* Reusable provider cards. */
+.integrations-grid { @apply grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3; }
+.integration-card { @apply flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm; }
+.integration-card-top { @apply flex items-center justify-between gap-3; }
+.integration-provider-icon { @apply flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600; }
+.integration-provider-whatsapp { @apply bg-emerald-50 text-emerald-600; }
+.integration-provider-razorpay { @apply bg-blue-50 text-blue-600; }
+.integration-provider-calendar { @apply bg-indigo-50 text-indigo-600; }
+.integration-provider-gmail { @apply bg-red-50 text-red-500; }
+.integration-provider-sheets { @apply bg-green-50 text-green-600; }
+.integration-status { @apply rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-500; }
+.integration-status-connected { @apply bg-emerald-50 text-emerald-700; }
+.integration-card h2 { @apply mt-5 mb-1 text-sm font-bold text-slate-800; }
+.integration-category { @apply text-[11px] font-medium text-slate-400; }
+.integration-description { @apply mt-3 mb-5 flex-1 text-xs leading-6 text-slate-500; }
+.integration-card-footer { @apply flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4; }
+.integration-connection { @apply flex items-center gap-2 text-[11px] text-slate-500; }
+.integration-dot { @apply h-1.5 w-1.5 rounded-full bg-slate-300; }
+.integration-dot-connected { @apply bg-emerald-500; }
+.integration-connect-button { @apply rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400; }
+.integration-connect-button:focus-visible { @apply outline-2 outline-offset-2 outline-blue-600; }
+
+/* Keep future availability visible without suggesting an active connection. */
+.integrations-next { @apply mt-5 rounded-xl border border-dashed border-slate-300 bg-white/50 p-5; }
+.integrations-next h2 { @apply m-0 text-sm font-semibold text-slate-700; }
+.integrations-next p { @apply mt-2 mb-0 max-w-3xl text-xs leading-6 text-slate-500; }

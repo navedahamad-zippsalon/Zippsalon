@@ -1,0 +1,137 @@
+.searchable-select {
+  position: relative;
+  display: inline-flex;
+  vertical-align: middle;
+  flex-direction: column;
+  min-width: min(9rem, 100%);
+  max-width: 100%;
+}
+
+label > .searchable-select { width: 100%; }
+
+.searchable-select > button.searchable-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: white;
+  color: #334155;
+  font-size: 0.75rem;
+  font-weight: 400;
+  text-align: left;
+}
+
+.searchable-select-trigger > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Draw the arrow with borders so text encoding cannot turn it into a question mark. */
+.searchable-select-arrow {
+  flex-shrink: 0;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.searchable-select-trigger[aria-expanded="true"] .searchable-select-arrow {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.searchable-select-trigger:focus-visible,
+.searchable-select-menu input.searchable-select-filter:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.searchable-select-trigger:disabled { cursor: not-allowed; opacity: 0.6; }
+
+/* Keep native validation without showing a second control or taking up space. */
+.searchable-select select.searchable-select-native {
+  position: absolute;
+  width: 1px;
+  min-width: 0;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Native popovers use the top layer, so tables and dialogs cannot clip the list. */
+.searchable-select-menu {
+  display: none;
+  position: fixed;
+  box-sizing: border-box;
+  inset: auto;
+  margin: 0;
+  padding: 0.375rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  background: white;
+  color: #334155;
+  box-shadow: 0 8px 24px #0f172a26;
+  font-family: inherit;
+  font-size: 0.75rem;
+  overflow: hidden;
+}
+
+.searchable-select-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.searchable-select-menu input.searchable-select-filter {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  border: 1px solid #94a3b8;
+  border-radius: 0.25rem;
+  padding: 0.5rem;
+  background: white;
+  color: #334155;
+  font: inherit;
+}
+
+.searchable-select-options { display: block; overflow-y: auto; min-height: 0; }
+
+.searchable-select-menu button.searchable-select-option {
+  display: block;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0.25rem;
+  padding: 0.6rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.searchable-select-menu .searchable-select-option[aria-selected="true"] { font-weight: 600; }
+.searchable-select-menu button.searchable-select-option[data-active="true"],
+.searchable-select-menu button.searchable-select-option:hover:enabled {
+  background: #2563eb;
+  color: white;
+}
+.searchable-select-menu button.searchable-select-option:disabled { opacity: 0.45; cursor: not-allowed; }
+.searchable-select-empty { display: block; padding: 0.6rem; color: #64748b; overflow-wrap: anywhere; }
+.searchable-select-error { font-size: 0.75rem; color: #b91c1c; }

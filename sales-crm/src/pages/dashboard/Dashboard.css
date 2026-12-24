@@ -1,0 +1,23 @@
+/* Keep the same priority as the original Tailwind utilities. */
+@layer utilities {
+  /* Place the sidebar beside the page content. */
+  .dashboard-layout {
+    @apply flex h-dvh overflow-hidden;
+  }
+
+  /* Fill remaining width; allow content to shrink. */
+  .dashboard-content {
+    @apply min-h-0 min-w-0 h-full overflow-x-hidden overflow-y-auto flex-1;
+    overscroll-behavior-y: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .dashboard-content[inert] { overflow-y: hidden; }
+
+  .dashboard-layout > .sidebar {
+    min-height: 0;
+    height: 100%;
+    overscroll-behavior-y: contain;
+  }
+
+}

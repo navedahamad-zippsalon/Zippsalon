@@ -1,0 +1,39 @@
+@layer components {
+
+  .lead-details-body { @apply p-4 sm:p-6; }
+  .lead-details-footer { @apply flex justify-end border-t border-slate-200 p-4; }
+  .lead-details-summary { @apply grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3; }
+  .lead-details-summary div { @apply flex min-w-0 flex-col gap-1; }
+  .lead-details-summary span { @apply text-xs text-slate-500; }
+  .lead-details-summary b { @apply break-words text-sm font-bold; }
+
+  /* Section buttons and shared readable form fields. */
+  .lead-details-tabs { @apply my-5 flex gap-1 overflow-x-auto border-b border-slate-200; }
+  .lead-details-tabs button { @apply shrink-0 border-b-2 border-transparent px-3 py-3 text-sm font-semibold text-slate-500 hover:text-blue-700 disabled:opacity-50; }
+  .lead-details-tabs button[aria-pressed="true"] { @apply border-blue-600 text-blue-700; }
+  .lead-details-section h3 { @apply mt-5 mb-3 text-sm font-bold; }
+  .lead-details-actions { @apply my-3 flex flex-wrap items-center justify-start gap-2; }
+  .lead-details-stage { @apply mr-auto flex flex-col gap-2 text-xs font-semibold text-slate-500; }
+  .lead-details-form { @apply my-4 flex flex-col items-start gap-3 rounded-xl border border-slate-200 p-4; }
+  .lead-details-form label { @apply flex w-full min-w-0 flex-col gap-2 text-xs font-semibold text-slate-600; }
+  .lead-details-form textarea, .lead-details-form select { @apply w-full min-w-0 rounded-lg border border-slate-300 bg-white p-3 text-sm font-normal text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:opacity-60; }
+  .lead-details-grid { @apply grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2; }
+  .lead-details-grid dt { @apply mb-1 text-xs text-slate-500; }
+  .lead-details-grid dd { @apply m-0 text-sm font-medium whitespace-pre-wrap break-words; }
+  .lead-details-text { @apply text-sm leading-6 whitespace-pre-wrap break-words; }
+  .lead-details-muted { @apply my-2 text-xs leading-5 text-slate-500; }
+  .lead-details-error { @apply my-3 flex w-full flex-wrap items-center gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-700; }
+
+  /* Checklist, activity entries, and individually saved notes. */
+  .lead-details-progress { @apply my-2 h-2 w-full accent-blue-600; }
+  .lead-details-check-item { @apply flex items-center gap-3 border-b border-slate-100 py-3 text-sm; }
+  .lead-details-check-item input { @apply size-4 accent-blue-600; }
+  .lead-details-check-item small { @apply ml-auto text-xs text-slate-500; }
+  .lead-details-timeline, .lead-details-notes { @apply m-0 list-none space-y-3 p-0; }
+  .lead-details-timeline li { @apply border-l-2 border-blue-200 py-2 pl-4; }
+  .lead-details-activity-type { @apply text-xs font-semibold text-blue-700 capitalize; }
+  .lead-details-timeline small, .lead-details-notes small { @apply text-xs text-slate-500; }
+  .lead-details-notes li { @apply rounded-xl border border-slate-200 p-4; }
+  .lead-details-dialog button:focus-visible { @apply outline-2 outline-offset-2 outline-blue-500; }
+  .lead-name-button { @apply cursor-pointer rounded text-left font-semibold text-blue-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500; }
+}

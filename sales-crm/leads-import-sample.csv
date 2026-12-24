@@ -1,0 +1,4 @@
+salon,owner,mobile,email,state,expectedRevenue,priority
+Style Hub,Anita Verma,9811100001,anita@stylehub.com,Delhi,120000,HIGH
+Glow Lounge,Rohit Mehta,9811100002,rohit@glowlounge.com,Maharashtra,80000,MEDIUM
+Trim & Tone,Kavya Rao,9811100003,kavya@trimtone.com,Karnataka,50000,LOW

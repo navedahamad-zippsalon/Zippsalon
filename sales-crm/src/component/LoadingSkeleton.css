@@ -1,0 +1,40 @@
+@layer components {
+  /* The highlight moves across neutral shapes instead of showing a spinner. */
+  .skeleton-shape { @apply relative block overflow-hidden rounded-md bg-slate-200; }
+  .skeleton-shape::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 75%), transparent);
+    transform: translateX(-100%);
+    animation: skeleton-shimmer 1.5s ease-in-out infinite;
+  }
+  .skeleton-loading { @apply w-full p-5; }
+  .skeleton-content { @apply grid gap-4; }
+  .skeleton-item { @apply flex flex-col gap-3 rounded-xl border border-slate-100 p-4; }
+  .skeleton-short { @apply h-3 w-1/3; }
+  .skeleton-long { @apply h-4 w-full; }
+  .skeleton-medium { @apply h-3 w-2/3; }
+  .skeleton-table .skeleton-item { @apply grid grid-cols-3 items-center border-0 border-b border-slate-100 py-5 sm:grid-cols-[2fr_2fr_1fr]; }
+  .skeleton-table .skeleton-shape { @apply h-4 w-4/5; }
+  .skeleton-board .skeleton-content { @apply grid-cols-[repeat(4,minmax(16rem,1fr))]; }
+  .skeleton-board { @apply overflow-x-auto; }
+  .skeleton-board .skeleton-item { @apply min-h-80 justify-start bg-slate-50; }
+  .skeleton-board .skeleton-long { @apply mt-5 h-28 bg-slate-200; }
+  .skeleton-form .skeleton-content { @apply grid-cols-1 sm:grid-cols-2; }
+  .skeleton-form .skeleton-item { @apply border-0 p-0; }
+  .skeleton-form .skeleton-long { @apply h-10; }
+  .skeleton-form .skeleton-medium { @apply hidden; }
+  .skeleton-cards .skeleton-content { @apply grid-cols-1 sm:grid-cols-2 xl:grid-cols-3; }
+  .skeleton-cards .skeleton-item { @apply min-h-40; }
+  .skeleton-page { @apply mx-auto max-w-6xl py-10; }
+  .skeleton-page .skeleton-item { @apply min-h-24; }
+}
+
+@keyframes skeleton-shimmer {
+  100% { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shape::after { animation: none; }
+}

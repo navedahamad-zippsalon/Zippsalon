@@ -1,0 +1,97 @@
+/* Page heading and spacing. */
+.masters-page {
+  @apply mx-auto w-full max-w-[1676px] px-4 py-5 text-[#152238] sm:px-7 sm:pt-[27px] sm:pb-8;
+}
+/* Keep the heading visible and cover content scrolling behind it. */
+.masters-heading {
+  @apply sticky top-16 z-20 mb-[23px] bg-[#f8fafc] py-4;
+}
+.masters-heading h1 {
+  @apply m-0 text-[25px] leading-[1.2] font-extrabold tracking-[-0.045em];
+}
+.masters-heading p {
+  @apply mt-[7px] mb-0 text-xs leading-relaxed text-[#708098];
+}
+
+/* Category navigation: vertical on desktop, horizontal on mobile. */
+.masters-layout {
+  @apply grid grid-cols-1 items-start gap-[15px] md:grid-cols-[175px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)];
+}
+.masters-categories {
+  @apply flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-[#e8edf5] bg-white p-[6px] shadow-sm md:sticky md:top-[180px] md:flex-col md:p-[10px];
+}
+.masters-category {
+  @apply shrink-0 cursor-pointer rounded-lg border-0 bg-transparent px-[10px] py-[11px] text-left text-[11px] font-bold whitespace-nowrap text-[#708098] transition-colors hover:bg-[#f7f9fc] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#456cda];
+}
+.masters-category-active {
+  @apply bg-[#edf3ff] text-[#456cda] hover:bg-[#edf3ff];
+}
+.masters-category:disabled { @apply cursor-not-allowed opacity-60; }
+
+/* Values panel and count badge. */
+.masters-panel {
+  @apply min-w-0 overflow-hidden rounded-xl border border-[#e8edf5] bg-white pb-[15px] shadow-sm;
+}
+.masters-panel-heading {
+  @apply flex items-start justify-between gap-3 p-[14px] sm:p-5 sm:pb-4;
+}
+.masters-panel-heading h2 { @apply m-0 text-sm font-extrabold tracking-[-0.02em]; }
+.masters-panel-heading p {
+  @apply mt-[5px] mb-0 text-[10.5px] leading-relaxed text-[#8994a7];
+}
+.masters-count {
+  @apply shrink-0 rounded-md border border-[#e8edf5] bg-[#f8faff] px-2 py-[5px] text-[9px] text-[#8996a9];
+}
+
+/* One simple form for both adding and editing values. */
+.master-form { @apply px-[14px] pb-4 sm:px-5; }
+.master-form h3 { @apply mt-0 mb-3 text-xs font-bold text-[#506078]; }
+.master-form > p { @apply mt-2 mb-0 text-[10px] text-[#8994a7]; }
+.master-form-fields { @apply m-0 flex min-w-0 flex-wrap items-end gap-2 border-0 p-0; }
+.master-field { @apply flex min-w-0 flex-col gap-[5px]; }
+.master-name-field { @apply basis-full sm:flex-1 sm:basis-auto; }
+.master-order-field { @apply w-[100px]; }
+.master-field label { @apply text-[10px] font-semibold text-[#708098]; }
+.master-field input {
+  @apply min-h-11 w-full min-w-0 rounded-lg border border-[#dce3ed] bg-white px-[14px] py-3 text-sm text-[#506078] outline-none placeholder:text-[#8994a7] focus:border-[#456cda] focus:ring-2 focus:ring-[#edf3ff];
+}
+.master-save-button {
+  @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-[6px] rounded-lg border border-[#456cda] bg-[#456cda] px-4 py-3 text-xs font-bold text-white shadow-sm transition-colors hover:bg-[#365bc1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#456cda] disabled:cursor-not-allowed disabled:opacity-50;
+}
+.master-form-fields:disabled { @apply opacity-60; }
+.master-form-fields:disabled input,
+.master-form-fields:disabled button { @apply cursor-not-allowed; }
+
+/* Values and status badges. */
+.master-value-list { @apply m-0 list-none px-[14px] sm:px-5; }
+.master-value {
+  @apply flex flex-wrap items-center gap-[9px] border-t border-[#f0f2f6] py-[11px] text-[11px] text-[#506078];
+}
+.master-value-icon {
+  @apply grid size-[27px] shrink-0 place-items-center rounded-[7px] bg-[#f4f6fb] text-[#7d8ea9];
+}
+.master-value-icon svg { @apply size-[14px]; }
+.master-value-name { @apply min-w-0 flex-1 break-words font-semibold; }
+.master-value-order { @apply hidden shrink-0 text-[10px] text-[#8994a7] sm:inline; }
+.master-status { @apply shrink-0 rounded-[5px] px-[6px] py-1 text-[9px]; }
+.master-status-active { @apply bg-[#eaf8f0] text-[#1f9662]; }
+.master-status-inactive { @apply bg-[#f1f3f7] text-[#708098]; }
+.master-row-actions { @apply flex w-full flex-wrap items-center gap-1 pl-9 xl:w-auto xl:pl-0; }
+.master-action-button,
+.master-delete-button {
+  @apply inline-flex min-h-8 cursor-pointer items-center justify-center rounded-md border border-[#e8edf5] bg-white px-2 text-[10px] font-semibold text-[#506078] transition-colors hover:bg-[#f4f6fb] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#456cda] disabled:cursor-not-allowed disabled:opacity-50;
+}
+.master-delete-button { @apply border-red-100 text-red-600 hover:bg-red-50; }
+.master-form-fields > .master-action-button { @apply min-h-11; }
+.masters-message,
+.masters-empty { @apply m-0 px-[14px] py-5 text-center text-xs text-[#8994a7] sm:px-5; }
+.masters-empty { @apply border-t border-[#f0f2f6]; }
+.masters-error {
+  @apply mx-[14px] my-2 rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700 sm:mx-5;
+}
+.masters-error p { @apply mt-0 mb-2; }
+.masters-success { @apply mx-[14px] my-2 rounded-lg border border-green-100 bg-green-50 p-3 text-xs text-green-700 sm:mx-5; }
+
+/* Search the selected category separately from the add/edit form. */
+.masters-search-form { @apply flex flex-wrap items-center gap-2 px-[14px] pb-4 sm:px-5; }
+.masters-search-form input { @apply h-9 min-w-0 w-full rounded-lg border border-[#dce3ed] px-3 text-[11px] outline-none focus:border-[#456cda] focus:ring-2 focus:ring-[#edf3ff] sm:w-64; }

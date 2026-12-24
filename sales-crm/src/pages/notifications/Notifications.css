@@ -1,0 +1,45 @@
+@reference "tailwindcss";
+
+.notifications-page { @apply mx-auto w-full max-w-[1676px] px-4 py-5 sm:px-7 sm:py-7; }
+.notifications-header { @apply mb-6 flex flex-wrap items-center justify-between gap-4; }
+.notifications-eyebrow { display: block; margin-bottom: 7px; font-size: 9px; font-weight: 700; letter-spacing: .14em; color: #8a96a8; }
+.notifications-header h1 { @apply flex flex-wrap items-center gap-3 text-2xl font-extrabold tracking-tight text-slate-800; }
+.notifications-header p { @apply mt-2 text-xs leading-relaxed text-slate-500; }
+.notifications-count { @apply rounded-full bg-blue-50 px-3 py-1 text-[10px] font-semibold tracking-normal text-blue-700; }
+.notifications-controls { @apply flex flex-wrap items-center gap-2; }
+.notifications-page button { @apply rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600; }
+.notifications-page button:enabled:hover { @apply border-blue-300 bg-blue-50 text-blue-700; }
+.notifications-page button:disabled { @apply opacity-50; }
+.notifications-page button:focus-visible { @apply outline-2 outline-offset-2 outline-blue-600; }
+.notifications-panel { @apply min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm; }
+.notifications-tabs { @apply flex flex-wrap gap-2 border-b border-slate-100 px-5 py-4; }
+.notifications-tabs button { @apply border-transparent; }
+.notifications-tabs button[aria-pressed="true"] { @apply border-blue-100 bg-blue-50 text-blue-700; }
+.notification-list { @apply m-0 list-none p-0; }
+.notification-item { @apply flex items-start gap-4 border-b border-slate-100 p-5; }
+.notification-item:last-child { @apply border-b-0; }
+.notification-unread { background: #f8faff; box-shadow: inset 3px 0 #6d8de4; }
+.notification-symbol { @apply grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600; }
+.notification-symbol svg { width: 19px; height: 19px; }
+.notification-symbol-proposal { @apply bg-violet-50 text-violet-600; }
+.notification-symbol-task { @apply bg-amber-50 text-amber-600; }
+.notification-symbol-meeting { @apply bg-emerald-50 text-emerald-600; }
+.notification-content { @apply min-w-0 flex-1; overflow-wrap: anywhere; }
+.notification-item-heading { @apply flex flex-wrap items-center gap-2; }
+.notification-item h3 { @apply text-sm font-semibold leading-relaxed text-slate-700; }
+.notification-unread-label { @apply rounded bg-blue-100 px-2 py-0.5 text-[9px] font-semibold text-blue-700; }
+.notification-content p { @apply mt-1 text-xs leading-relaxed text-slate-500; }
+.notification-meta { @apply mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-400; }
+.notification-meta > span { @apply capitalize; }
+.notification-item-actions { @apply mt-3 flex flex-wrap gap-2; }
+.notification-item-actions button { @apply px-2 py-1 text-[10px]; }
+.notification-item-actions .notification-dismiss { @apply border-transparent text-slate-400; }
+.notifications-empty { @apply px-5 py-16 text-center; }
+.notifications-empty strong { @apply text-sm font-semibold text-slate-700; }
+.notifications-empty p { @apply mt-2 text-xs text-slate-400; }
+.notifications-error, .notifications-list-error { @apply my-4 text-xs leading-relaxed text-red-700; }
+.notifications-list-error { @apply p-5; }
+.notifications-list-error p { @apply mb-3; }
+.notifications-success { @apply mb-4 text-xs text-emerald-700; }
+.notifications-progress { @apply mb-4 text-xs text-slate-500; }
+@media (max-width: 600px) { .notification-item { gap: 10px; padding: 16px 12px; } .notification-symbol { width: 32px; height: 32px; } }

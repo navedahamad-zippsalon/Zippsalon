@@ -1,0 +1,60 @@
+/* Shared layout adjustments; each page keeps its existing controls and design. */
+@layer utilities {
+  .dashboard-content > main { @apply min-w-0 max-w-full; }
+
+  .dashboard-content :is(.tasks-toolbar, .meetings-toolbar, .proposals-toolbar,
+    .leaderboard-controls, .dashboard-home-controls, .reports-controls,
+    .notifications-controls, .users-toolbar, .proposal-range) > :is(input, select, label) {
+    @apply min-w-0 max-w-full;
+  }
+
+  .dashboard-content :is(.tasks-summary-card, .meetings-summary-card,
+    .proposal-summary-card, .profile-panel) {
+    @apply min-w-0 break-words;
+  }
+
+  /* The search moves onto a second header row below xl. Avoid sticky overlap. */
+  @media (width < 80rem) {
+    .dashboard-content .masters-heading { @apply static; }
+    .dashboard-content .masters-categories { @apply top-36; }
+  }
+
+  @media (width < 40rem) {
+    .dashboard-content :is(.tasks-header, .meetings-header, .proposals-header,
+      .leaderboard-header, .dashboard-home-header, .reports-header, .profile-heading,
+      .notifications-header) > * {
+      @apply min-w-0 max-w-full;
+    }
+
+    .dashboard-content :is(.tasks-toolbar, .meetings-toolbar, .proposals-toolbar,
+      .leaderboard-controls, .dashboard-home-controls, .notifications-controls,
+      .reports-controls, .proposal-range) {
+      @apply w-full;
+    }
+
+    .dashboard-content :is(.tasks-toolbar, .meetings-toolbar, .proposals-toolbar,
+      .leaderboard-controls, .notifications-controls) > :is(input, select) {
+      @apply w-full;
+    }
+
+    .dashboard-content .leads-csv-actions { @apply ml-0; }
+    .dashboard-content .leads-pagination-actions { @apply flex-wrap; }
+    .dashboard-content .dashboard-chart-legend { @apply flex-wrap gap-3; }
+    .dashboard-content .reports-chart { @apply max-w-full overflow-x-auto; }
+
+    /* Comfortable touch targets without reducing text or table column widths. */
+    .dashboard-content :is(.tasks-toolbar, .meetings-toolbar, .proposals-toolbar,
+      .leads-heading-actions, .leads-search-form, .users-heading-actions,
+      .users-toolbar, .leaderboard-controls, .dashboard-home-controls,
+      .reports-controls, .notifications-controls, .shared-pagination,
+      .leads-pagination-actions, .masters-search-form, .master-form-fields) :is(button, input, select) {
+      @apply min-h-11;
+    }
+
+    /* A 16px field font prevents automatic input zoom on mobile browsers. */
+    .dashboard-content input:not([type="checkbox"]):not([type="radio"]),
+    .dashboard-content select, .dashboard-content textarea {
+      @apply text-base;
+    }
+  }
+}

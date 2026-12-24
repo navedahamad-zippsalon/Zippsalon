@@ -1,0 +1,40 @@
+﻿@layer utilities {
+  /* Page heading and main button. */
+  .meetings-page { @apply mx-auto w-full max-w-[1676px] px-4 py-5 sm:px-7 sm:py-7; }
+  .meetings-header { @apply mb-6 flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between; }
+  .meetings-header h1 { @apply m-0 text-[25px] font-extrabold tracking-tight text-slate-800; }
+  .meetings-header p { @apply mt-2 mb-0 text-xs text-slate-500; }
+  .meetings-create-button { @apply rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700; }
+  .meetings-reset-button { @apply rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50; }
+
+  /* Three simple summary cards. */
+  .meetings-summary { @apply mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3; }
+  .meetings-summary-card { @apply flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-5 shadow-sm; }
+  .meetings-summary-card span { @apply text-xs font-medium text-slate-500; }
+  .meetings-summary-card strong { @apply text-2xl font-bold text-slate-800; }
+
+  /* Search, status filter, and meeting table. */
+  .meetings-panel { @apply overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm; }
+  .meetings-toolbar { @apply flex flex-wrap items-center gap-3 p-4; }
+  .meetings-toolbar input { @apply w-full sm:w-72; }
+  .meetings-toolbar input, .meetings-toolbar select { @apply rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700; }
+  .meeting-row-actions { @apply flex gap-2; }
+  .meeting-row-actions button { @apply rounded border border-slate-200 px-2 py-1.5 text-xs hover:bg-slate-50; }
+  .meetings-message { @apply mb-4 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700; }
+  .meetings-error { @apply rounded-lg bg-red-50 p-3 text-xs text-red-700; }
+
+  /* One shared schedule/edit popup. */
+
+  .meeting-fields { @apply m-0 flex min-w-0 flex-col gap-4 border-0 p-0; }
+  .meeting-fields label { @apply flex min-w-0 flex-col gap-2 text-xs font-medium text-slate-600; }
+  .meeting-fields input, .meeting-fields select, .meeting-fields textarea { @apply w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs text-slate-700; }
+  .meeting-form-row { @apply grid grid-cols-1 gap-4 sm:grid-cols-2; }
+  .meeting-form-actions { @apply mt-5 flex justify-end gap-2; }
+  .meeting-close-button { @apply mt-4; }
+  .meetings-page button:disabled, .meeting-dialog button:disabled, .meeting-fields:disabled { @apply cursor-not-allowed opacity-60; }
+  .meetings-page button:focus-visible, .meeting-dialog button:focus-visible,
+  .meetings-page input:focus-visible, .meetings-page select:focus-visible,
+  .meeting-fields input:focus-visible, .meeting-fields select:focus-visible, .meeting-fields textarea:focus-visible { @apply outline-2 outline-offset-2 outline-blue-600; }
+}
+
+.meetings-summary-note { margin: 0 0 0.75rem; font-size: 0.75rem; color: #64748b; }

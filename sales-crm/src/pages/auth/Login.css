@@ -1,0 +1,115 @@
+/* Keep the same priority as the original Tailwind utilities. */
+@layer utilities {
+  /* Centre the card on a full-height page. */
+  .login-page {
+    @apply flex min-h-dvh items-center justify-center bg-[#F8FAFC] px-4 py-10;
+  }
+
+  /* Card border, shadow and extra padding on wider screens. */
+  .login-card {
+    @apply w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-[0_8px_24px_rgba(15,23,42,0.06)] sm:p-10;
+  }
+
+  /* Place the logo beside the brand name. */
+  .login-brand {
+    @apply flex items-center gap-3;
+  }
+
+  /* Blue square with a centred initial. */
+  .login-logo {
+    @apply flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#2563EB] text-xl font-extrabold text-white;
+  }
+
+  /* Bold brand name. */
+  .login-brand-name {
+    @apply text-xl font-extrabold tracking-tight text-[#0F172A];
+  }
+
+  /* Small uppercase subtitle. */
+  .login-brand-caption {
+    @apply text-xs font-semibold tracking-widest text-[#64748B] uppercase;
+  }
+
+  /* Main heading with space above. */
+  .login-title {
+    @apply mt-8 text-2xl font-bold tracking-tight text-[#0F172A];
+  }
+
+  /* Muted introductory text. */
+  .login-description {
+    @apply mt-2 text-sm leading-6 text-[#64748B];
+  }
+
+  /* Amber sign-out warning. */
+  .login-warning {
+    @apply mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800;
+  }
+
+  /* Space between form fields. */
+  .login-form {
+    @apply mt-8 space-y-5;
+  }
+
+  /* Bold label above each input. */
+  .login-label {
+    @apply mb-2 block text-sm font-semibold text-[#334155];
+  }
+
+  /* Email field with placeholder and focus styles. */
+  .login-email {
+    @apply w-full rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 text-sm text-[#0F172A] outline-none transition placeholder:text-[#64748B] focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20;
+  }
+
+  /* Anchor the Show/Hide button inside this field. */
+  .login-password-field {
+    @apply relative;
+  }
+
+  /* Leave room for the Show/Hide button. */
+  .login-password {
+    @apply w-full rounded-xl border border-[#E2E8F0] bg-white py-3 pr-20 pl-4 text-sm text-[#0F172A] outline-none transition placeholder:text-[#64748B] focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20;
+  }
+
+  /* Position the toggle and highlight hover/focus. */
+  .login-password-toggle {
+    @apply absolute inset-y-1 right-1 rounded-lg px-3 text-sm font-semibold text-[#2563EB] transition hover:bg-[#EFF4FF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB];
+  }
+
+  /* Hide visually; keep readable by screen readers. */
+  .login-password-hint {
+    @apply sr-only;
+  }
+
+  /* Red validation message. */
+  .login-error {
+    @apply rounded-xl border border-[#FECACA] bg-[#FEF0EF] px-4 py-3 text-sm leading-6 text-[#B91C1C];
+  }
+
+  /* Full-width blue submit button. */
+  .login-submit {
+    @apply w-full rounded-xl bg-[#2563EB] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#1D4ED8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB];
+  }
+
+  /* Separate the footer with a top border. */
+  .login-help {
+    @apply mt-4 text-center text-sm;
+  }
+
+  .login-link {
+    @apply rounded font-semibold text-[#2563EB] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#2563EB];
+  }
+
+  .login-success {
+    @apply mt-5 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm leading-6 text-green-800;
+  }
+
+  .login-footer {
+    @apply mt-8 border-t border-[#E2E8F0] pt-5 text-center;
+  }
+
+  /* Small muted help text. */
+  .login-footer-text {
+    @apply text-xs leading-5 text-[#64748B];
+  }
+
+}

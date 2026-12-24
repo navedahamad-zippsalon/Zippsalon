@@ -1,0 +1,27 @@
+@reference "tailwindcss";
+
+/* Keep the profile page consistent with the admin panels and blue actions. */
+.profile-page { @apply mx-auto w-full max-w-5xl px-4 py-6 sm:px-7; }
+.profile-heading { @apply mb-6 flex items-center justify-between gap-4; }
+.profile-heading h1 { @apply m-0 text-2xl font-extrabold text-slate-800; }
+.profile-heading p { @apply mt-2 mb-0 text-sm text-slate-500; }
+.profile-panel { @apply rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7; }
+.profile-summary { @apply mb-6 flex items-center gap-4 border-b border-slate-200 pb-6; }
+.profile-avatar { @apply flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-blue-100 text-2xl font-bold text-blue-700; }
+.profile-summary h2 { @apply m-0 text-lg font-bold text-slate-800; }
+.profile-summary p { @apply mt-1 mb-0 text-sm text-slate-500; }
+.profile-fields { @apply m-0 grid gap-5 border-0 p-0 sm:grid-cols-2; }
+.profile-fields label { @apply flex min-w-0 flex-col gap-2 text-sm font-semibold text-slate-600; }
+.profile-fields input { @apply w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-normal text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 read-only:bg-slate-50; }
+.profile-details { @apply mt-6 mb-0 grid gap-5 border-t border-slate-200 pt-5 sm:grid-cols-2; }
+.profile-details dt { @apply mb-1 text-xs font-semibold text-slate-500; }
+.profile-details dd { @apply m-0 text-sm text-slate-800; }
+.profile-actions { @apply mt-6 flex gap-3; }
+.profile-primary { @apply rounded-lg border border-blue-600 bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50; }
+.profile-secondary { @apply rounded-lg border border-slate-200 bg-white px-5 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50; }
+.profile-error { @apply mb-4 rounded-lg border border-red-100 bg-red-50 p-4 text-sm text-red-700; }
+.profile-error p { @apply mt-0 mb-3; }
+.profile-success { @apply mb-4 rounded-lg border border-green-100 bg-green-50 p-4 text-sm text-green-700; }
+.profile-help { @apply mt-6 text-sm text-slate-500; }
+.profile-logout { @apply shrink-0; }
+.profile-logout-button { @apply rounded-lg border border-red-200 bg-white px-5 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-50; }

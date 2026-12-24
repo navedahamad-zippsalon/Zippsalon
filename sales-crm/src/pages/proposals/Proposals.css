@@ -1,0 +1,61 @@
+@reference "tailwindcss";
+
+/* Page layout follows Meetings and Tasks. */
+.proposals-page { @apply mx-auto w-full max-w-[1676px] px-4 py-5 sm:px-7 sm:py-7; }
+.proposals-header { @apply mb-6 flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between; }
+.proposals-header h1 { @apply m-0 text-[25px] font-extrabold tracking-tight text-slate-800; }
+.proposals-header p { @apply mt-2 mb-0 text-xs text-slate-500; }
+.proposals-panel { @apply overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm; }
+.proposals-toolbar, .proposal-detail-actions { @apply flex flex-wrap items-center gap-3; }
+.proposals-toolbar { @apply p-4; }
+.proposals-toolbar input, .proposals-toolbar select, .proposal-range select, .proposal-detail-actions select { @apply max-w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700; }
+.proposal-button { @apply rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50; }
+.proposal-primary { @apply inline-block rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50; }
+.proposal-row-actions { @apply flex items-center gap-2; }
+.proposal-row-actions button { @apply px-2 py-1.5 font-normal; }
+.proposal-status { @apply rounded-md bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700; }
+.proposal-message { @apply mb-4 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700; }
+.proposal-error { @apply mb-4 rounded-lg bg-red-50 p-3 text-xs text-red-700; }
+.proposal-help { @apply text-xs font-normal text-slate-500; }
+
+/* Summary values are supplied by the statistics endpoint. */
+.proposal-summary-section { @apply mb-6; }
+.proposals-heading-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 20px; }
+.proposals-heading-controls > .proposal-range { width: auto; min-width: 0; }
+.proposals-heading-controls > button { flex-shrink: 0; min-height: 44px; }
+.proposal-range { @apply flex min-w-0 items-center gap-2 text-xs text-slate-600; }
+.proposal-range > .searchable-select { flex: 0 1 9rem; width: 9rem; min-width: 0; }
+.proposal-range .searchable-select-trigger { min-height: 44px; }
+@media (max-width: 420px) {
+  .proposals-heading-controls .proposal-range { flex: 1; flex-wrap: wrap; }
+  .proposals-heading-controls { align-items: flex-end; }
+}
+.proposal-summary { @apply grid grid-cols-1 gap-4 sm:grid-cols-3; }
+.proposal-summary-card { @apply flex min-w-0 flex-col gap-2 rounded-xl border border-slate-200 bg-white p-5 shadow-sm; }
+.proposal-summary-card span { @apply text-xs font-medium text-slate-500 capitalize; }
+.proposal-summary-card strong { @apply break-words text-2xl font-bold text-slate-800; }
+
+/* Shared draft form and detail view. */
+.proposal-fields { @apply m-0 flex min-w-0 flex-col gap-4 border-0 p-0; }
+.proposal-fields label, .proposal-sign-form > label { @apply flex min-w-0 flex-col gap-2 text-xs font-medium text-slate-600; }
+.proposal-fields input, .proposal-fields select, .proposal-fields textarea, .proposal-sign-form > label input { @apply w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs text-slate-700; }
+.proposal-form-row { @apply grid grid-cols-1 gap-4 sm:grid-cols-2; }
+.proposal-form-actions { @apply mt-5 flex justify-end gap-2; }
+.proposal-detail-grid { @apply mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2; }
+.proposal-detail-grid > div { @apply rounded-lg bg-slate-50 p-3; }
+.proposal-detail-grid dt { @apply mb-1 text-xs text-slate-500; }
+.proposal-detail-grid dd { @apply m-0 break-words text-sm font-semibold text-slate-800; }
+.shared-modal-body h3 { @apply mb-3 text-sm font-bold text-slate-800; }
+.proposal-terms { @apply mb-5 whitespace-pre-wrap break-words text-xs leading-6; }
+.proposal-detail-actions label { @apply flex items-center gap-2 text-xs; }
+.proposal-whatsapp-link { @apply mb-4; }
+
+/* Signature capture also supports uploading a PNG. */
+.proposal-sign-form { @apply mt-6 border-t border-slate-200 pt-5; }
+.proposal-signature { @apply my-4 flex flex-col items-start gap-3 text-xs text-slate-600; }
+.proposal-signature canvas { @apply w-full touch-none rounded-lg border border-slate-300 bg-white; }
+.proposal-signature img { @apply max-h-32 max-w-full rounded-lg border border-slate-200 bg-white p-2; }
+.proposal-signature label { @apply flex w-full flex-col gap-2; }
+.proposals-page button:focus-visible, .proposals-page select:focus-visible { @apply outline-2 outline-offset-2 outline-blue-600; }
+
+.proposals-toolbar input { @apply w-full sm:w-72; }

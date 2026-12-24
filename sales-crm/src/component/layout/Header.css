@@ -1,0 +1,61 @@
+/* Keep the same priority as the original Tailwind utilities. */
+@layer utilities {
+  /* Fixed-height toolbar with a bottom border. */
+  .crm-header {
+    @apply sticky top-0 z-30 flex min-h-16 flex-wrap gap-3 items-center border-b border-[#E2E8F0] bg-white px-4 py-3 xl:flex-nowrap xl:px-6;
+  }
+
+  .crm-header-brand { @apply flex shrink-0 items-center gap-2 rounded-lg text-sm font-extrabold text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600; }
+  .crm-header-brand-name { @apply hidden sm:inline; }
+
+  /* Bold toolbar title. */
+  .crm-header-title {
+    @apply hidden text-[17px] font-extrabold tracking-tight text-[#0F172A] 2xl:block;
+  }
+
+  /* Flexible search field with a blue focus border. */
+  .crm-header-search {
+    @apply min-w-0 w-full max-w-[340px] rounded-[10px] border border-[#E2E8F0] bg-[#F1F5F9] px-3 py-2 text-[13px] text-[#0F172A] placeholder:text-[#64748B] focus:border-[#2563EB] focus:outline-none;
+  }
+
+  /* Push actions right; wrap when space is tight. */
+  .crm-header-actions {
+    @apply ml-auto flex shrink-0 flex-wrap items-center gap-[10px];
+  }
+
+  /* Dark New Lead button with hover/focus feedback. */
+  .crm-header-new-lead {
+    @apply flex items-center gap-[6px] rounded-[10px] bg-[#0F172A] px-[13px] py-[9px] text-[12.5px] font-bold text-white hover:bg-[#1E293B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB];
+  }
+
+  /* Size the plus icon. */
+  .crm-header-plus-icon {
+    @apply h-[13px] w-[13px];
+  }
+
+  /* Notification button; anchor its badge. */
+  .crm-header-notifications {
+    @apply flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] border border-[#E2E8F0] bg-[#F1F5F9] text-[#334155] hover:bg-[#EFF4FF] hover:text-[#2563EB] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] relative;
+  }
+
+  /* Red unread badge in the top-right corner. */
+  .crm-header-notification-count {
+    @apply absolute -top-1 -right-1 min-w-[17px] rounded-full border-2 border-white bg-[#DC2626] px-1 text-center text-[9px] leading-[15px] font-bold text-white;
+  }
+
+  /* Size the bell icon. */
+  .crm-header-bell-icon {
+    @apply h-[17px] w-[17px];
+  }
+
+  /* Square profile button with hover/focus feedback. */
+  .crm-header-profile-button {
+    @apply flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] hover:bg-[#EFF4FF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB];
+  }
+
+  /* Gradient avatar with a centred initial. */
+  .crm-header-avatar {
+    @apply flex h-8 w-8 items-center justify-center rounded-[9px] bg-[linear-gradient(135deg,#F97316,#F43F5E)] text-[13px] font-extrabold text-white;
+  }
+
+}

@@ -1,0 +1,46 @@
+@layer utilities {
+  /* Space the roles heading and responsive card grid inside the existing panel. */
+  .roles-section { @apply p-4 sm:p-6; }
+  .roles-section-heading { @apply mb-5 flex items-start justify-between gap-4; }
+  .roles-section-heading h2 { @apply text-base font-bold text-slate-800; }
+  .roles-section-heading p { @apply mt-1 text-xs leading-5 text-slate-500; }
+  .roles-count { @apply shrink-0 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700; }
+  .roles-card-grid { @apply grid gap-4 sm:grid-cols-2 xl:grid-cols-3; }
+
+  /* Reusable role card: icon, role summary, permission count, and action. */
+  .role-card { @apply flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-blue-200 hover:shadow-md; }
+  .role-card-top { @apply mb-4 flex items-center justify-between gap-3; }
+  .role-card-icon { @apply flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-600; }
+  .role-card-badge { @apply rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500; }
+  .role-card-badge-protected { @apply bg-violet-50 text-violet-700; }
+  .role-card-title { @apply text-sm font-bold leading-6 text-slate-800; }
+  .role-card-description { @apply mt-1 mb-5 text-xs leading-5 text-slate-500; }
+  .role-card-permissions { @apply mt-auto mb-4 text-xs text-slate-500; }
+  .role-card-permissions b { @apply mr-1 text-base font-bold text-slate-800; }
+  .role-card-button { @apply flex w-full cursor-pointer items-center justify-between rounded-lg border border-blue-100 bg-blue-50 px-3 py-2.5 text-xs font-semibold text-blue-700 transition hover:border-blue-200 hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500; }
+
+  .role-permissions-layout { @apply flex flex-col; }
+
+  /* Scroll the checklist independently so the header and Save button stay visible. */
+  .role-permissions-body { @apply p-5 sm:p-6; }
+  .role-permission-group { @apply mb-6 min-w-0 border-0 p-0 last:mb-0; }
+  .role-permission-group legend { @apply mb-3 text-xs font-bold tracking-wide text-slate-600 capitalize; }
+  .role-permission-options { @apply grid gap-2 sm:grid-cols-2; }
+  .role-permission-option { @apply flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-3 transition hover:border-blue-200 focus-within:ring-2 focus-within:ring-blue-400; }
+  .role-permission-option-selected { @apply border-blue-200 bg-blue-50/60; }
+  .role-permission-option input { @apply mt-0.5 h-4 w-4 shrink-0 accent-blue-600; }
+  .role-permission-option b { @apply block text-xs font-semibold leading-5; }
+  .role-permission-option small { @apply mt-0.5 block break-all text-[10px] text-slate-500; }
+  .role-permission-group:disabled .role-permission-option { @apply cursor-default; }
+  .role-permissions-empty { @apply text-sm text-slate-500; }
+
+  /* Modal actions, inline errors, and the page's saved message. */
+  .role-permissions-footer { @apply sticky bottom-0 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50 px-5 py-4 sm:px-6; }
+  .role-permissions-footer > span { @apply text-xs text-slate-500; }
+  .role-permissions-actions { @apply flex gap-2; }
+  .role-permissions-error { @apply mt-4 rounded-lg bg-red-50 p-3 text-xs text-red-700; }
+  .roles-state { @apply p-6 text-sm text-slate-500; }
+  .roles-state-error { @apply text-red-600; }
+  .roles-success { @apply mb-4 rounded-lg bg-emerald-50 px-4 py-3 text-xs text-emerald-700; }
+  .roles-success:empty { @apply hidden; }
+}

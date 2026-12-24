@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+/* Compile page styles together so Tailwind includes every used theme value. */
+@import "./pages/auth/Login.css";
+@import "./pages/dashboard/Dashboard.css";
+@import "./pages/Leads/Leads.css";
+@import "./pages/Leads/LeadFormModal.css";
+@import "./pages/Leads/LeadDetails.css";
+@import "./component/layout/Header.css";
+@import "./component/layout/Sidebar.css";
+@import "./component/layout/SidebarButton.css";
+@import "./pages/users/UserFormModal.css";
+@import "./pages/users/RolesPermission.css";
+@import "./pages/master/Master.css";
+@import "./component/LoadingSkeleton.css";
+@import "./pages/meetings/Meeting.css";
+@import "./component/layout/ResponsiveLayout.css";
+
+/* Used by Loader; the ring itself uses Tailwind's animate-spin utility. */
+@keyframes loader-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  font-family: "Inter", sans-serif;
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+/* Keep button feedback consistent, including controls inside disabled fieldsets. */
+button:enabled, a[href], [role="button"]:not([aria-disabled="true"]),
+input[type="submit"]:enabled, input[type="button"]:enabled,
+input[type="checkbox"]:enabled, input[type="radio"]:enabled, select:enabled {
+  cursor: pointer;
+}
+
+button:disabled, input:disabled, select:disabled, textarea:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+@layer components {
+  .action-icon { @apply mr-1.5 inline-block size-4 shrink-0 align-[-0.15em]; }
+}
+
+@layer utilities {
+  /* Only show red fields after the user tries to submit this form. */
+  .form-submitted input:invalid,
+  .form-submitted textarea:invalid,
+  .form-submitted select:invalid,
+  .form-submitted .searchable-select:has(> select:invalid) > button {
+    @apply border-red-500 bg-red-50 ring-2 ring-red-200 outline-red-200;
+  }
+  .form-submitted label:has(input:invalid, textarea:invalid, select:invalid)::after {
+    content: 'Please check this field.';
+    @apply block text-xs font-medium text-red-600;
+  }
+  .form-submitted label:has(input[type="tel"]:invalid)::after {
+    content: 'Enter a 10-digit mobile number.';
+  }
+}
+
+/* Presentation-only accents shared by edit and delete actions across modules. */
+.dashboard-content button.ui-action-edit,
+.dashboard-content button.ui-action-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  border: 1px solid;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 150ms, border-color 150ms;
+}
+.dashboard-content button.ui-action-edit {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.dashboard-content button.ui-action-edit:hover:enabled {
+  border-color: #93c5fd;
+  background: #dbeafe;
+}
+.dashboard-content button.ui-action-delete {
+  border-color: #fecdd3;
+  background: #fff1f2;
+  color: #be123c;
+}
+.dashboard-content button.ui-action-delete:hover:enabled {
+  border-color: #fda4af;
+  background: #ffe4e6;
+}
+.dashboard-content button:is(.ui-action-edit, .ui-action-delete):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.dashboard-content button:is(.ui-action-edit, .ui-action-delete):disabled {
+  opacity: .5;
+}
+
+/* Every module uses one KPI row on laptops, with the same mobile breakpoints. */
+.dashboard-content :is(.dashboard-home-kpis, .proposal-summary, .tasks-summary, .meetings-summary, .reports-summary) {
+  display: grid;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+.dashboard-content :is(.dashboard-home-kpis, .proposal-summary, .tasks-summary, .meetings-summary, .reports-summary) > :is(.metric-card, .proposal-summary-card, .tasks-summary-card, .meetings-summary-card) {
+  min-width: 0;
+  padding: 16px;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.dashboard-content :is(.proposal-summary-card, .tasks-summary-card, .meetings-summary-card) strong {
+  font-size: clamp(18px, 1.8vw, 28px);
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -.04em;
+}
+@media (max-width: 1023px) {
+  .dashboard-content :is(.dashboard-home-kpis, .proposal-summary, .tasks-summary, .meetings-summary, .reports-summary) {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 800px) {
+  .dashboard-content :is(.dashboard-home-kpis, .proposal-summary, .tasks-summary, .meetings-summary, .reports-summary) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 420px) {
+  .dashboard-content :is(.dashboard-home-kpis, .proposal-summary, .tasks-summary, .meetings-summary, .reports-summary) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Shared summary card accents match the dashboard metric cards. */
+.dashboard-content :is(.tasks-summary-card, .meetings-summary-card, .proposal-summary-card) {
+  border-top: 3px solid #6895ec;
+  background: linear-gradient(135deg, #fff 55%, #eff6ff);
+  box-shadow: 0 4px 16px #15274408;
+}
+.dashboard-content :is(.tasks-summary-card, .meetings-summary-card, .proposal-summary-card):nth-child(3n + 2) {
+  border-top-color: #a18ade;
+  background: linear-gradient(135deg, #fff 55%, #f5f3ff);
+}
+.dashboard-content :is(.tasks-summary-card, .meetings-summary-card, .proposal-summary-card):nth-child(3n) {
+  border-top-color: #49a780;
+  background: linear-gradient(135deg, #fff 55%, #ecfdf5);
+}
+
+@media (max-width: 639px) {
+  .dashboard-content button:is(.ui-action-edit, .ui-action-delete) { min-height: 44px; }
+}

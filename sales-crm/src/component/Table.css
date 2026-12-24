@@ -1,0 +1,15 @@
+@reference "tailwindcss";
+
+/* Shared table appearance; each page supplies its own cell content. */
+.data-table-scroll { @apply min-w-0 max-w-full overflow-x-auto overscroll-x-contain; }
+.data-table { @apply w-full border-collapse text-left text-xs; }
+.data-table thead th { @apply border-y border-slate-200 bg-slate-50 px-3 py-3 text-[10px] font-bold tracking-wide whitespace-nowrap text-slate-500 uppercase; }
+.data-table td, .data-table tbody th { @apply border-b border-slate-100 px-3 py-3 align-middle text-slate-600; }
+.data-table tbody th { @apply font-medium; }
+.data-table tbody tr { @apply transition-colors hover:bg-blue-50/40; }
+.data-table tbody tr:last-child td, .data-table tbody tr:last-child th { @apply border-b-0; }
+.data-table .data-table-message { @apply py-10 text-center; }
+.data-table select { @apply rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700; }
+.data-table-retry { @apply rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50; }
+.data-table button:disabled, .data-table select:disabled { @apply cursor-not-allowed opacity-60; }
+.data-table button:focus-visible, .data-table select:focus-visible { @apply outline-2 outline-offset-2 outline-blue-600; }

@@ -1,0 +1,12 @@
+.metric-card { --metric-accent: #4778e8; --metric-tint: #edf3ff; min-width: 0; padding: 18px; border: 1px solid #e5eaf1; border-top: 3px solid var(--metric-accent); border-radius: 14px; background: linear-gradient(135deg, #fff 55%, var(--metric-tint)); box-shadow: 0 4px 16px #15274408; }
+.metric-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.metric-card-icon { display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border: 1px solid #ffffff; border-radius: 12px; background: var(--metric-tint); color: var(--metric-accent); box-shadow: 0 2px 5px #15274406; }
+.metric-card-icon svg { width: 19px; height: 19px; }
+.metric-card-category { color: #64748b; font-size: 10px; font-weight: 600; }
+.metric-card-value { display: block; margin-top: 18px; color: #25344d; font-size: clamp(20px, 1.8vw, 28px); font-weight: 800; line-height: 1.2; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.metric-card h3 { margin: 7px 0 0; font-size: 12px; font-weight: 600; color: #64748b; line-height: 1.5; }
+.metric-card-note { margin: 14px 0 0; padding-top: 11px; border-top: 1px solid #e5eaf1; font-size: 10px; color: #64748b; }
+.metric-purple { --metric-accent: #8464df; --metric-tint: #f2eeff; }
+.metric-orange { --metric-accent: #c77723; --metric-tint: #fff3e8; }
+.metric-green { --metric-accent: #19865a; --metric-tint: #e9f8ef; }
+@media (max-width: 600px) { .metric-card { padding: 14px; } .metric-card-category { display: none; } }
