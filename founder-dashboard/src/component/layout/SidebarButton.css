@@ -1,0 +1,18 @@
+/* Shared navigation item styles; SidebarButton chooses the active or idle class from its props. */
+@layer utilities {
+  /* Menu button spacing and text. */
+  .sidebar-button {
+    @apply min-h-11 w-full cursor-pointer rounded-lg px-3 py-2.5 text-left text-[13px] font-semibold focus-visible:outline-2 focus-visible:outline-indigo-400;
+  }
+
+  /* Selected menu item. */
+  .sidebar-button-active {
+    @apply bg-[#21324C] text-white;
+  }
+
+  /* Hover colours for other items. */
+  .sidebar-button-idle {
+    @apply text-[#AAB5C8] hover:bg-[#1A263A] hover:text-white;
+  }
+}
+

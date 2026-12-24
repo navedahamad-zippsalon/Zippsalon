@@ -1,0 +1,21 @@
+/* KPI cards fit the available width and wrap on smaller screens. */
+.metric-grid { @apply grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))] gap-3; }
+.metric-card { @apply min-w-0 rounded-[14px] border border-[#e5eaf1] bg-white p-3.5 shadow-sm transition-shadow hover:shadow-md; }
+.metric-card-top { @apply mb-3 flex min-h-8 flex-wrap items-center justify-between gap-1.5; }
+.metric-icon { @apply flex size-8 shrink-0 items-center justify-center rounded-[9px]; }
+.metric-icon svg { @apply size-4; }
+/* Identify metric categories with icon colours; change badges use their own outcome colours below. */
+.metric-icon-blue { @apply bg-blue-50 text-blue-600; }
+.metric-icon-green { @apply bg-green-50 text-green-600; }
+.metric-icon-purple { @apply bg-violet-50 text-violet-600; }
+.metric-icon-orange { @apply bg-orange-50 text-orange-600; }
+.metric-icon-red { @apply bg-red-50 text-red-600; }
+/* Keep labels compact and let long numeric values wrap inside the card. */
+.metric-card h3 { @apply mt-1 mb-0 text-xs leading-[1.4] font-semibold text-slate-500; }
+.metric-card strong { @apply block text-[22px] leading-tight font-extrabold tracking-[-.02em] text-slate-800 tabular-nums wrap-anywhere; }
+/* Style percentage-change badges and their good, bad, or neutral business outcome. */
+.metric-delta { @apply inline-flex min-w-0 items-center gap-0.5 rounded-md px-1.5 py-1 text-[10px] leading-none font-bold; }
+.metric-delta svg { @apply size-3 shrink-0; }
+.metric-good { @apply bg-emerald-50 text-emerald-700; }
+.metric-bad { @apply bg-red-50 text-red-700; }
+.metric-neutral { @apply bg-slate-100 text-slate-500; }

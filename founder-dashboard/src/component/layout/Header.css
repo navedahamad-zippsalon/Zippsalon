@@ -1,0 +1,32 @@
+/* Style the shared header, keeping its title and account controls aligned as the viewport narrows. */
+@layer utilities {
+  .founder-header {
+    @apply relative z-30 flex min-h-20 shrink-0 items-center
+      justify-between gap-2 border-b border-slate-200
+      bg-white px-4 py-3 sm:gap-4 sm:px-6;
+  }
+
+  .founder-header-title {
+    @apply text-xs font-extrabold text-slate-900 sm:text-sm;
+  }
+
+  .founder-header-subtitle {
+    @apply mt-0.5 text-xs text-slate-500;
+  }
+
+  .founder-header-actions {
+    @apply flex shrink-0 items-center gap-3;
+  }
+
+  /* Hide the full account name on small screens; the compact initial avatar remains visible. */
+  .founder-user-name {
+    @apply hidden max-w-40 truncate text-xs
+      font-semibold text-slate-600 md:block;
+  }
+
+  .founder-avatar {
+    @apply flex h-9 w-9 shrink-0 items-center justify-center
+      rounded-full bg-indigo-100 text-sm font-bold text-indigo-700;
+  }
+
+}

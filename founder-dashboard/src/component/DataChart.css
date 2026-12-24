@@ -1,0 +1,11 @@
+/* Make Tailwind utilities available to this separately imported stylesheet without emitting another copy. */
+@reference "tailwindcss";
+/* Allow the chart to shrink within a grid and keep legends compact and consistent. */
+.data-chart { @apply min-w-0; }
+.data-chart-canvas { @apply min-w-0 text-xs; }
+.data-chart .recharts-default-legend { @apply text-[11px] leading-6; }
+.data-chart .recharts-legend-item-text { @apply text-slate-600!; }
+/* Separate the expandable figures table from the chart and space its open state. */
+.chart-figures { @apply mt-3 border-t border-slate-100; }
+.chart-figures summary { @apply w-fit rounded-md font-medium text-indigo-600; }
+.chart-figures[open] summary { @apply mb-2; }

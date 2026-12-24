@@ -1,0 +1,17 @@
+/* Load Tailwind and the shared component/page styles used throughout the application. */
+@import "tailwindcss";
+@import "./component/LoadingSkeleton.css";
+@import "./component/MetricCard.css";
+@import "./component/Select.css";
+@import "./pages/dashboard/DashboardHome.css";
+@import "./component/layout/Sidebar.css";
+@import "./component/layout/SidebarButton.css";
+@import "./component/layout/Header.css";
+@import "./pages/dashboard/Dashboard.css";
+@import "./pages/auth/Login.css";
+
+
+/* Set the global page background, minimum width, font stack, and readable text rendering. */
+body {
+  @apply m-0 min-w-80 bg-slate-50 font-['Inter',sans-serif] text-slate-900 antialiased;
+}

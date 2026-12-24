@@ -1,0 +1,109 @@
+/* Shared module styling uses Tailwind utilities throughout. */
+.founder-page-head { @apply flex min-w-0 flex-col items-start justify-between gap-4 sm:flex-row sm:items-center; }
+.founder-page-head > div:first-child { @apply min-w-0; }
+.founder-filters, .report-actions { @apply flex max-w-full flex-wrap items-center gap-2; }
+.founder-page button { @apply min-h-11 cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700; }
+.founder-page button:hover { @apply bg-slate-100; }
+.founder-page button:disabled { @apply cursor-wait opacity-60; }
+.founder-page :is(button, input, summary):focus-visible { @apply outline-2 outline-offset-3 outline-indigo-500; }
+.founder-page input { @apply min-h-11 min-w-0 max-w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 sm:text-xs; }
+.founder-page input[aria-invalid="true"] { @apply border-red-600 bg-red-50; }
+/* Place module charts side by side when space permits, then stack them below 1100px. */
+.founder-section-grid { @apply grid grid-cols-2 gap-x-5 max-[1100px]:grid-cols-1; }
+.founder-panel { @apply min-w-0 wrap-anywhere; }
+.founder-panel h2 { @apply mt-0 mb-[18px] text-[15px] font-extrabold text-slate-800; }
+/* Present empty results and request errors consistently within shared panels. */
+.empty-state { @apply py-5 text-[13px] text-slate-500; }
+.section-error { @apply text-[13px] text-red-700; }
+.section-error button { @apply mt-2.5; }
+.trend-chart { @apply my-3.5 block w-full; }
+.chart-legend { @apply flex flex-wrap gap-3 text-[11px]; }
+.chart-legend span { @apply inline-flex items-center gap-[5px]; }
+.chart-legend i { @apply size-[9px] rounded-full; }
+.founder-panel summary { @apply cursor-pointer py-2 text-xs; }
+/* Separate insight and alert entries, with muted detail text and a highlighted severity label. */
+.insight-item { @apply border-b border-slate-100 py-3.5; }
+.insight-item:last-child { @apply border-b-0; }
+.insight-item h3 { @apply mb-[5px] text-[13px] font-bold text-slate-700; }
+.insight-item p { @apply text-xs leading-[1.6] text-slate-500; }
+.alert-severity { @apply text-[10px] font-bold text-amber-700 uppercase; }
+.data-updated { @apply mt-4 text-[11px] text-slate-400; }
+/* Wrap engineering-health figures and report cards to fit their available container width. */
+.health-grid { @apply grid grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))] gap-5; }
+.health-grid span { @apply block text-xs text-slate-500; }
+.health-grid strong { @apply mt-2 block text-xl text-slate-800; }
+.report-grid { @apply grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-4; }
+.report-card { @apply rounded-xl border border-slate-200 p-[18px]; }
+.report-card h3 { @apply font-bold text-slate-700; }
+.report-card p { @apply mt-2.5 mb-4 text-xs leading-[1.6] text-slate-500; }
+.report-card label { @apply mb-4 grid gap-[7px] text-xs; }
+.required-mark { @apply text-red-600; }
+.founder-panel progress { @apply mt-[5px] block h-[5px] w-full accent-indigo-500; }
+
+/* Dashboard structure; shared KPI styling is in MetricCard.css. */
+.dashboard-home { @apply grid min-w-0 gap-7 max-[600px]:gap-[22px]; }
+.dashboard-home .founder-panel { @apply mt-0; }
+.dashboard-home .founder-page-head { @apply items-start; }
+.dashboard-overview > .founder-panel { @apply border-0 bg-transparent p-0; }
+.dashboard-overview > .founder-panel > h2 { @apply mb-5; }
+.dashboard-metric-group + .dashboard-metric-group { @apply mt-6; }
+.dashboard-group-title { @apply mt-0 mb-3 text-xs font-bold tracking-[.04em] text-slate-600; }
+/* Use wider chart columns beside insights on large screens, then rearrange grids at smaller breakpoints. */
+.dashboard-performance-layout { @apply grid grid-cols-[minmax(0,2fr)_minmax(280px,1fr)] items-start gap-5 max-[1100px]:grid-cols-1; }
+.dashboard-chart-column, .dashboard-insights-column { @apply grid min-w-0 gap-5; }
+.dashboard-trend-pair { @apply grid grid-cols-2 items-start gap-4 max-[1399px]:grid-cols-1 max-[1100px]:grid-cols-2 max-[600px]:grid-cols-1; }
+.dashboard-pipeline-grid { @apply grid grid-cols-[minmax(0,2fr)_minmax(280px,1fr)] items-start gap-5 max-[1100px]:grid-cols-1; }
+.dashboard-insights-column { @apply max-[1100px]:grid-cols-2 max-[600px]:grid-cols-1; }
+.dashboard-home .founder-panel h2 { @apply leading-[1.4]; }
+.dashboard-home .insight-item:first-of-type { @apply pt-0; }
+.dashboard-home .insight-item { @apply wrap-anywhere; }
+.dashboard-home .alert-severity { @apply mb-2 inline-block rounded-[5px] bg-amber-50 px-[7px] py-[3px]; }
+.dashboard-home .data-updated { @apply mt-3 text-right; }
+.dashboard-home .founder-filters { @apply max-[600px]:w-full; }
+
+/* Align calendar headings and month controls, allowing actions to wrap when space is limited. */
+.calendar-heading { @apply mb-0 flex flex-wrap items-center justify-between gap-4; }
+.calendar-heading h2 { @apply mb-1! text-base! font-extrabold!; }
+.calendar-heading p, .calendar-dialog-heading p { @apply text-xs leading-relaxed text-slate-500; }
+.founder-page .calendar-create { @apply inline-flex items-center gap-2 border-indigo-600 bg-indigo-600 px-4 text-white hover:bg-indigo-700; }
+.calendar-toolbar { @apply my-4 flex items-center justify-between gap-3 border-b border-slate-100 pb-4; }
+.calendar-month-control { @apply flex items-center gap-2; }
+.calendar-month-control h3 { @apply min-w-32 text-center text-xs font-bold text-slate-700; }
+.founder-page .calendar-month-control button { @apply flex size-9 min-h-9 items-center justify-center p-0; }
+.calendar-status { @apply py-6 text-sm text-slate-500; }
+/* Lay out each event with its time, colour marker, details, type, and edit/delete actions. */
+.calendar-row { @apply flex items-center gap-4 border-b border-slate-100 py-4 last:border-b-0 max-[600px]:gap-2.5; }
+.calendar-when { @apply flex w-28 shrink-0 flex-col gap-1 max-[600px]:w-20; }
+.calendar-when time { @apply font-mono text-xs font-semibold text-slate-600; }
+.calendar-when span { @apply text-[11px] text-slate-400; }
+.calendar-dot { @apply size-2 shrink-0 rounded-full; }
+.calendar-row-content { @apply min-w-0 flex-1; }
+.calendar-row-content h4 { @apply text-sm font-bold leading-normal text-slate-800; }
+.calendar-row-content p { @apply mt-1 line-clamp-2 text-xs leading-relaxed text-slate-500; }
+.calendar-event-type { @apply shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-500 capitalize max-[700px]:hidden; }
+.calendar-row-actions { @apply flex shrink-0 gap-1; }
+.founder-page .calendar-row-actions button { @apply flex size-9 min-h-9 items-center justify-center border-transparent bg-transparent p-0 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600; }
+.founder-page .calendar-row-actions .calendar-delete { @apply hover:bg-red-50 hover:text-red-600; }
+/* Place the event count beside the controls that reveal more rows or collapse the list. */
+.calendar-footer { @apply mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4; }
+.calendar-footer > span { @apply text-xs text-slate-400; }
+.calendar-footer > div { @apply flex gap-2; }
+.founder-page .calendar-footer button { @apply inline-flex items-center gap-1.5 border-0 text-indigo-600; }
+/* Center the event editor above a dimmed backdrop and let long forms scroll within the viewport. */
+.calendar-dialog { @apply fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-[600px] overflow-y-auto rounded-2xl border-0 bg-white p-0 text-slate-800 shadow-2xl; }
+.calendar-dialog::backdrop { @apply bg-slate-950/45 backdrop-blur-[3px]; }
+.calendar-dialog-heading { @apply flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-5; }
+.calendar-dialog-heading h2 { @apply mb-1! text-lg! font-bold!; }
+.founder-page .calendar-dialog-heading > button { @apply flex size-9 min-h-9 shrink-0 items-center justify-center border-0 bg-slate-50 p-0; }
+/* Use two form columns on wider screens and one on small screens; titles and notes span the full width. */
+.calendar-form { @apply p-6; }
+.calendar-form fieldset { @apply mb-5 grid min-w-0 grid-cols-2 gap-x-4 gap-y-5 border-0 p-0 max-[600px]:grid-cols-1; }
+.calendar-form label { @apply grid min-w-0 gap-2 text-xs font-semibold text-slate-600; }
+.calendar-form label:first-child { @apply col-span-full; }
+.founder-page .calendar-form input { @apply min-h-11 w-full bg-slate-50 px-3 text-sm font-normal; }
+.calendar-form textarea { @apply min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm font-normal; }
+.calendar-form textarea:focus-visible { @apply outline-2 outline-offset-3 outline-indigo-500; }
+.calendar-notes-field { @apply col-span-full; }
+.calendar-form .section-error { @apply mb-4; }
+.calendar-form .founder-filters { @apply justify-end border-t border-slate-100 pt-5; }
+.founder-page .calendar-form button[type="submit"] { @apply border-indigo-600 bg-indigo-600 px-5 text-white hover:bg-indigo-700; }

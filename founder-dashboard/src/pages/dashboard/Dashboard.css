@@ -1,0 +1,32 @@
+/* Define the dashboard shell and basic page/panel styles shared by all modules. */
+@layer utilities {
+  /* Keep the shell at viewport height; the nested page area handles its own scrolling. */
+  .dashboard-layout {
+    @apply h-dvh overflow-hidden bg-slate-50;
+  }
+
+  /* Stack header and content vertically and animate the margin when the sidebar opens or closes. */
+  .dashboard-content {
+    @apply flex h-full min-w-0 flex-col transition-[margin] duration-200 ease-in-out motion-reduce:transition-none;
+  }
+
+  /* Let the page fill the remaining height and use larger padding on wider screens. */
+  .founder-page {
+    @apply min-h-0 min-w-0 flex-1 overscroll-contain p-4 sm:p-6;
+  }
+
+  .founder-page-heading {
+    @apply text-2xl font-extrabold tracking-tight text-slate-900;
+  }
+
+  .founder-page-description {
+    @apply mt-1 text-sm text-slate-500;
+  }
+
+  /* Give each section a consistent bordered card with responsive internal spacing. */
+  .founder-panel {
+    @apply mt-6 rounded-[14px] border border-[#E2E8F0]
+      bg-white p-4 text-sm text-slate-600 sm:p-5;
+  }
+
+}

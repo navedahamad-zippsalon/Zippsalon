@@ -1,0 +1,49 @@
+/* Style the fixed navigation drawer, including scrolling, brand, grouped links, and logout control. */
+@layer utilities {
+  /* Fill the visible screen height and animate visibility changes; respect reduced-motion preferences. */
+  .founder-sidebar {
+    @apply fixed inset-y-0 left-0 z-50 flex h-dvh w-[248px] max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overscroll-contain
+      bg-[#101828] text-[#CBD5E1] transition-[transform,visibility] duration-200 ease-in-out motion-reduce:transition-none;
+  }
+
+  .founder-brand {
+    @apply flex shrink-0 items-center gap-2 border-b border-white/10 px-3 py-4;
+  }
+
+  .founder-brand strong {
+    @apply text-lg font-extrabold text-white;
+  }
+
+  .founder-brand p {
+    @apply mt-1 text-[10px] leading-4 text-slate-400;
+  }
+
+  .founder-brand-mark {
+    @apply flex h-10 w-10 shrink-0 items-center justify-center
+      rounded-xl bg-indigo-600 text-xl font-black text-white;
+  }
+
+  /* Separate navigation topics and distinguish their small uppercase headings from clickable items. */
+  .founder-nav-group {
+    @apply px-3 pt-5;
+  }
+
+  .founder-nav-heading {
+    @apply mb-2 px-3 text-[10px] font-bold uppercase
+      tracking-widest text-slate-500;
+  }
+
+  /* Push logout toward the bottom while allowing the drawer to scroll on shorter screens. */
+  .founder-sidebar-footer {
+    @apply mt-auto shrink-0 border-t border-white/10 p-3;
+  }
+
+  .founder-sidebar-logout {
+    @apply flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg
+      px-3 py-2.5 text-left text-[13px] font-semibold text-red-300
+      hover:bg-[#1A263A] hover:text-red-200
+      disabled:cursor-wait disabled:opacity-60;
+  }
+
+  .founder-sidebar nav { @apply pb-5; }
+}

@@ -1,0 +1,64 @@
+/* Style the sign-in page, responsive card, form fields, and validation/submitting states. */
+@layer utilities {
+  .login-page {
+    @apply flex min-h-dvh items-center justify-center bg-[#F8FAFC] px-4 py-10;
+  }
+
+  .login-card {
+    @apply w-full max-w-[420px] rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm sm:p-8;
+  }
+
+  /* Give the brand mark and sign-in introduction a consistent visual hierarchy. */
+  .login-logo {
+    @apply flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-[#6F8EFF] to-[#5B4BD5] text-2xl font-extrabold text-white;
+  }
+
+  .login-brand {
+    @apply mt-5 text-sm font-bold text-[#2563EB];
+  }
+
+  .login-title {
+    @apply mt-2 text-2xl font-extrabold tracking-tight text-[#0F172A];
+  }
+
+  .login-description {
+    @apply mt-2 text-sm leading-6 text-[#64748B];
+  }
+
+    .login-form {
+    @apply mt-7 flex flex-col gap-5;
+  }
+
+  /* Stack labels above inputs and provide clear focus styling for keyboard users. */
+  .login-field {
+    @apply flex flex-col gap-2;
+  }
+
+  .login-field label {
+    @apply text-sm font-semibold text-[#334155];
+  }
+
+  .login-field input {
+    @apply min-h-11 w-full rounded-[10px] border border-[#E2E8F0] bg-white px-3 py-2.5 text-base text-[#0F172A] outline-none placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:ring-2 focus:ring-blue-100 sm:text-sm;
+  }
+
+  .login-submit {
+    @apply w-full cursor-pointer rounded-[10px] bg-[#2563EB] px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600;
+  }
+  .login-required {
+  @apply text-red-600;
+}
+
+/* Highlight invalid inputs using the accessibility state supplied by Login. */
+.login-field input[aria-invalid="true"] {
+  @apply border-red-500 bg-red-50 focus:border-red-500 focus:ring-red-100;
+}
+
+/* Make the pending sign-in state visible while submission is disabled. */
+.login-submit:disabled {
+  @apply cursor-not-allowed opacity-60;
+}
+
+
+
+}

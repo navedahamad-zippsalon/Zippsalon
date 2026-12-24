@@ -1,0 +1,7 @@
+@reference "tailwindcss";
+
+/* Keep totals and navigation together, wrapping on narrow screens; show disabled and keyboard-focus states. */
+.shared-pagination { @apply flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4 text-xs text-slate-600; }
+.shared-pagination > div { @apply flex gap-2; }
+.shared-pagination button { @apply rounded-lg border border-slate-200 bg-white px-3 py-2 hover:bg-slate-50 disabled:opacity-50; }
+.shared-pagination button:focus-visible { @apply outline-2 outline-offset-2 outline-blue-600; }
