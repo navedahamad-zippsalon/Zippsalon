@@ -1,0 +1,18 @@
+{
+  "title": "Settings",
+  "description": "Apne account preferences aur salon details manage karein.",
+  "my_profile": "My Profile",
+  "password": "Password",
+  "salon_details": "Salon Details",
+  "language": "Language",
+  "language_localization": "Language & Localization",
+  "language_description": "Apne account mein use hone wali language choose karein. Aapki choice profile par save hogi.",
+  "language_applies_to": "Yeh preference aapke sabhi signed-in devices par apply hogi.",
+  "complete_profile": "Apni profile complete karein",
+  "welcome_profile": "Zippsalon mein welcome! Features use karne se pehle apne salon ki basic details dein.",
+  "why_complete": "Profile complete kyun karein?",
+  "profile_visibility": "Customers ko aapka salon zyada dikhega",
+  "online_bookings": "Online bookings enable hongi",
+  "business_reporting": "Business reports accurate rahengi",
+  "lets_do_it": "Chaliye shuru karein"
+}

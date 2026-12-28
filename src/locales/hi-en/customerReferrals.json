@@ -1,0 +1,86 @@
+{
+  "title": "Invite & Earn",
+  "subtitle": "Apna referral link share karein aur eligible rewards track karein.",
+  "refresh": "Refresh karein",
+  "loadingSummary": "Referral summary load ho raha hai",
+  "loadingHistory": "Referral history load ho rahi hai",
+  "metrics": {
+    "invitations": "Total invitations",
+    "successful": "Successful referrals",
+    "pending": "Pending referrals",
+    "credited": "Rewards credited"
+  },
+  "invite": {
+    "title": "Apne friends ko invite karein",
+    "description": "Aapka referral code aur link ZippSalon provide karta hai.",
+    "code": "Mera referral code",
+    "link": "Mera referral link",
+    "copyCode": "Code copy karein",
+    "copyLink": "Link copy karein",
+    "missingCode": "Abhi aapke account se koi referral code linked nahi hai.",
+    "generate": "Referral code generate karein",
+    "generating": "Generate ho raha hai…",
+    "friendReward": "Aapke friend ko milega",
+    "yourReward": "Aapka reward",
+    "eligibility": "Eligibility",
+    "whatsApp": "WhatsApp par share karein",
+    "share": "Invitation share karein",
+    "shareMessage": "Mere saath ZippSalon join karein! Registration ke waqt mera referral code {{code}} use karein. Eligibility conditions complete hone par aapko {{reward}} mil sakta hai. Yahan register karein: {{link}}",
+    "nativeTitle": "Mere saath ZippSalon join karein"
+  },
+  "rewards": {
+    "title": "Referral rewards",
+    "description": "Amounts aur totals latest backend data reflect karte hain.",
+    "earned": "Total rewards earned",
+    "credited": "Total rewards credited",
+    "backendNote": "Campaign eligibility meet hone ke baad backend rewards credit karta hai. Referral actions aapka wallet directly change nahi karte."
+  },
+  "apply": {
+    "title": "Referral code use karein",
+    "description": "Account par apply karne se pehle code validate karein.",
+    "placeholder": "Referral code enter karein",
+    "validate": "Code validate karein",
+    "apply": "Code apply karein",
+    "verified": "Referral code verified hai. Submit karne ke liye Apply code select karein."
+  },
+  "history": {
+    "title": "Referral history",
+    "description": "Aapke account ke recent referrals.",
+    "referral": "Referral",
+    "date": "Date",
+    "status": "Status",
+    "reward": "Reward",
+    "rewardStatus": "Reward status",
+    "empty": "Abhi koi referral record nahi hua. Start karne ke liye apna code share karein."
+  },
+  "messages": {
+    "codeReady": "Aapka referral code ready hai.",
+    "invalidCode": "Yeh referral code valid nahi hai.",
+    "codeValid": "Referral code valid hai.",
+    "codeApplied": "Referral code successfully apply ho gaya.",
+    "enterCode": "Continue karne ke liye referral code enter karein.",
+    "codeMissing": "Backend ne abhi {{field}} provide nahi kiya.",
+    "copied": "{{label}} copy ho gaya.",
+    "clipboardUnavailable": "Clipboard access nahi ho paya. Isse manually copy karein.",
+    "clipboardMissing": "Clipboard access available nahi hai.",
+    "shareRequirements": "Share karne se pehle referral code aur link required hain.",
+    "nativeShareUnavailable": "Is device par native sharing available nahi hai. WhatsApp use karein ya link copy karein.",
+    "shareFailed": "Yeh invitation share nahi ho paya."
+  },
+  "errors": {
+    "campaignInactive": "Referral campaign abhi available nahi hai.",
+    "codeInvalid": "Yeh referral code valid nahi hai.",
+    "codeUsed": "Yeh referral code pehle hi use ho chuka hai.",
+    "selfReferral": "Aap apna referral code khud use nahi kar sakte.",
+    "codeExpired": "Is referral code ki validity expire ho gayi hai.",
+    "limitReached": "Referral limit reach ho gayi hai.",
+    "network": "Network error. Connection check karke retry karein.",
+    "unauthorized": "Continue karne ke liye dobara sign in karein.",
+    "forbidden": "Aapko yeh referral action karne ki permission nahi hai.",
+    "notFound": "Referral information nahi mili.",
+    "badRequest": "Referral ki kuch information valid nahi hai. Check karke dobara try karein.",
+    "conflict": "Yeh referral code pehle use ho chuka hai ya apply nahi ho sakta.",
+    "server": "Referral service abhi available nahi hai. Dobara try karein.",
+    "generic": "Referral request complete nahi ho paya. Dobara try karein."
+  }
+}

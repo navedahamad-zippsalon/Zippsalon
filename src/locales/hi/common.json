@@ -1,0 +1,122 @@
+{
+  "language": "भाषा",
+  "language_changed": "भाषा सफलतापूर्वक बदल दी गई है।",
+  "language_sync_failed": "भाषा इस डिवाइस पर सेव है, लेकिन आपके खाते से सिंक नहीं हो सकी।",
+  "account": "खाता",
+  "account_email_unavailable": "ईमेल उपलब्ध नहीं है",
+  "account_menu": "खाता मेन्यू",
+  "administrator": "प्रशासक",
+  "salon_owner": "सैलून मालिक",
+  "staff_member": "स्टाफ सदस्य",
+  "admin_portal": {
+    "title": "प्रशासक पोर्टल",
+    "subtitle": "एक ही जगह से प्लेटफ़ॉर्म संचालन, सैलून और उपयोगकर्ताओं को प्रबंधित करें।"
+  },
+  "owner_portal": {
+    "title": "मालिक पोर्टल",
+    "subtitle": "अपने सैलून का संचालन, बुकिंग, स्टाफ और ग्राहकों को प्रबंधित करें।"
+  },
+  "staff_portal": {
+    "title": "स्टाफ पोर्टल",
+    "subtitle": "अपना काम, अपॉइंटमेंट और सैलून से जुड़े कार्य प्रबंधित करें।"
+  },
+  "loading": "लोड हो रहा है...",
+  "no_data": "कोई डेटा उपलब्ध नहीं है।",
+  "no_results": "कोई परिणाम नहीं मिला।",
+  "something_went_wrong": "कुछ गलत हो गया।",
+  "navigation_unavailable": "मेन्यू लोड नहीं हो सका।",
+  "try_again": "पुनः प्रयास करें",
+  "logout": "लॉग आउट",
+  "save": "सेव करें",
+  "save_changes": "बदलाव सेव करें",
+  "cancel": "रद्द करें",
+  "search": "खोजें",
+  "close": "बंद करें",
+  "error": "त्रुटि",
+  "success": "सफलता",
+  "add": "जोड़ें",
+  "edit": "संपादित करें",
+  "delete": "हटाएँ",
+  "update": "अपडेट करें",
+  "submit": "जमा करें",
+  "filter": "फ़िल्टर",
+  "reset": "रीसेट करें",
+  "apply": "लागू करें",
+  "download": "डाउनलोड करें",
+  "upload": "अपलोड करें",
+  "view_details": "विवरण देखें",
+  "no_records": "कोई रिकॉर्ड नहीं मिला।",
+  "select": "चुनें",
+  "all": "सभी",
+  "today": "आज",
+  "yesterday": "कल",
+  "this_week": "इस सप्ताह",
+  "this_month": "इस महीने",
+  "last_month": "पिछले महीने",
+  "custom_range": "कस्टम तारीख सीमा",
+  "setup": "सेटअप",
+  "complete": "पूरा",
+  "close_sidebar": "साइडबार बंद करें",
+  "open_sidebar": "साइडबार खोलें",
+  "notifications": "सूचनाएँ",
+  "light_mode": "लाइट मोड",
+  "dark_mode": "डार्क मोड",
+  "menu_item": "मेन्यू आइटम",
+  "dashboard_summary": {
+    "ariaLabel": "डैशबोर्ड सारांश",
+    "loading": "डैशबोर्ड सारांश लोड हो रहा है...",
+    "todaySummary": "आज का सारांश — {{date}}",
+    "todaySales": "आज की बिक्री",
+    "cashCollection": "नकद संग्रह",
+    "upiCollection": "यूपीआई संग्रह",
+    "appointments": "अपॉइंटमेंट",
+    "completedAppointments": "पूरे हुए",
+    "appointmentCount": {
+      "one": "{{count}} अपॉइंटमेंट",
+      "other": "{{count}} अपॉइंटमेंट"
+    },
+    "completedAppointmentCount": "{{count}} पूरे हुए",
+    "todaySalesBills": "आज की बिक्री • {{count}} बिल",
+    "invoiceCountUnavailable": "बुकिंग से अलग बिलों की संख्या उपलब्ध नहीं है।",
+    "greeting": {
+      "morning": "सुप्रभात, {{name}}",
+      "afternoon": "नमस्कार, {{name}}",
+      "evening": "शुभ संध्या, {{name}}",
+      "morningNoName": "सुप्रभात",
+      "afternoonNoName": "नमस्कार",
+      "eveningNoName": "शुभ संध्या"
+    },
+    "actions": {
+      "newBill": "नया बिल",
+      "newBillTitle": "बुकिंग का बिल बनाने या देखने के लिए बुकिंग खोलें",
+      "appointment": "अपॉइंटमेंट",
+      "newCustomer": "नया ग्राहक"
+    },
+    "metrics": {
+      "monthlySales": "इस महीने की बिक्री",
+      "selectedPeriodSales": "चुनी गई अवधि की बिक्री",
+      "salesComparisonPositive": "पिछले महीने की समान अवधि से {{percentage}}% अधिक",
+      "salesComparisonNegative": "पिछले महीने की समान अवधि से {{percentage}}% कम",
+      "salesComparisonUnavailable": "बिक्री की तुलना उपलब्ध नहीं है",
+      "noComparableSales": "पिछली अवधि की तुलना योग्य बिक्री नहीं है",
+      "monthlyExpenses": "इस महीने के खर्च",
+      "selectedPeriodExpenses": "चुनी गई अवधि के खर्च",
+      "recordedExpenses": "इस महीने के दर्ज खर्च",
+      "recordedExpensesSelectedPeriod": "चुनी गई अवधि के दर्ज खर्च",
+      "monthlyProfit": "मासिक अनुमानित लाभ",
+      "selectedPeriodProfit": "चुनी गई अवधि का अनुमानित लाभ",
+      "salesMinusExpenses": "बिक्री − खर्च",
+      "profitUnavailable": "लाभ का डेटा उपलब्ध नहीं है",
+      "totalCustomers": "कुल ग्राहक",
+      "inactiveCustomers": {
+        "one": "{{days}}+ दिनों से {{count}} ग्राहक ने विज़िट नहीं किया है",
+        "other": "{{days}}+ दिनों से {{count}} ग्राहकों ने विज़िट नहीं किया है"
+      },
+      "inactiveCustomersUnavailable": "निष्क्रिय ग्राहकों का डेटा उपलब्ध नहीं है"
+    },
+    "states": {
+      "error": "डैशबोर्ड सारांश लोड नहीं हो सका।",
+      "retry": "पुनः प्रयास करें"
+    }
+  }
+}

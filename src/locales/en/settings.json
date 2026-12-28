@@ -1,0 +1,18 @@
+{
+  "title": "Settings",
+  "description": "Manage your account preferences and salon details.",
+  "my_profile": "My Profile",
+  "password": "Password",
+  "salon_details": "Salon Details",
+  "language": "Language",
+  "language_localization": "Language & Localization",
+  "language_description": "Choose the language used across your account. Your choice is saved to your profile.",
+  "language_applies_to": "This preference is shared across your signed-in devices.",
+  "complete_profile": "Complete Your Profile",
+  "welcome_profile": "Welcome to Zippsalon! Before you can start using all features, please provide some basic details about your salon.",
+  "why_complete": "Why complete your profile?",
+  "profile_visibility": "Better visibility for customers",
+  "online_bookings": "Enable online bookings",
+  "business_reporting": "Accurate business reporting",
+  "lets_do_it": "Let's Do It"
+}

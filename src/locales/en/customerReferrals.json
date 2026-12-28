@@ -1,0 +1,86 @@
+{
+  "title": "Invite & Earn",
+  "subtitle": "Share your referral link and track eligible rewards.",
+  "refresh": "Refresh",
+  "loadingSummary": "Loading referral summary",
+  "loadingHistory": "Loading referral history",
+  "metrics": {
+    "invitations": "Total invitations",
+    "successful": "Successful referrals",
+    "pending": "Pending referrals",
+    "credited": "Rewards credited"
+  },
+  "invite": {
+    "title": "Invite your friends",
+    "description": "Your referral code and link are provided by ZippSalon.",
+    "code": "My referral code",
+    "link": "My referral link",
+    "copyCode": "Copy code",
+    "copyLink": "Copy link",
+    "missingCode": "No referral code is linked to your account yet.",
+    "generate": "Generate referral code",
+    "generating": "Generating…",
+    "friendReward": "Your friend gets",
+    "yourReward": "Your reward",
+    "eligibility": "Eligibility",
+    "whatsApp": "Share on WhatsApp",
+    "share": "Share invitation",
+    "shareMessage": "Join me on ZippSalon! Use my referral code {{code}} while registering. You may receive {{reward}} after meeting the referral eligibility conditions. Register here: {{link}}",
+    "nativeTitle": "Join me on ZippSalon"
+  },
+  "rewards": {
+    "title": "Referral rewards",
+    "description": "Amounts and totals reflect the latest backend data.",
+    "earned": "Total rewards earned",
+    "credited": "Total rewards credited",
+    "backendNote": "Rewards are credited by the backend after campaign eligibility is met. Referral actions do not change your wallet directly."
+  },
+  "apply": {
+    "title": "Use a referral code",
+    "description": "Validate a code before applying it to your account.",
+    "placeholder": "Enter referral code",
+    "validate": "Validate code",
+    "apply": "Apply code",
+    "verified": "Referral code verified. Select Apply code to submit it."
+  },
+  "history": {
+    "title": "Referral history",
+    "description": "Recent referrals returned for your account.",
+    "referral": "Referral",
+    "date": "Date",
+    "status": "Status",
+    "reward": "Reward",
+    "rewardStatus": "Reward status",
+    "empty": "No referrals have been recorded yet. Share your code to get started."
+  },
+  "messages": {
+    "codeReady": "Your referral code is ready.",
+    "invalidCode": "This referral code is invalid.",
+    "codeValid": "Referral code is valid.",
+    "codeApplied": "Referral code applied successfully.",
+    "enterCode": "Enter a referral code to continue.",
+    "codeMissing": "The backend has not provided a {{field}} yet.",
+    "copied": "{{label}} copied.",
+    "clipboardUnavailable": "Unable to access the clipboard. Please copy it manually.",
+    "clipboardMissing": "Clipboard access is unavailable.",
+    "shareRequirements": "A referral code and referral link are required before sharing.",
+    "nativeShareUnavailable": "Native sharing is unavailable on this device. Use WhatsApp or copy the link.",
+    "shareFailed": "Unable to share this invitation."
+  },
+  "errors": {
+    "campaignInactive": "The referral campaign is currently unavailable.",
+    "codeInvalid": "This referral code is invalid.",
+    "codeUsed": "This referral code has already been used.",
+    "selfReferral": "You cannot use your own referral code.",
+    "codeExpired": "This referral code has expired.",
+    "limitReached": "The referral limit has been reached.",
+    "network": "Network error. Please check your connection and try again.",
+    "unauthorized": "Please sign in again to continue.",
+    "forbidden": "You don't have permission to complete this referral action.",
+    "notFound": "Referral information could not be found.",
+    "badRequest": "Some referral information is invalid. Check your entry and try again.",
+    "conflict": "This referral code has already been used or cannot be applied.",
+    "server": "The referral service is temporarily unavailable. Please try again.",
+    "generic": "Unable to complete the referral request. Please try again."
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "language": "Language",
+  "language_changed": "Language changed successfully.",
+  "language_sync_failed": "Language is saved on this device, but could not be synced to your account.",
+  "account": "Account",
+  "account_email_unavailable": "No email available",
+  "account_menu": "Account menu",
+  "administrator": "Administrator",
+  "salon_owner": "Salon owner",
+  "staff_member": "Staff member",
+  "admin_portal": {
+    "title": "Admin Portal",
+    "subtitle": "Manage platform operations, salons and users from one place."
+  },
+  "owner_portal": {
+    "title": "Owner Portal",
+    "subtitle": "Manage your salon operations, bookings, staff and customers from one place."
+  },
+  "staff_portal": {
+    "title": "Staff Portal",
+    "subtitle": "Manage your work, appointments and salon tasks from one place."
+  },
+  "loading": "Loading...",
+  "no_data": "No data available.",
+  "no_results": "No results found.",
+  "something_went_wrong": "Something went wrong.",
+  "navigation_unavailable": "Navigation could not be loaded.",
+  "try_again": "Try again",
+  "logout": "Logout",
+  "save": "Save",
+  "save_changes": "Save changes",
+  "cancel": "Cancel",
+  "search": "Search",
+  "close": "Close",
+  "error": "Error",
+  "success": "Success",
+  "add": "Add",
+  "edit": "Edit",
+  "delete": "Delete",
+  "update": "Update",
+  "submit": "Submit",
+  "filter": "Filter",
+  "reset": "Reset",
+  "apply": "Apply",
+  "download": "Download",
+  "upload": "Upload",
+  "view_details": "View details",
+  "no_records": "No records found.",
+  "select": "Select",
+  "all": "All",
+  "today": "Today",
+  "yesterday": "Yesterday",
+  "this_week": "This week",
+  "this_month": "This month",
+  "last_month": "Last month",
+  "custom_range": "Custom range",
+  "setup": "Setup",
+  "complete": "Complete",
+  "close_sidebar": "Close sidebar",
+  "open_sidebar": "Open sidebar",
+  "notifications": "Notifications",
+  "light_mode": "Light mode",
+  "dark_mode": "Dark mode",
+  "menu_item": "Menu item",
+  "dashboard_summary": {
+    "ariaLabel": "Dashboard summary",
+    "loading": "Loading dashboard summary...",
+    "todaySummary": "Today's summary — {{date}}",
+    "todaySales": "Today's sales",
+    "cashCollection": "Cash collection",
+    "upiCollection": "UPI collection",
+    "appointments": "Appointments",
+    "completedAppointments": "Completed",
+    "appointmentCount": {
+      "one": "{{count}} appointment",
+      "other": "{{count}} appointments"
+    },
+    "completedAppointmentCount": "{{count}} done",
+    "todaySalesBills": "Today's sales • {{count}} bills",
+    "invoiceCountUnavailable": "Invoice count is not tracked separately from bookings.",
+    "greeting": {
+      "morning": "Good morning, {{name}}",
+      "afternoon": "Good afternoon, {{name}}",
+      "evening": "Good evening, {{name}}",
+      "morningNoName": "Good morning",
+      "afternoonNoName": "Good afternoon",
+      "eveningNoName": "Good evening"
+    },
+    "actions": {
+      "newBill": "New Bill",
+      "newBillTitle": "Open bookings to create or view an invoice for a booking",
+      "appointment": "Appointment",
+      "newCustomer": "New Customer"
+    },
+    "metrics": {
+      "monthlySales": "This month's sales",
+      "selectedPeriodSales": "Selected period's sales",
+      "salesComparisonPositive": "▲ {{percentage}}% vs last month (same days)",
+      "salesComparisonNegative": "▼ {{percentage}}% vs last month (same days)",
+      "salesComparisonUnavailable": "Sales comparison unavailable",
+      "noComparableSales": "No comparable prior-period sales",
+      "monthlyExpenses": "This month's expenses",
+      "selectedPeriodExpenses": "Selected period's expenses",
+      "recordedExpenses": "Recorded expenses this month",
+      "recordedExpensesSelectedPeriod": "Recorded expenses for the selected period",
+      "monthlyProfit": "Monthly profit (approx.)",
+      "selectedPeriodProfit": "Selected period's profit (approx.)",
+      "salesMinusExpenses": "Sales − expenses",
+      "profitUnavailable": "Profit data unavailable",
+      "totalCustomers": "Total customers",
+      "inactiveCustomers": {
+        "one": "{{count}} customer hasn't visited in {{days}}+ days",
+        "other": "{{count}} haven't visited in {{days}}+ days"
+      },
+      "inactiveCustomersUnavailable": "Inactive customer data unavailable"
+    },
+    "states": {
+      "error": "Unable to load dashboard summary.",
+      "retry": "Retry"
+    }
+  }
+}

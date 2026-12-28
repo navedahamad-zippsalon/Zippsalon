@@ -1,0 +1,254 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { Archive, Edit, Loader2, Package, Plus, Search, Warehouse } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Badge } from '@/components/ui/badge'
+import { inventoryService } from '@/services/inventory.service'
+import { useAuthStore } from '@/store/useAuthStore'
+import { adminService } from '@/services/admin.service'
+import { userService } from '@/services/user.service'
+import type { InventoryFilters, InventoryStats, InventoryStock, Product, ProductPayload, ProductVariant } from '@/types/inventory'
+import { EnhancedProductForm, EnhancedProductDetails, ProductCard } from '@/components/inventory'
+
+const money = (value: unknown) => `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const statsDefault: InventoryStats = { totalProducts: 0, activeProducts: 0, pendingListings: 0, totalVendors: 0, totalSalons: 0, totalStock: 0, lowStock: 0, outOfStock: 0 }
+const emptyVariant: ProductVariant = { name: '', sku: '', barcode: '', costPrice: 0, mrp: 0, sellingPrice: 0, stock: 0, reorderLevel: 0 }
+const emptyProduct: ProductPayload = { name: '', description: '', shortDescription: '', categoryId: '', brandId: '', productType: 'RETAIL', gstRate: 0, hsnCode: '', variants: [{ ...emptyVariant }], salonId: '', branchId: '', openingStock: 0, reorderLevel: 0, status: 'DRAFT' }
+
+type SalonOption = { id: string; name: string; city?: string; parentId?: string | null }
+
+function salonOptions(value: unknown): SalonOption[] {
+  const source = Array.isArray(value) ? value : (value as { salons?: unknown[]; items?: unknown[]; data?: unknown[] } | undefined)?.salons || (value as { items?: unknown[] } | undefined)?.items || (value as { data?: unknown[] } | undefined)?.data || []
+  return source.flatMap((item: any) => {
+    const salon = { ...item, parentId: item.parentId || item.parentSalonId || item.headOfficeId || null }
+    const branches = Array.isArray(item.branches) ? item.branches.map((branch: any) => ({ ...branch, parentId: branch.parentId || branch.parentSalonId || branch.headOfficeId || item.id })) : []
+    return [salon, ...branches]
+  }).filter((salon: SalonOption) => Boolean(salon.id && salon.name))
+}
+
+function productPayload(form: ProductPayload): ProductPayload {
+  return {
+    name: form.name.trim(),
+    description: form.description?.trim() || undefined,
+    shortDescription: form.shortDescription?.trim() || undefined,
+    categoryId: form.categoryId,
+    brandId: form.brandId || undefined,
+    productType: form.productType,
+    gstRate: Number(form.gstRate),
+    hsnCode: form.hsnCode?.trim() || undefined,
+    salonId: form.salonId,
+    branchId: form.branchId || undefined,
+    openingStock: Number(form.openingStock || 0),
+    reorderLevel: Number(form.reorderLevel || 0),
+    status: form.status,
+    variants: form.variants.map((variant) => ({
+      id: variant.id,
+      name: variant.name.trim(),
+      sku: variant.sku.trim(),
+      barcode: variant.barcode?.trim() || undefined,
+      costPrice: Number(variant.costPrice || 0),
+      mrp: Number(variant.mrp || 0),
+      sellingPrice: Number(variant.sellingPrice || 0),
+      stock: Number(variant.stock || 0),
+      reorderLevel: Number(variant.reorderLevel || 0),
+    })),
+  }
+}
+
+function ErrorText({ error }: { error: unknown }) {
+  const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message
+  return <p className="text-sm text-red-600">{message || 'Unable to load inventory data.'}</p>
+}
+
+export default function Inventory() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { user } = useAuthStore()
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [adminSalonFilter, setAdminSalonFilter] = useState('')
+  const [adminBranchFilter, setAdminBranchFilter] = useState('')
+  const [form, setForm] = useState<ProductPayload>(emptyProduct)
+  const [formError, setFormError] = useState('')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [salonSearch, setSalonSearch] = useState('')
+  const [branchSearch, setBranchSearch] = useState('')
+  const [brandName, setBrandName] = useState('')
+  const isDashboard = location.pathname === '/inventory'
+  const isForm = location.pathname.endsWith('/new') || location.pathname.endsWith('/edit')
+  const isDetails = /^\/inventory\/my-products\/[^/]+$/.test(location.pathname) || /^\/inventory\/products\/[^/]+$/.test(location.pathname)
+  const id = location.pathname.split('/').pop() || ''
+  const isAdminUser = user?.roles?.some((role) => ['ADMIN', 'SUPER_ADMIN'].includes(role)) ?? false
+  const isAdmin = isAdminUser && (location.pathname.startsWith('/inventory/products') || location.pathname.startsWith('/inventory/categories') || location.pathname.startsWith('/inventory/brands') || location.pathname.startsWith('/inventory/stock') || location.pathname.startsWith('/inventory/reports') || isDashboard)
+  const filters: InventoryFilters = { search, page, limit: 20, ...(isAdmin && { salonId: adminSalonFilter || undefined, branchId: adminBranchFilter || undefined }) }
+
+  const salonsQuery = useQuery({
+    queryKey: ['inventory-salons', isAdminUser, salonSearch],
+    queryFn: async () => isAdminUser
+      ? (await adminService.getAllSalons({ search: salonSearch, limit: 100 })).salons
+      : salonOptions(await userService.getAllMySalons()),
+    enabled: isForm || (isAdmin && ['/inventory/products', '/inventory/stock', '/inventory/reports'].includes(location.pathname)),
+  })
+  const selectedSalon = isForm ? form.salonId : adminSalonFilter
+  const branchesQuery = useQuery({
+    queryKey: ['inventory-branches', isAdminUser, selectedSalon, branchSearch],
+    queryFn: async () => {
+      if (isAdminUser) {
+        const result = await adminService.getAllSalons({ parentId: selectedSalon, search: branchSearch, limit: 100, filter: 'only_branches' })
+        return result.salons
+      }
+      const salons = salonOptions(await userService.getAllMySalons())
+      return salons.filter((salon: any) => salon.parentId === selectedSalon && salon.name.toLowerCase().includes(branchSearch.toLowerCase()))
+    },
+    enabled: (isForm || isAdmin) && Boolean(selectedSalon),
+  })
+
+  const productsQuery = useQuery({
+    queryKey: [isAdmin ? 'admin-products' : 'vendor-products', filters],
+    queryFn: () => isAdmin ? inventoryService.getAdminProducts(filters) : inventoryService.getVendorProducts(filters),
+    enabled: !isForm && !isDetails && !isDashboard,
+  })
+  const formCategoriesQuery = useQuery({
+    queryKey: ['inventory-categories'],
+    queryFn: () => inventoryService.getCategories(),
+    enabled: isForm,
+  })
+
+  const formBrandsQuery = useQuery({
+    queryKey: ['inventory-brands'],
+    queryFn: () => inventoryService.getBrands(),
+    enabled: isForm,
+  })
+  const isEdit = location.pathname.endsWith('/edit')
+  const detailQuery = useQuery({ queryKey: ['vendor-product', id], queryFn: () => isAdmin ? inventoryService.getAdminProduct(id) : inventoryService.getVendorProduct(id), enabled: (isDetails || isEdit) && Boolean(id) })
+  const statsQuery = useQuery({
+    queryKey: ['inventory-salon-stats', isAdminUser],
+    queryFn: isAdminUser ? inventoryService.getSalonProductStats : inventoryService.getVendorProductStats,
+    enabled: isDashboard,
+  })
+  const stockQuery = useQuery({
+    queryKey: ['inventory-stock', filters],
+    queryFn: () => isAdmin ? inventoryService.getSalonStock(filters) : inventoryService.getVendorStock(filters),
+    enabled: location.pathname === '/inventory/stock',
+  })
+
+  const categoriesQuery = useQuery({
+    queryKey: ['inventory-categories'],
+    queryFn: () => inventoryService.getCategories(),
+    enabled: location.pathname === '/inventory/categories',
+  })
+
+  const brandsQuery = useQuery({
+    queryKey: ['inventory-brands'],
+    queryFn: () => inventoryService.getBrands(),
+    enabled: location.pathname === '/inventory/brands',
+  })
+
+  const reportQuery = useQuery({
+    queryKey: ['inventory-salon-vendor-stats'],
+    queryFn: () => inventoryService.getSalonVendorProductStats(),
+    enabled: location.pathname === '/inventory/reports',
+  })
+
+  const saveMutation = useMutation({
+    mutationFn: async (payload: ProductPayload) => {
+      const cleanedPayload = productPayload(payload)
+      const normalizedBrandName = brandName.trim()
+      if (normalizedBrandName) {
+        const matchingBrand = (formBrandsQuery.data || []).find((brand) => brand.name.trim().toLowerCase() === normalizedBrandName.toLowerCase())
+        cleanedPayload.brandId = matchingBrand?.id || (await inventoryService.createBrand({ name: normalizedBrandName, isActive: true })).id
+      } else {
+        cleanedPayload.brandId = undefined
+      }
+      return editingId ? inventoryService.updateVendorProduct(editingId, cleanedPayload) : inventoryService.createVendorProduct(cleanedPayload)
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['vendor-products'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-products'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory-stock'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory-salon-stats'] }),
+      ])
+      toast.success(editingId ? 'Product updated successfully.' : 'Product created successfully.')
+      setBrandName('')
+      navigate('/inventory/my-products', { replace: true })
+    },
+    onError: (error: unknown) => setFormError((error as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Unable to save product.'),
+  })
+  const deleteMutation = useMutation({ mutationFn: inventoryService.deleteVendorProduct, onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['vendor-products'] }); toast.success('Product archived.'); }, onError: (error: unknown) => toast.error((error as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Unable to archive product.') })
+
+  const productRows = useMemo(() => {
+    const result = productsQuery.data as { data?: Product[]; meta?: { total?: number } } | undefined
+    return (result?.data || []).map((product) => ({ ...product, variants: product.variants || [] }))
+  }, [productsQuery.data])
+
+  useEffect(() => {
+    const product = detailQuery.data as Product | undefined
+    if (isEdit && product) {
+      setEditingId(product.id)
+      setBrandName(product.brand?.name || '')
+      setForm({ ...emptyProduct, ...product, categoryId: product.category?.id || '', brandId: product.brand?.id || '', salonId: product.salon?.id || '', variants: product.variants || [{ ...emptyVariant }] })
+    }
+  }, [detailQuery.data, isEdit])
+
+  if (isForm) return <EnhancedProductForm form={form} setForm={setForm} error={formError || (formCategoriesQuery.error ? 'Unable to load categories. Please try again.' : '')} categories={formCategoriesQuery.data || []} brands={formBrandsQuery.data || []} brandName={brandName} setBrandName={setBrandName} salons={salonOptions(salonsQuery.data).filter((salon) => !salon.parentId && salon.name.toLowerCase().includes(salonSearch.toLowerCase()))} branches={salonOptions(branchesQuery.data)} salonSearch={salonSearch} branchSearch={branchSearch} setSalonSearch={setSalonSearch} setBranchSearch={setBranchSearch} saving={saveMutation.isPending} onSubmit={() => { const error = validate(form); setFormError(error); if (!error) saveMutation.mutate(form) }} onBack={() => navigate('/inventory/my-products')} isEditing={!!editingId} />
+  if (isDetails) return <EnhancedProductDetails product={detailQuery.data as Product | undefined} loading={detailQuery.isLoading} error={Boolean(detailQuery.error)} onEdit={() => navigate(`/inventory/my-products/${id}/edit`)} onBack={() => navigate('/inventory/my-products')} onStatusChange={() => queryClient.invalidateQueries({ queryKey: ['vendor-product', id] })} onDelete={() => navigate('/inventory/my-products', { replace: true })} />
+  if (isDashboard) return <InventoryDashboard stats={(statsQuery.data as InventoryStats | undefined) || statsDefault} loading={statsQuery.isLoading} error={Boolean(statsQuery.error)} />
+  if (location.pathname === '/inventory/categories') return <SimpleResources title="Categories" items={(categoriesQuery.data || []).map((item) => item.name)} loading={categoriesQuery.isLoading} error={Boolean(categoriesQuery.error)} />
+  if (location.pathname === '/inventory/brands') return <SimpleResources title="Brands" items={(brandsQuery.data || []).map((item) => item.name)} loading={brandsQuery.isLoading} error={Boolean(brandsQuery.error)} />
+  const adminFilters = isAdmin ? <InventoryLocationFilters salons={salonOptions(salonsQuery.data).filter((salon) => !salon.parentId)} branches={salonOptions(branchesQuery.data)} salonId={adminSalonFilter} branchId={adminBranchFilter} setSalonId={(value) => { setAdminSalonFilter(value); setAdminBranchFilter(''); setPage(1) }} setBranchId={(value) => { setAdminBranchFilter(value); setPage(1) }} /> : null
+  if (location.pathname === '/inventory/reports') return <div className="p-8 max-w-7xl mx-auto space-y-6">{adminFilters}<SimpleStats title="Salon / Vendor Product Statistics" data={reportQuery.data} loading={reportQuery.isLoading} error={Boolean(reportQuery.error)} /></div>
+  if (location.pathname === '/inventory/stock') return <div className="p-8 max-w-7xl mx-auto space-y-6">{adminFilters}<StockPage stock={(stockQuery.data as InventoryStock[] | undefined) || []} loading={stockQuery.isLoading} error={Boolean(stockQuery.error)} /></div>
+  return <ProductList admin={isAdmin} filters={adminFilters} products={productRows} loading={productsQuery.isLoading} error={Boolean(productsQuery.error)} search={search} page={page} total={(productsQuery.data as { meta?: { total?: number } } | undefined)?.meta?.total || 0} setSearch={(value) => { setSearch(value); setPage(1) }} setPage={setPage} onAdd={() => { setEditingId(null); setBrandName(''); setForm({ ...emptyProduct, variants: [{ ...emptyVariant }] }); navigate('/inventory/my-products/new') }} onEdit={(product) => { setEditingId(product.id); setBrandName(product.brand?.name || ''); setForm({ ...emptyProduct, ...product, categoryId: product.category?.id || '', brandId: product.brand?.id || '', salonId: product.salon?.id || '', variants: product.variants }); navigate(`/inventory/my-products/${product.id}/edit`) }} onView={(product) => navigate(`/inventory/my-products/${product.id}`)} onDelete={(product) => deleteMutation.mutate(product.id)} />
+}
+
+function validate(form: ProductPayload) {
+  if (!form.name.trim()) return 'Product name is required.'
+  if (!form.productType) return 'Product type is required.'
+  if (!form.categoryId) return 'Category is required.'
+  if (form.gstRate < 0 || form.gstRate > 100) return 'GST rate must be between 0 and 100.'
+  if (!form.salonId) return 'Salon is required.'
+  const skus = new Set<string>()
+  for (const variant of form.variants) {
+    if (!variant.sku.trim()) return 'SKU is required.'
+    if (skus.has(variant.sku.trim().toLowerCase())) return 'Duplicate SKU not allowed.'
+    skus.add(variant.sku.trim().toLowerCase())
+    if (variant.sellingPrice < 0) return 'Selling price must be >= 0.'
+  }
+  return ''
+}
+
+function InventoryLocationFilters(props: { salons: SalonOption[]; branches: SalonOption[]; salonId: string; branchId: string; setSalonId: (value: string) => void; setBranchId: (value: string) => void }) {
+  return <div className="flex flex-wrap gap-3"><select className="h-10 rounded-md border bg-background px-3" value={props.salonId} onChange={(event) => props.setSalonId(event.target.value)}><option value="">All salons</option>{props.salons.map((salon) => <option key={salon.id} value={salon.id}>{salon.name}</option>)}</select><select className="h-10 rounded-md border bg-background px-3 disabled:opacity-50" value={props.branchId} onChange={(event) => props.setBranchId(event.target.value)} disabled={!props.salonId}><option value="">All branches</option>{props.branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></div>
+}
+
+function ProductList(props: { admin: boolean; filters?: React.ReactNode; products: Product[]; loading: boolean; error: boolean; search: string; page: number; total: number; setSearch: (value: string) => void; setPage: (page: number) => void; onAdd: () => void; onEdit: (product: Product) => void; onView: (product: Product) => void; onDelete: (product: Product) => void }) {
+  return <div className="p-8 max-w-7xl mx-auto space-y-6"><div className="flex items-center justify-between"><div><h1 className="text-3xl font-bold">{props.admin ? 'All Inventory Products' : 'My Products'}</h1><p className="text-muted-foreground mt-1">Manage products, variants, GST and stock.</p></div>{!props.admin && <Button onClick={props.onAdd}><Plus className="h-4 w-4 mr-2" /> Add Product</Button>}</div><div className="flex gap-3"><div className="relative max-w-md flex-1"><Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><Input className="pl-9" placeholder="Search product / SKU / barcode" value={props.search} onChange={(event) => props.setSearch(event.target.value)} /></div></div>{props.filters}{props.error && <ErrorText error={props.error} />}{props.loading ? <div className="h-48 flex items-center justify-center"><Loader2 className="animate-spin" /></div> : props.products.length === 0 ? <div className="border border-dashed rounded-xl p-12 text-center text-muted-foreground">No products found.</div> : <div className="overflow-x-auto border rounded-xl"><table className="w-full text-sm"><thead className="bg-muted/30"><tr>{['Product', 'SKU', 'Variant', 'Category', 'Brand', 'Price', 'Stock', 'GST', 'Status', 'Actions'].map((head) => <th key={head} className="p-3 text-left font-semibold">{head}</th>)}</tr></thead><tbody>{props.products.map((product) => product.variants.map((variant) => <tr key={`${product.id}-${variant.id || variant.sku}`} className="border-t"><td className="p-3 font-semibold">{product.name}</td><td className="p-3">{variant.sku}</td><td className="p-3">{variant.name}</td><td className="p-3">{product.category?.name || '-'}</td><td className="p-3">{product.brand?.name || '-'}</td><td className="p-3">{money(variant.sellingPrice)}</td><td className="p-3">{variant.stock ?? 0}</td><td className="p-3">{product.gstRate}%</td><td className="p-3"><Badge>{product.listingStatus || product.status}</Badge></td><td className="p-3"><div className="flex gap-1"><Button variant="ghost" size="icon" title="View" onClick={() => props.onView(product)}><Package className="h-4 w-4" /></Button>{!props.admin && <><Button variant="ghost" size="icon" title="Edit" onClick={() => props.onEdit(product)}><Edit className="h-4 w-4" /></Button><Button variant="ghost" size="icon" title="Archive" onClick={() => props.onDelete(product)}><Archive className="h-4 w-4" /></Button></>}</div></td></tr>))}</tbody></table></div>}<div className="flex items-center justify-between text-sm text-muted-foreground"><span>Showing {props.total ? (props.page - 1) * 20 + 1 : 0}-{Math.min(props.page * 20, props.total)} of {props.total}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={props.page === 1} onClick={() => props.setPage(props.page - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={props.page * 20 >= props.total} onClick={() => props.setPage(props.page + 1)}>Next</Button></div></div></div>
+}
+
+type InventoryFormProps = { form: ProductPayload; setForm: React.Dispatch<React.SetStateAction<ProductPayload>>; error: string; categories: { id: string; name: string }[]; brands: { id: string; name: string }[]; brandName: string; setBrandName: (value: string) => void; salons: { id: string; name: string; city?: string; parentId?: string | null }[]; branches: { id: string; name: string; city?: string; parentId?: string | null }[]; salonSearch: string; branchSearch: string; setSalonSearch: (value: string) => void; setBranchSearch: (value: string) => void; saving: boolean; onSubmit: () => void; onBack: () => void }
+
+// @ts-ignore - ProductForm kept for backward compatibility, use EnhancedProductForm instead
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+function ProductForm(props: InventoryFormProps) {
+  const update = (field: keyof ProductPayload, value: unknown) => props.setForm((current) => ({ ...current, [field]: value }))
+  const updateVariant = (index: number, field: keyof ProductVariant, value: unknown) => props.setForm((current) => ({ ...current, variants: current.variants.map((variant, variantIndex) => variantIndex === index ? { ...variant, [field]: value } : variant) }))
+  return <div className="p-8 max-w-5xl mx-auto space-y-6"><div className="flex items-center justify-between"><div><h1 className="text-3xl font-bold">{props.form.name ? 'Edit Product' : 'Add Product'}</h1><p className="text-muted-foreground mt-1">Create a salon product with variants and tax information.</p></div><Button variant="outline" onClick={props.onBack}>Back</Button></div>{props.error && <p className="rounded-md bg-red-50 p-3 text-sm text-red-700">{props.error}</p>}<section className="border rounded-xl p-6 space-y-4"><h2 className="text-lg font-semibold">Basic Information</h2><div className="grid gap-4 md:grid-cols-2"><label className="space-y-1">Product Name *<Input value={props.form.name} onChange={(e) => update('name', e.target.value)} /></label><label className="space-y-1">Product Type *<select className="h-10 w-full rounded-md border bg-background px-3" value={props.form.productType} onChange={(e) => update('productType', e.target.value)}><option value="RETAIL">Retail</option><option value="CONSUMABLE">Consumable</option><option value="PROFESSIONAL">Professional</option><option value="SERVICE_PRODUCT">Service Product</option><option value="OTHER">Other</option></select></label><label className="space-y-1">Category *<select className="h-10 w-full rounded-md border bg-background px-3" value={props.form.categoryId} onChange={(e) => update('categoryId', e.target.value)}><option value="">Select category</option>{props.categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><label className="space-y-1">Brand<Input list="inventory-brands" placeholder="Enter a brand name" value={props.brandName} onChange={(e) => props.setBrandName(e.target.value)} /><datalist id="inventory-brands">{props.brands.map((brand) => <option key={brand.id} value={brand.name} />)}</datalist></label></div><label className="block space-y-1">Description<textarea className="min-h-24 w-full rounded-md border bg-background p-3" value={props.form.description} onChange={(e) => update('description', e.target.value)} /></label><div className="grid gap-4 md:grid-cols-2"><label className="space-y-1">GST Rate *<Input type="number" min="0" max="100" value={props.form.gstRate} onChange={(e) => update('gstRate', Number(e.target.value))} /></label><label className="space-y-1">HSN Code<Input value={props.form.hsnCode} onChange={(e) => update('hsnCode', e.target.value)} /></label></div></section><section className="border rounded-xl p-6 space-y-4"><h2 className="text-lg font-semibold">Product Listing</h2><div className="grid gap-4 md:grid-cols-2"><label className="space-y-1">Search Salon *<Input placeholder="Search your main salon by name or city" value={props.salonSearch} onChange={(e) => props.setSalonSearch(e.target.value)} /><select className="h-10 w-full rounded-md border bg-background px-3" value={props.form.salonId} onChange={(e) => props.setForm((current) => ({ ...current, salonId: e.target.value, branchId: '' }))}><option value="">Select main salon</option>{props.salons.map((salon) => <option key={salon.id} value={salon.id}>{salon.name}{salon.city ? ` - ${salon.city}` : ''}</option>)}</select></label><label className="space-y-1">Search Branch<Input placeholder={props.form.salonId ? 'Search available branch by name' : 'Select a main salon first'} value={props.branchSearch} onChange={(e) => props.setBranchSearch(e.target.value)} disabled={!props.form.salonId} /><select className="h-10 w-full rounded-md border bg-background px-3" value={props.form.branchId || ''} onChange={(e) => update('branchId', e.target.value)} disabled={!props.form.salonId || props.branches.length === 0}><option value="">{props.branches.length ? 'Salon-level listing' : 'No branches available'}</option>{props.branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}{branch.city ? ` - ${branch.city}` : ''}</option>)}</select></label></div></section><section className="border rounded-xl p-6 space-y-4"><div className="flex items-center justify-between"><div><h2 className="text-lg font-semibold">Product Variants</h2><p className="text-sm text-muted-foreground">Variant name is optional; SKU and selling price are required.</p></div><Button type="button" variant="outline" onClick={() => props.setForm((current) => ({ ...current, variants: [...current.variants, { ...emptyVariant }] }))}><Plus className="h-4 w-4 mr-2" /> Add Variant</Button></div>{props.form.variants.map((variant, index) => <div className="grid gap-3 border-t pt-4 md:grid-cols-4" key={index}><label className="space-y-1">Variant Name<Input placeholder="Default Variant (optional)" value={variant.name} onChange={(e) => updateVariant(index, 'name', e.target.value)} /></label><label className="space-y-1">SKU *<Input value={variant.sku} onChange={(e) => updateVariant(index, 'sku', e.target.value)} /></label><label className="space-y-1">Barcode<Input value={variant.barcode || ''} onChange={(e) => updateVariant(index, 'barcode', e.target.value)} /></label><label className="space-y-1">Selling Price *<Input type="number" min="0" value={variant.sellingPrice} onChange={(e) => updateVariant(index, 'sellingPrice', Number(e.target.value))} /></label><label className="space-y-1">Cost Price<Input type="number" min="0" value={variant.costPrice} onChange={(e) => updateVariant(index, 'costPrice', Number(e.target.value))} /></label><label className="space-y-1">MRP<Input type="number" min="0" value={variant.mrp} onChange={(e) => updateVariant(index, 'mrp', Number(e.target.value))} /></label><label className="space-y-1">Opening Stock<Input type="number" min="0" value={variant.stock || 0} onChange={(e) => updateVariant(index, 'stock', Number(e.target.value))} /></label><label className="space-y-1">Reorder Level<Input type="number" min="0" value={variant.reorderLevel || 0} onChange={(e) => updateVariant(index, 'reorderLevel', Number(e.target.value))} /></label>{props.form.variants.length > 1 && <Button type="button" variant="ghost" className="text-red-600" onClick={() => props.setForm((current) => ({ ...current, variants: current.variants.filter((_, variantIndex) => variantIndex !== index) }))}>Remove Variant</Button>}</div>)}</section><Button className="w-full md:w-auto" onClick={props.onSubmit} disabled={props.saving}>{props.saving ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Saving...</> : 'Save Product'}</Button></div>
+}
+
+// @ts-ignore - ProductDetails kept for backward compatibility, use EnhancedProductDetails instead
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+function ProductDetails(props: { product?: Product; loading: boolean; error: unknown; onEdit: () => void; onBack: () => void }) { if (props.loading) return <div className="p-8"><Loader2 className="animate-spin" /></div>; if (props.error || !props.product) return <div className="p-8"><ErrorText error={props.error} /></div>; const product = props.product; return <div className="p-8 max-w-5xl mx-auto space-y-6"><Button variant="outline" onClick={props.onBack}>Back</Button><div><h1 className="text-3xl font-bold">{product.name}</h1><p className="text-muted-foreground">{product.description || 'No description.'}</p></div><div className="grid gap-4 md:grid-cols-4">{[['GST', `${product.gstRate}%`], ['HSN', product.hsnCode || '-'], ['Status', product.listingStatus || product.status], ['Salon', product.salon?.name || '-']].map(([label, value]) => <div key={label} className="border rounded-xl p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="font-semibold mt-1">{value}</p></div>)}</div><div className="border rounded-xl p-6"><h2 className="font-semibold mb-4">Variants</h2>{product.variants.map((variant) => <div key={variant.id || variant.sku} className="flex justify-between border-t py-3"><span>{variant.name || 'Default Variant'} <small className="text-muted-foreground">{variant.sku}</small></span><span>{money(variant.sellingPrice)} · Stock {variant.stock ?? 0}</span></div>)}</div><Button onClick={props.onEdit}><Edit className="h-4 w-4 mr-2" />Edit Product</Button></div> }
+
+function InventoryDashboard({ stats, loading, error }: { stats: InventoryStats; loading: boolean; error: boolean }) { return <div className="p-8 max-w-7xl mx-auto space-y-6"><h1 className="text-3xl font-bold">Inventory Dashboard</h1>{error && <ErrorText error={error} />}{loading ? <Loader2 className="animate-spin" /> : <div className="grid grid-cols-2 gap-4 md:grid-cols-4">{Object.entries(stats).map(([label, value]) => <div className="border rounded-xl p-5" key={label}><p className="text-sm text-muted-foreground capitalize">{label.replace(/([A-Z])/g, ' $1')}</p><p className="text-2xl font-bold mt-2">{String(value)}</p></div>)}</div>}</div> }
+
+function StockPage({ stock, loading, error }: { stock: InventoryStock[]; loading: boolean; error: boolean }) { return <div className="p-8 max-w-7xl mx-auto space-y-6"><h1 className="text-3xl font-bold flex items-center gap-2"><Warehouse className="h-7 w-7" />Stock</h1>{error && <ErrorText error={error} />}{loading ? <Loader2 className="animate-spin" /> : stock.length === 0 ? <div className="border border-dashed rounded-xl p-12 text-center text-muted-foreground">No inventory available.</div> : <div className="border rounded-xl overflow-x-auto"><table className="w-full text-sm"><thead className="bg-muted/30"><tr><th className="p-3 text-left">Product</th><th className="p-3 text-left">Quantity</th><th className="p-3 text-left">Available</th><th className="p-3 text-left">Status</th></tr></thead><tbody>{stock.map((item) => <tr className="border-t" key={item.id}><td className="p-3">{item.product?.name || item.variant?.name || '-'}</td><td className="p-3">{item.quantity}</td><td className="p-3">{item.available ?? item.quantity}</td><td className="p-3"><Badge>{item.status || 'IN STOCK'}</Badge></td></tr>)}</tbody></table></div>}</div> }
+
+function SimpleResources({ title, items, loading, error }: { title: string; items: string[]; loading: boolean; error: boolean }) { return <div className="p-8 max-w-5xl mx-auto space-y-6"><h1 className="text-3xl font-bold">{title}</h1>{error && <ErrorText error={error} />}{loading ? <Loader2 className="animate-spin" /> : items.length === 0 ? <div className="border border-dashed rounded-xl p-12 text-center text-muted-foreground">No {title.toLowerCase()} found.</div> : <div className="border rounded-xl divide-y">{items.map((item) => <div className="p-4" key={item}>{item}</div>)}</div>}</div> }
+
+function SimpleStats({ title, data, loading, error }: { title: string; data: unknown; loading: boolean; error: boolean }) { const rows = Array.isArray(data) ? data : Object.entries((data || {}) as Record<string, unknown>).map(([label, value]) => ({ label, value })); return <div className="p-8 max-w-7xl mx-auto space-y-6"><h1 className="text-3xl font-bold">{title}</h1>{error && <ErrorText error={error} />}{loading ? <Loader2 className="animate-spin" /> : <div className="border rounded-xl overflow-x-auto"><table className="w-full text-sm"><thead className="bg-muted/30"><tr><th className="p-3 text-left">Salon / Vendor</th><th className="p-3 text-left">Products</th></tr></thead><tbody>{rows.length === 0 ? <tr><td className="p-6 text-center text-muted-foreground" colSpan={2}>No statistics found.</td></tr> : rows.map((row, index) => <tr className="border-t" key={index}><td className="p-3">{String((row as Record<string, unknown>).label || (row as Record<string, unknown>).salonName || '-')}</td><td className="p-3">{String((row as Record<string, unknown>).value || (row as Record<string, unknown>).totalProducts || 0)}</td></tr>)}</tbody></table></div>}</div> }
+

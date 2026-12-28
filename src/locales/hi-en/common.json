@@ -1,0 +1,122 @@
+{
+  "language": "Language",
+  "language_changed": "Language successfully change ho gayi hai.",
+  "language_sync_failed": "Language is device par save hai, par account se sync nahi ho paayi.",
+  "account": "Account",
+  "account_email_unavailable": "Email available nahi hai",
+  "account_menu": "Account menu",
+  "administrator": "Administrator",
+  "salon_owner": "Salon Owner",
+  "staff_member": "Staff Member",
+  "admin_portal": {
+    "title": "Admin Portal",
+    "subtitle": "Platform operations, salons aur users ko ek hi jagah se manage karein."
+  },
+  "owner_portal": {
+    "title": "Owner Portal",
+    "subtitle": "Apne salon operations, bookings, staff aur customers ko manage karein."
+  },
+  "staff_portal": {
+    "title": "Staff Portal",
+    "subtitle": "Apna kaam, appointments aur salon tasks manage karein."
+  },
+  "loading": "Load ho raha hai...",
+  "no_data": "Abhi koi data available nahi hai.",
+  "no_results": "Koi result nahi mila.",
+  "something_went_wrong": "Kuch galat ho gaya.",
+  "navigation_unavailable": "Navigation load nahi ho paaya.",
+  "try_again": "Dobara try karein",
+  "logout": "Logout",
+  "save": "Save karein",
+  "save_changes": "Changes save karein",
+  "cancel": "Cancel Karein",
+  "search": "Search karein",
+  "close": "Close Karein",
+  "error": "Error",
+  "success": "Success ho gaya",
+  "add": "Add Karein",
+  "edit": "Edit Karein",
+  "delete": "Delete Karein",
+  "update": "Update Karein",
+  "submit": "Submit Karein",
+  "filter": "Filter Karein",
+  "reset": "Reset Karein",
+  "apply": "Apply Karein",
+  "download": "Download Karein",
+  "upload": "Upload Karein",
+  "view_details": "Details Dekhein",
+  "no_records": "Koi record nahi mila.",
+  "select": "Select Karein",
+  "all": "Sabhi",
+  "today": "Aaj",
+  "yesterday": "Kal",
+  "this_week": "Is hafte",
+  "this_month": "Is mahine",
+  "last_month": "Pichhle mahine",
+  "custom_range": "Custom date range",
+  "setup": "Setup",
+  "complete": "Complete",
+  "close_sidebar": "Sidebar band karein",
+  "open_sidebar": "Sidebar kholein",
+  "notifications": "Notifications",
+  "light_mode": "Light mode",
+  "dark_mode": "Dark mode",
+  "menu_item": "Menu item",
+  "dashboard_summary": {
+    "ariaLabel": "Dashboard summary",
+    "loading": "Dashboard summary load ho raha hai...",
+    "todaySummary": "Aaj ka summary — {{date}}",
+    "todaySales": "Aaj ki sales",
+    "cashCollection": "Cash collection",
+    "upiCollection": "UPI collection",
+    "appointments": "Appointments",
+    "completedAppointments": "Complete hue",
+    "appointmentCount": {
+      "one": "{{count}} appointment",
+      "other": "{{count}} appointments"
+    },
+    "completedAppointmentCount": "{{count}} complete hue",
+    "todaySalesBills": "Aaj ki sales • {{count}} bills",
+    "invoiceCountUnavailable": "Bookings se alag bill count track nahi hota hai.",
+    "greeting": {
+      "morning": "Good morning, {{name}}",
+      "afternoon": "Namaste, {{name}}",
+      "evening": "Good evening, {{name}}",
+      "morningNoName": "Good morning",
+      "afternoonNoName": "Namaste",
+      "eveningNoName": "Good evening"
+    },
+    "actions": {
+      "newBill": "Naya Bill",
+      "newBillTitle": "Booking ka bill banane ya dekhne ke liye bookings kholein",
+      "appointment": "Appointment",
+      "newCustomer": "Naya Customer"
+    },
+    "metrics": {
+      "monthlySales": "Is mahine ki sales",
+      "selectedPeriodSales": "Selected period ki sales",
+      "salesComparisonPositive": "Pichhle mahine ki same period se {{percentage}}% zyada",
+      "salesComparisonNegative": "Pichhle mahine ki same period se {{percentage}}% kam",
+      "salesComparisonUnavailable": "Sales comparison available nahi hai",
+      "noComparableSales": "Pichhli period ki comparable sales nahi hain",
+      "monthlyExpenses": "Is mahine ke expenses",
+      "selectedPeriodExpenses": "Selected period ke expenses",
+      "recordedExpenses": "Is mahine ke recorded expenses",
+      "recordedExpensesSelectedPeriod": "Selected period ke recorded expenses",
+      "monthlyProfit": "Monthly estimated profit",
+      "selectedPeriodProfit": "Selected period ka estimated profit",
+      "salesMinusExpenses": "Sales − expenses",
+      "profitUnavailable": "Profit data available nahi hai",
+      "totalCustomers": "Total customers",
+      "inactiveCustomers": {
+        "one": "{{days}}+ din se {{count}} customer ne visit nahi kiya hai",
+        "other": "{{days}}+ din se {{count}} customers ne visit nahi kiya hai"
+      },
+      "inactiveCustomersUnavailable": "Inactive customer data available nahi hai"
+    },
+    "states": {
+      "error": "Dashboard summary load nahi ho saka.",
+      "retry": "Dobara try karein"
+    }
+  }
+}
