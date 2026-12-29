@@ -1,24 +1,17 @@
-# Backup files
-*.zip
-*.rar
-*.7z
-
-# Dependencies
-node_modules/
-
-# Environment
+node_modules
+# Keep environment variables out of version control
 .env
-.env.*
-!.env.example
 
-# Build files
-dist/
-build/
+/generated/prisma
 
-# Logs
-*.log
-
-# Prisma
-node_modules/.prisma/
-# Backup ZIP files
-*.zip
+/prisma/seed-permissions.js
+/prisma/seed-masters.js
+/tests/*
+!/tests/founder-finance.test.js
+!/tests/founder-analytics.test.js
+!/tests/founder-calendar.test.js
+!/tests/sales-analytics.test.js
+!/tests/qc-role.test.js
+!/tests/qc-workflow.test.js
+!/tests/qc-workflow.spec.js
+!/tests/setup.js
