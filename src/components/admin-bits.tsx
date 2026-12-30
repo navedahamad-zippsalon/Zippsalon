@@ -1,0 +1,3 @@
+import { fmtDate } from "@/lib/queries";
+export const show = (k: string, v: unknown) => (typeof v === "boolean" ? (v ? "Yes" : "No") : /At$/.test(k) && v ? fmtDate(String(v)) : Array.isArray(v) ? v.join(", ") : k === "type" || k === "source" || k === "kind" ? String(v).replace(/[_-]/g, " ").replace(/^./, (c) => c.toUpperCase()) : String(v ?? ""));
+export const Status = ({ v }: { v: string }) => <span className={`inline-block rounded px-2.5 py-0.5 text-sm font-semibold ${["New", "Applied"].includes(v) ? "bg-[#ffefc9] text-[#6b4504]" : ["Approved", "Selected", "Won", "Completed", "Resolved"].includes(v) ? "bg-[#d9f2e3] text-[#0d5a30]" : ["Rejected", "Lost", "Spam", "Declined"].includes(v) ? "bg-[#e9ecf2] text-[#4a5670]" : "bg-[#dde8ff] text-[#1b409c]"}`}>{v}</span>;

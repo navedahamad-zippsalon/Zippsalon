@@ -1,0 +1,4 @@
+import Link from "next/link";
+export default function NotFound() {
+  return <section className="bg-mist"><div className="wrap py-20 lg:py-32"><h1 className="h-xl max-w-[11em] text-navy">We could not find that page</h1><p className="lede mt-5 text-slate">It may have moved, or the position may have closed. Search the website or start from one of these.</p><form action="/search" role="search" className="mt-8 flex max-w-xl gap-2"><label htmlFor="nf" className="sr-only">Search the website</label><input id="nf" name="q" type="search" className="input" /><button className="btn btn-blue">Search</button></form><p className="mt-8 flex flex-wrap gap-x-6 gap-y-2"><Link href="/" className="link">Home</Link><Link href="/solutions/velora-one" className="link">Solutions</Link><Link href="/careers/jobs" className="link">Open positions</Link><Link href="/sitemap" className="link">Sitemap</Link></p></div></section>;
+}
