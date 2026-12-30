@@ -15,7 +15,8 @@ const csp = [
 const config: NextConfig = {
   poweredByHeader: false,
   serverExternalPackages: ["@electric-sql/pglite", "pg", "nodemailer"],
-  experimental: { serverActions: { bodySizeLimit: "7mb" } },
+  // Worker threads: Hostinger's build sandbox refuses the loopback TCP connections used by child-process workers.
+  experimental: { serverActions: { bodySizeLimit: "7mb" }, turbopackPluginRuntimeStrategy: "workerThreads" },
   turbopack: { root: import.meta.dirname },
   outputFileTracingIncludes: { "/*": ["./drizzle/**/*"] },
   /** Old addresses from the first version of the site. All answer with a permanent redirect. */
